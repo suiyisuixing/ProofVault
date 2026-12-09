@@ -1,0 +1,142 @@
+import unicodedata
+from collections import defaultdict
+from datetime import timedelta
+
+from app.provenance_gate import SnapshotStore, metric_occurs, normalize_text, parse_timestamp, repo_identity
+from app.schemas import CurationInfo, GithubTelemetry, IntelligenceRecord, MetricItem, SourceEvidence
+
+
+def project_name_key(name: str) -> str:
+    return "".join(char for char in unicodedata.normalize("NFKC", name).casefold() if char.isalnum())
+
+
+def project_repo_key(url: str) -> str:
+    try:
+        identity = repo_identity(url)
+    except ValueError:
+        return ""
+    return "/".join(identity).casefold() if identity else ""
+
+
+def observation_source(record: IntelligenceRecord) -> SourceEvidence | None:
+    key = project_repo_key(record.github.url)
+    return next(
+        (source for source in record.sources
+         if "/repos/" in source.url and project_repo_key(source.url) == key
+         and '"stargazers_count"' in source.quote),
+        None,
+    )
+
+
+def merge_telemetry(previous: IntelligenceRecord, incoming: IntelligenceRecord) -> GithubTelemetry:
+    old, new = previous.github, incoming.github
+    if not new.url:
+        return old
+    if project_repo_key(old.url) != project_repo_key(new.url):
+        return new
+    old_sample, new_sample = observation_source(previous), observation_source(incoming)
+    if old_sample and not new_sample:
+        return old.model_copy(update={"last_commit_iso": new.last_commit_iso or old.last_commit_iso})
+    delta = new.stars_delta or old.stars_delta
+    if old_sample and new_sample:
+        age = parse_timestamp(new_sample.fetched_at) - parse_timestamp(old_sample.fetched_at)
+        if timedelta(0) < age <= timedelta(days=30):
+            window = f"{age.days} 天" if age.days else "同日"
+            delta = f"{new.stars - old.stars:+d} / {window}（公开星标观测）"
+    return new.model_copy(update={
+        "stars_delta": delta,
+        "last_commit_iso": new.last_commit_iso or old.last_commit_iso,
+        "license": new.license or old.license,
+        "stack": new.stack or old.stack,
+    })
+
+
+def merge_curation(old: CurationInfo, new: CurationInfo) -> CurationInfo:
+    notes = dict.fromkeys(text for text in (old.notes, new.notes) if text)
+    return CurationInfo(
+        bookmarked=old.bookmarked or new.bookmarked,
+        rating=max(old.rating, new.rating),
+        notes="\n\n".join(notes),
+        tags=list(dict.fromkeys([*old.tags, *new.tags])),
+    )
+
+
+def metric_key(metric: MetricItem) -> tuple[str, str]:
+    return normalize_text(metric.label).casefold(), normalize_text(metric.value)
+
+
+def merge_evidence(
+    previous: IntelligenceRecord, incoming: IntelligenceRecord, snapshots: SnapshotStore,
+) -> tuple[list[SourceEvidence], list[MetricItem]]:
+    sources = list(previous.sources)
+    locations = {source.url: idx for idx, source in enumerate(sources)}
+    retained: dict[tuple[str, str], MetricItem] = {}
+    for metric in previous.metrics:
+        retained.setdefault(metric_key(metric), metric)
+    metrics = list(retained.values())
+    existing_keys = set(retained)
+    by_source: dict[int, list[MetricItem]] = defaultdict(list)
+    for metric in incoming.metrics:
+        by_source[metric.ref_idx].append(metric)
+
+    for idx, source in enumerate(incoming.sources):
+        position = locations.get(source.url)
+        if position is None:
+            position = locations[source.url] = len(sources)
+            sources.append(source)
+            for metric in by_source[idx]:
+                key = metric_key(metric)
+                if key not in existing_keys:
+                    metrics.append(metric.model_copy(update={"ref_idx": position}))
+                    existing_keys.add(key)
+            continue
+        older = sources[position]
+        old_metrics = [metric for metric in metrics if metric.ref_idx == position]
+        versions = list(map(normalize_text, snapshots.read_captures(source.url)))
+
+        def matching_versions(quote: str) -> list[str]:
+            span = normalize_text(quote)
+            return [text for text in versions if span in text
+                    and all(metric_occurs(metric.value, text) for metric in old_metrics)]
+
+        suitable = matching_versions(source.quote)
+        if suitable:
+            sources[position] = source
+        else:
+            suitable = matching_versions(older.quote)
+        for metric in by_source[idx]:
+            key = metric_key(metric)
+            matches = [text for text in suitable if metric_occurs(metric.value, text)]
+            if matches and key not in existing_keys:
+                metrics.append(metric.model_copy(update={"ref_idx": position}))
+                suitable = matches
+                existing_keys.add(key)
+    return sources, metrics
+
+
+def combine_project(previous: IntelligenceRecord, incoming: IntelligenceRecord,
+                    snapshots: SnapshotStore) -> IntelligenceRecord:
+    sources, metrics = merge_evidence(previous, incoming, snapshots)
+    award = previous.award
+    if not award.tier and (incoming.award.tier or not award.event):
+        award = incoming.award
+    elif (
+        award.tier and normalize_text(award.tier).casefold() == normalize_text(incoming.award.tier).casefold()
+        and (not award.event or not incoming.award.event
+             or normalize_text(award.event).casefold() == normalize_text(incoming.award.event).casefold())
+    ):
+        award = award.model_copy(update={
+            field: value for field, value in incoming.award.model_dump().items()
+            if value and not getattr(award, field)
+        })
+    return previous.model_copy(update={
+        "subtitle": previous.subtitle or incoming.subtitle,
+        "summary": previous.summary or incoming.summary,
+        "demo_url": previous.demo_url or incoming.demo_url,
+        "video_url": previous.video_url or incoming.video_url,
+        "award": award,
+        "curation": merge_curation(previous.curation, incoming.curation),
+        "github": merge_telemetry(previous, incoming),
+        "sources": sources,
+        "metrics": metrics,
+    })

@@ -1,0 +1,108 @@
+import json
+import re
+from dataclasses import dataclass, field
+from threading import Lock
+from time import monotonic, sleep
+from urllib.parse import urlencode, urljoin
+
+from app.fetching import FetchError, FetchedDocument, PublicFetcher, validate_fetch_target
+from app.manual_ingest import make_evidence
+from app.provenance_gate import metric_occurs, normalize_text
+from app.schemas import AwardInfo, SourceEvidence
+
+METRIC_PATTERN = re.compile(
+    r"(?P<label>F1(?:[- ]score)?|accuracy|precision|recall|latency|throughput|准确率|召回率|精确率|延迟|吞吐量)"
+    r"\s*(?:score\s*)?(?:[:：=]|为|达到|of\b|is\b|was\b)?\s*"
+    r"(?P<value>\d+(?:\.\d+)?(?:\s*(?:%|％|ms\b|s\b|秒|毫秒|x\b|倍))?)(?!\d|\.\d)",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class Capture:
+    source: SourceEvidence
+    text: str
+    metrics: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class Candidate:
+    url: str
+    title: str = ""
+    support: Capture | None = None
+    winner: bool = False
+
+
+@dataclass
+class Article:
+    name: str
+    summary: str
+    evidence: list[Capture]
+    links: list[str] = field(default_factory=list)
+    award: AwardInfo = field(default_factory=AwardInfo)
+    video_url: str = ""
+    repo_url: str = ""
+
+
+def valid_link(url: str, base: str = "") -> str:
+    try:
+        resolved = urljoin(base, url.strip())
+        validate_fetch_target(resolved)
+        return resolved
+    except ValueError:
+        return ""
+
+
+def query_url(url: str, **params: str | int) -> str:
+    return url + "?" + urlencode(params)
+
+
+def read_json(fetcher: PublicFetcher, url: str, *, token: str = "") -> tuple[FetchedDocument, object]:
+    document = fetcher.get(url, github_token=token, api=True)
+    try:
+        return document, json.loads(document.body)
+    except (ValueError, RecursionError):
+        raise FetchError("来源没有返回有效的 JSON") from None
+
+
+def raw_metrics(text: str) -> tuple[tuple[str, str], ...]:
+    clean = normalize_text(text)
+    found: dict[tuple[str, str], None] = {}
+    for match in METRIC_PATTERN.finditer(clean):
+        label, value = match["label"], match["value"]
+        if metric_occurs(value, clean):
+            found[label, value] = None
+        if len(found) == 12:
+            break
+    return tuple(found)
+
+
+def capture(
+    document: FetchedDocument,
+    title: str,
+    text: str,
+    *,
+    quote: str = "",
+    api: bool = False,
+    metrics: tuple[tuple[str, str], ...] = (),
+) -> Capture:
+    body = text.strip()
+    span = normalize_text(quote or body)[:600].rstrip()
+    if len(span) < 10 or span not in normalize_text(body):
+        raise FetchError("来源未提供可保存的原文片段")
+    return Capture(make_evidence(document, title, span, api=api), body, metrics)
+
+
+class RequestPacer:
+    def __init__(self, interval: float):
+        self.interval = interval
+        self.lock = Lock()
+        self.next_at = 0.0
+
+    def wait(self) -> None:
+        with self.lock:
+            now = monotonic()
+            slot = max(self.next_at, now)
+            self.next_at = slot + self.interval
+        if slot > now:
+            sleep(slot - now)

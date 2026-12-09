@@ -1,0 +1,324 @@
+from typing import Annotated, Literal
+
+from croniter import croniter
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic.alias_generators import to_camel
+
+from app.local_time import validate_day
+from app.updater.repo import DEFAULT_GITHUB_UPDATE_REPO, normalize_update_repo
+from app.version import current_version
+
+type Region = Literal["cn", "global"]
+type RegionScope = Literal["all", "cn", "global"]
+type AiProviderMode = Literal[
+    "deepseek_primary", "google_primary", "deepseek_only", "google_only", "rules_only"
+]
+type CollectionMode = Literal["radar", "topic", "target"]
+type ProjectSort = Literal["updated", "stars", "year"]
+type JobStatus = Literal["running", "done", "failed"]
+type JobStage = Literal["discover", "extract", "github_telemetry", "verify_persist"]
+type ExportFormat = Literal["markdown", "csv", "json", "zip"]
+type AutoRefreshMinutes = Literal[0, 15, 60, 360, 1440]
+
+REGION_LABELS: dict[Region, str] = {
+    "cn": "国内信源 · CN",
+    "global": "海外信源 · Global",
+}
+ALL_TOPICS = "全部课题"
+
+type Rating = Annotated[int, Field(ge=0, le=5)]
+type NetworkTimeout = Annotated[int, Field(ge=1, le=120)]
+
+
+class WireModel(BaseModel):
+    model_config = ConfigDict(
+        alias_generator=to_camel, validate_by_name=True, extra="forbid", strict=True
+    )
+
+
+class AwardInfo(WireModel):
+    short_event: str = ""
+    event: str = ""
+    track: str = ""
+    tier: str = ""
+    year: str = ""
+    org: str = ""
+
+
+class GithubTelemetry(WireModel):
+    has_repo: bool = False
+    repo: str = "暂未关联开源仓库"
+    url: str = ""
+    stars: int = Field(default=0, ge=0)
+    stars_delta: str = ""
+    forks: int = Field(default=0, ge=0)
+    issues: int = Field(default=0, ge=0)
+    license: str = ""
+    stack: list[str] = Field(default_factory=list)
+    last_commit: str = ""
+    last_commit_iso: str = ""
+    post_award_active: bool = False
+    vitality_note: str = "暂未关联开源仓库"
+
+
+class MetricItem(WireModel):
+    label: str
+    value: str
+    ref_idx: int
+
+
+class SourceEvidence(WireModel):
+    title: str
+    domain: str
+    url: str
+    http_code: int = Field(ge=100, le=599)
+    status: str
+    fetched_at: str
+    quote: str
+    snapshot_path: str
+
+
+class CurationInfo(WireModel):
+    bookmarked: bool = False
+    rating: Rating = 0
+    notes: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
+class CurationPatch(WireModel):
+    bookmarked: bool | None = None
+    rating: Rating | None = None
+    notes: str | None = None
+    tags: list[str] | None = None
+
+
+class IntelligenceRecord(WireModel):
+    id: str = Field(min_length=1)
+    region: Region
+    region_label: str = ""
+    topic: str
+    name: str = Field(min_length=1)
+    subtitle: str = ""
+    summary: str = ""
+    demo_url: str = ""
+    video_url: str = ""
+    award: AwardInfo = Field(default_factory=AwardInfo)
+    github: GithubTelemetry = Field(default_factory=GithubTelemetry)
+    metrics: list[MetricItem] = Field(default_factory=list)
+    sources: list[SourceEvidence]
+    curation: CurationInfo = Field(default_factory=CurationInfo)
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class RegionCounts(WireModel):
+    all: int
+    cn: int
+    global_: int = Field(alias="global")
+
+
+class ProjectsResponse(WireModel):
+    items: list[IntelligenceRecord]
+    total: int
+    counts: RegionCounts
+    topics: list[str]
+
+
+class ManualProject(WireModel):
+    url: str
+    extra_urls: list[str] = Field(default_factory=list, max_length=12)
+    region: Literal["auto", "cn", "global"] = "auto"
+    topic: str = ""
+
+
+class DeletedResponse(WireModel):
+    deleted: Literal[True] = True
+    id: str
+
+
+class SettingsPatch(WireModel):
+    github_token: str | None = None
+    ai_provider_mode: AiProviderMode | None = None
+    deepseek_base_url: str | None = None
+    deepseek_model: str | None = None
+    deepseek_api_key: str | None = None
+    google_base_url: str | None = None
+    google_model: str | None = None
+    google_api_key: str | None = None
+    outbound_proxy: str | None = None
+    llm_base_url: str | None = None
+    llm_api_key: str | None = None
+    llm_model: str | None = None
+    enable_cn_sources: bool | None = None
+    enable_global_sources: bool | None = None
+    request_timeout_sec: NetworkTimeout | None = None
+    github_leaderboard_auto_minutes: AutoRefreshMinutes | None = None
+    github_update_repo: str = ""
+    auto_update_check: bool = False
+    auto_update_download: bool = False
+
+    @field_validator("github_update_repo")
+    @classmethod
+    def update_repo(cls, value: str) -> str:
+        return normalize_update_repo(value)
+
+    @field_validator("github_leaderboard_auto_minutes", mode="before")
+    @classmethod
+    def require_integer_interval(cls, value):
+        if value is not None and type(value) is not int:
+            raise ValueError("自动刷新分钟数须为整数")
+        return value
+    @field_validator("github_token", "llm_api_key", "deepseek_api_key", "google_api_key")
+    @classmethod
+    def clean_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if value and (not value.isascii() or any(ord(char) < 33 or ord(char) > 126 for char in value)):
+            raise ValueError("密钥须为无空格的可打印 ASCII 字符")
+        return value
+
+
+class SettingsView(WireModel):
+    github_token_masked: str
+    has_github_token: bool
+    ai_provider_mode: AiProviderMode
+    deepseek_base_url: str
+    deepseek_model: str
+    has_deepseek_api_key: bool
+    deepseek_api_key_masked: str
+    google_base_url: str
+    google_model: str
+    has_google_api_key: bool
+    google_api_key_masked: str
+    outbound_proxy: str
+    llm_base_url: str
+    llm_model: str
+    has_llm_api_key: bool
+    llm_api_key_masked: str
+    enable_cn_sources: bool
+    enable_global_sources: bool
+    request_timeout_sec: NetworkTimeout
+    github_leaderboard_auto_minutes: AutoRefreshMinutes = 0
+    github_update_repo: str = DEFAULT_GITHUB_UPDATE_REPO
+    auto_update_check: bool = False
+    auto_update_download: bool = False
+
+
+class HealthResponse(WireModel):
+    status: Literal["ok"] = "ok"
+    version: str = Field(default_factory=current_version)
+    db_projects_count: int
+    active_schedules_count: int
+    llm_configured: bool
+    github_token_configured: bool
+
+
+def validate_cron(value: str) -> str:
+    value = " ".join(value.split())
+    if len(value.split()) != 5 or not croniter.is_valid(value, strict=True):
+        raise ValueError("cronExpr 须为有效的五字段 Cron 表达式")
+    return value
+
+
+class ScheduleCreate(WireModel):
+    name: str = Field(min_length=1)
+    region: RegionScope
+    topics: list[str] = Field(default_factory=list)
+    cron_expr: str
+    enabled: bool = True
+
+    _check_cron = field_validator("cron_expr")(validate_cron)
+
+
+class SchedulePatch(WireModel):
+    name: str | None = Field(default=None, min_length=1)
+    region: RegionScope | None = None
+    topics: list[str] | None = None
+    cron_expr: str | None = None
+    enabled: bool | None = None
+
+    @field_validator("cron_expr")
+    @classmethod
+    def check_cron(cls, value: str | None) -> str | None:
+        return validate_cron(value) if value is not None else None
+
+
+class ScheduleRule(ScheduleCreate):
+    id: str
+    last_run_at: str = ""
+    next_run_at: str = ""
+
+
+class SchedulesResponse(WireModel):
+    items: list[ScheduleRule]
+
+
+class CollectJobCreate(WireModel):
+    mode: CollectionMode
+    region: RegionScope
+    query: str = ""
+    max_items: int = Field(default=8, ge=1, le=2**63 - 1)
+
+
+class JobIdResponse(WireModel):
+    job_id: str
+
+
+class CollectJob(JobIdResponse):
+    status: JobStatus = "running"
+    mode: CollectionMode
+    region: RegionScope
+    query: str
+    created_at: str
+
+
+class JobsResponse(WireModel):
+    items: list[CollectJob]
+
+
+class JobEvent(JobIdResponse):
+    step: int = Field(ge=1, le=4)
+    total_steps: Literal[4] = 4
+    stage: JobStage
+    status: JobStatus
+    progress: int = Field(ge=0, le=100)
+    message: str
+    added_count: int = Field(default=0, ge=0)
+    added_ids: list[str] = Field(default_factory=list)
+
+
+class ExportRequest(WireModel):
+    project_ids: list[str] = Field(default_factory=list)
+    format: ExportFormat
+    dates: list[str] = Field(default_factory=list)
+    group_by_date: bool = False
+    include_audit_trail: bool = False
+
+    @field_validator("dates")
+    @classmethod
+    def valid_dates(cls, days: list[str]) -> list[str]:
+        return sorted({validate_day(day) for day in days}, reverse=True)
+
+
+class ExportResponse(WireModel):
+    filename: str
+    mime_type: str
+    content: str
+    encoding: Literal["utf-8", "base64"] = "utf-8"
+
+
+class LinkCheckItem(WireModel):
+    url: str
+    alive: bool
+    http_code: int
+    detail: str
+    has_local_snapshot: bool
+
+
+class LinkCheckResponse(WireModel):
+    project_id: str
+    checked_at: str
+    alive_count: int
+    dead_count: int
+    results: list[LinkCheckItem]

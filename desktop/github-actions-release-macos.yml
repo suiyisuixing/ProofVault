@@ -1,0 +1,111 @@
+name: Release ProofVault for macOS
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example 1.0.1"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-macos
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # GitHub retired macos-14 on 2026-11-02. macos-15 is a hosted arm64 runner.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out release sources
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve and validate release version
+        shell: bash
+        env:
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            raw="$DISPATCH_VERSION"
+          else
+            raw="$GITHUB_REF_NAME"
+          fi
+          version="${raw#v}"
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Use a three-part release version, such as 1.0.1." >&2
+            exit 1
+          fi
+          tag="v$version"
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch && "$raw" != "$tag" ]]; then
+            echo "Version tags must start with v." >&2
+            exit 1
+          fi
+          revision="$(git rev-parse HEAD)"
+          tag_revision="$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}" || true)"
+          if [[ -n "$tag_revision" && "$tag_revision" != "$revision" ]]; then
+            echo "The existing release tag points at another revision." >&2
+            exit 1
+          fi
+          printf 'RELEASE_VERSION=%s\nRELEASE_TAG=%s\nRELEASE_REVISION=%s\n' \
+            "$version" "$tag" "$revision" >> "$GITHUB_ENV"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Build frontend in the CI checkout
+        working-directory: frontend
+        shell: bash
+        run: |
+          npm exec --yes --package=pnpm@9.15.9 -- pnpm install --frozen-lockfile
+          npm exec --yes --package=pnpm@9.15.9 -- pnpm run build
+
+      - name: Set up arm64 Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          architecture: arm64
+
+      - name: Prepare build environment and run pytest
+        working-directory: backend
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt -r requirements-build.txt
+          .venv/bin/python -m pytest -q
+
+      - name: Build and verify macOS release
+        shell: bash
+        run: |
+          export PROOFVAULT_VERSION="$RELEASE_VERSION"
+          ./desktop/build_release.sh
+          ./backend/.venv/bin/python desktop/verify_release.py
+
+      - name: Publish verified installers and manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=(--target "$RELEASE_REVISION")
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            flags+=(--verify-tag)
+          fi
+          gh release create "$RELEASE_TAG" \
+            "release/ProofVault-${RELEASE_VERSION}-macOS-arm64.dmg" \
+            "release/ProofVault-${RELEASE_VERSION}-Installer.pkg" \
+            release/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --title "ProofVault $RELEASE_VERSION" \
+            --generate-notes "${flags[@]}"

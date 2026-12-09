@@ -1,0 +1,535 @@
+import json
+import sqlite3
+from collections.abc import Callable, Mapping, Set
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from app.archives.service import Archives
+from app.audit.store import AuditStore, Redactor, RunProject
+from app.config import SettingsStore
+from app.db.database import Database
+from app.db.entity_merge import combine_project, project_name_key, project_repo_key
+from app.leaderboard.store import observe_project
+from app.local_time import system_zone
+from app.provenance_gate import (
+    SnapshotStore,
+    compute_post_award_vitality,
+    iso_utc,
+    normalize_text,
+    parse_timestamp,
+    validate_record,
+)
+from app.schemas import (
+    ALL_TOPICS,
+    REGION_LABELS,
+    CollectJob,
+    CollectJobCreate,
+    CurationPatch,
+    GithubTelemetry,
+    IntelligenceRecord,
+    JobEvent,
+    ProjectsResponse,
+    ProjectSort,
+    RegionCounts,
+    RegionScope,
+    ScheduleCreate,
+    SchedulePatch,
+    ScheduleRule,
+)
+
+SORT_ORDER = {
+    "updated": "updated_at DESC, id",
+    "stars": "stars DESC, updated_at DESC, id",
+    "year": "award_year DESC, updated_at DESC, id",
+}
+
+
+
+@dataclass(frozen=True)
+class ScheduleDispatch:
+    job_id: str
+    created: bool
+
+
+class Repository:
+    def __init__(
+        self, db: Database, snapshots: SnapshotStore, *, clock: Callable[[], datetime] | None = None,
+        settings: SettingsStore | None = None,
+    ):
+        self.db = db
+        self.snapshots = snapshots
+        zone = system_zone()
+        self.clock = clock or (lambda: datetime.now(zone))
+        self.settings = settings or SettingsStore(db.path.parent)
+        self.audit = AuditStore(db, self.clock)
+        self.archives = Archives(self.audit)
+
+    def local_day(self, timestamp: str) -> str:
+        try:
+            return parse_timestamp(timestamp).astimezone(self.clock().tzinfo).date().isoformat()
+        except (ValueError, OverflowError, TypeError):
+            return ""
+
+    def health_counts(self) -> tuple[int, int]:
+        with self.db.transaction() as db:
+            projects, schedules = db.execute(
+                """
+                SELECT (SELECT COUNT(*) FROM projects),
+                       (SELECT COUNT(*) FROM schedules WHERE enabled = 1)
+                """
+            ).fetchone()
+        return projects, schedules
+
+    def upsert_project(
+        self,
+        record: IntelligenceRecord,
+        *,
+        captures: Mapping[str, str] | None = None,
+        awarded_at: str | None = None,
+        run: RunProject | None = None,
+    ) -> IntelligenceRecord:
+        record = IntelligenceRecord.model_validate(record.model_dump())
+        validate_record(record, self.snapshots, captures)
+        with self.db.transaction(write=True) as db:
+            row = db.execute(
+                "SELECT record_json, awarded_at FROM projects WHERE id = ?", (record.id,)
+            ).fetchone()
+            if row:
+                previous = IntelligenceRecord.model_validate_json(row["record_json"])
+                record = record.model_copy(update={"created_at": previous.created_at, "curation": previous.curation})
+                if awarded_at is None:
+                    awarded_at = row["awarded_at"]
+            else:
+                record = record.model_copy(update={"created_at": ""})
+            self._save_captures(record, captures)
+            saved = self._write_project(db, record, awarded_at)
+            observe_project(db, record, captures, self.clock())
+            if run:
+                self.audit.link_project(db, run, saved, row is None)
+            return saved
+
+    def merge_project(
+        self, record: IntelligenceRecord, *, captures: Mapping[str, str] | None = None,
+        refresh_prose: Set[str] = frozenset(),
+        run: RunProject | None = None,
+    ) -> tuple[IntelligenceRecord, bool]:
+        """Resolve identities and write the combined evidence under one SQLite writer lock."""
+        record = IntelligenceRecord.model_validate(record.model_dump())
+        validate_record(record, self.snapshots, captures)
+        with self.db.transaction(write=True) as db:
+            db.create_function("project_name_key", 1, project_name_key, deterministic=True)
+            db.create_function("project_repo_key", 1, project_repo_key, deterministic=True)
+            incoming_repo = project_repo_key(record.github.url)
+            incoming_name = project_name_key(record.name)
+            rows = db.execute(
+                """
+                SELECT id, record_json, awarded_at,
+                       project_repo_key(json_extract(record_json, '$.github.url')) AS repo_key
+                FROM projects
+                WHERE id = ? OR (? != '' AND repo_key = ?)
+                    OR (length(?) >= 2 AND project_name_key(json_extract(record_json, '$.name')) = ?)
+                ORDER BY rowid
+                """,
+                (record.id, incoming_repo, incoming_repo, incoming_name, incoming_name),
+            ).fetchall()
+            known = {row["repo_key"] for row in rows if row["repo_key"]}
+            matches = [
+                row for row in rows
+                if row["id"] == record.id
+                or (incoming_repo and row["repo_key"] in {"", incoming_repo})
+                or (not incoming_repo and (len(known) <= 1 or not row["repo_key"]))
+            ]
+            self._save_captures(record, captures)
+            observe_project(db, record, captures, self.clock())
+            if not matches:
+                new = record.model_copy(update={"created_at": ""})
+                saved = self._write_project(db, new, None)
+                if run:
+                    self.audit.link_project(db, run, saved, True)
+                return saved, True
+            primary, *duplicates = matches
+            combined = IntelligenceRecord.model_validate_json(primary["record_json"])
+            award_date = primary["awarded_at"]
+            for row in duplicates:
+                other = IntelligenceRecord.model_validate_json(row["record_json"])
+                combined = combine_project(combined, other, self.snapshots)
+                award_date = award_date or row["awarded_at"]
+            combined = combine_project(combined, record, self.snapshots)
+            if refresh_prose:
+                combined = combined.model_copy(update={
+                    field: getattr(record, field) for field in ("summary", "subtitle") if field in refresh_prose
+                })
+            validate_record(combined, self.snapshots)
+            combined = self._write_project(db, combined, award_date)
+            if run:
+                self.audit.link_project(db, run, combined, False)
+            for row in duplicates:
+                db.execute(
+                    """UPDATE OR IGNORE archive_run_projects SET project_id = ? WHERE project_id = ?""",
+                    (combined.id, row["id"]),
+                )
+                db.execute("UPDATE audit_ai_logs SET project_id = ? WHERE project_id = ?",
+                           (combined.id, row["id"]))
+            db.executemany("DELETE FROM projects WHERE id = ?", ((row["id"],) for row in duplicates))
+            return combined, False
+
+    def _save_captures(
+        self, record: IntelligenceRecord, captures: Mapping[str, str] | None,
+    ) -> None:
+        if captures:
+            for url in dict.fromkeys(source.url for source in record.sources):
+                if url in captures:
+                    self.snapshots.save_snapshot(url, captures[url])
+
+    def _write_project(
+        self, db: sqlite3.Connection, record: IntelligenceRecord, exact_award_date: str | None,
+    ) -> IntelligenceRecord:
+        now = self.clock().astimezone(UTC)
+        stamp = iso_utc(now)
+        github = self._verified_telemetry(record.github, exact_award_date or record.award.year, now)
+        record = record.model_copy(update={
+            "github": github,
+            "region_label": REGION_LABELS[record.region],
+            "created_at": record.created_at or stamp,
+            "updated_at": stamp,
+        })
+        year = record.award.year
+        sort_year = int(year) if len(year) == 4 and year.isascii() and year.isdigit() else 0
+        db.execute(
+            """
+            INSERT INTO projects (
+                id, record_json, region, topic, post_award_active, stars,
+                award_year, awarded_at, updated_at, search_text
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                record_json = excluded.record_json,
+                region = excluded.region,
+                topic = excluded.topic,
+                post_award_active = excluded.post_award_active,
+                stars = excluded.stars,
+                award_year = excluded.award_year,
+                awarded_at = excluded.awarded_at,
+                updated_at = excluded.updated_at,
+                search_text = excluded.search_text
+            """,
+            (
+                record.id, record.model_dump_json(by_alias=True), record.region, record.topic,
+                github.post_award_active, github.stars, sort_year, exact_award_date,
+                record.updated_at, self._search_text(record),
+            ),
+        )
+        return record
+
+    @staticmethod
+    def _verified_telemetry(github: GithubTelemetry, award: str, now: datetime) -> GithubTelemetry:
+        if not github.url:
+            return GithubTelemetry()
+        active = compute_post_award_vitality(award, github.last_commit_iso, now=now)
+        last_commit = "未核验"
+        note = "尚未核验最近提交时间"
+        if github.last_commit_iso:
+            try:
+                commit = parse_timestamp(github.last_commit_iso)
+            except (ValueError, OverflowError):
+                commit = None
+            if commit is not None and commit <= now:
+                days = (now - commit).days
+                last_commit = "24 小时内" if not days else f"{days} 天前"
+                note = "最近提交符合赛后活跃口径" if active else "最近提交未达到赛后活跃阈值"
+        return github.model_copy(update={
+            "has_repo": True,
+            "last_commit": last_commit,
+            "last_commit_iso": github.last_commit_iso if last_commit != "未核验" else "",
+            "post_award_active": active,
+            "vitality_note": note,
+        })
+
+    @staticmethod
+    def _search_text(record: IntelligenceRecord) -> str:
+        fields = [
+            record.name, record.subtitle, record.summary, record.topic, record.award.event,
+            record.award.short_event, record.award.track, record.award.tier, record.award.org,
+            record.github.repo, *record.github.stack, *(source.quote for source in record.sources),
+        ]
+        return "\n".join(normalize_text(field).casefold() for field in fields)
+
+    def list_projects(
+        self,
+        *,
+        region: RegionScope = "all",
+        topic: str = "",
+        q: str = "",
+        only_active: bool = False,
+        sort: ProjectSort = "updated",
+        dates: list[str] | None = None,
+    ) -> ProjectsResponse:
+        conditions: list[str] = []
+        params: list[str] = []
+        where_dates = ""
+        date_args: tuple[str, ...] = ()
+        if dates:
+            where_dates = """(pv_local_date(updated_at) IN (SELECT value FROM json_each(?))
+                OR pv_local_date(json_extract(record_json, '$.createdAt')) IN (SELECT value FROM json_each(?))
+                OR EXISTS (SELECT 1 FROM archive_run_projects p WHERE p.project_id = projects.id
+                           AND p.local_date IN (SELECT value FROM json_each(?))))"""
+            date_args = (json.dumps(dates),) * 3
+            conditions.append(where_dates)
+            params.extend(date_args)
+        if region != "all":
+            conditions.append("region = ?")
+            params.append(region)
+        if topic and topic != ALL_TOPICS:
+            conditions.append("topic = ?")
+            params.append(topic)
+        if only_active:
+            conditions.append("post_award_active = 1")
+        keyword = normalize_text(q.replace("\x00", "")).casefold()
+        if len(keyword) >= 3:
+            conditions.append("rowid IN (SELECT rowid FROM projects_fts WHERE projects_fts MATCH ?)")
+            escaped = keyword.replace('"', '""')
+            params.append(f'"{escaped}"')
+        elif keyword:
+            conditions.append("instr(search_text, ?) > 0")
+            params.append(keyword)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+
+        with self.db.transaction() as db:
+            if dates:
+                db.create_function("pv_local_date", 1, self.local_day)
+            rows = db.execute(
+                f"SELECT record_json FROM projects{where} ORDER BY {SORT_ORDER[sort]}", params
+            ).fetchall()
+            count_where = " WHERE " + where_dates if dates else ""
+            counts = dict(db.execute(
+                f"SELECT region, COUNT(*) FROM projects{count_where} GROUP BY region", date_args,
+            ))
+            topics = db.execute(
+                f"""
+                SELECT DISTINCT topic FROM projects
+                WHERE topic NOT IN ('', ?) {"AND " + where_dates if dates else ""}
+                ORDER BY topic COLLATE NOCASE, topic
+                """,
+                (ALL_TOPICS, *date_args),
+            ).fetchall()
+        items = [IntelligenceRecord.model_validate_json(row[0]) for row in rows]
+        return ProjectsResponse(
+            items=items,
+            total=len(items),
+            counts=RegionCounts(all=sum(counts.values()), cn=counts.get("cn", 0),
+                                global_=counts.get("global", 0)),
+            topics=[ALL_TOPICS, *(row[0] for row in topics)],
+        )
+
+    def get_project(self, project_id: str) -> IntelligenceRecord | None:
+        with self.db.transaction() as db:
+            row = db.execute(
+                "SELECT record_json FROM projects WHERE id = ?", (project_id,)
+            ).fetchone()
+        return IntelligenceRecord.model_validate_json(row[0]) if row else None
+
+    def patch_curation(self, project_id: str, patch: CurationPatch) -> IntelligenceRecord | None:
+        changes = patch.model_dump(exclude_unset=True, exclude_none=True)
+        with self.db.transaction(write=True) as db:
+            row = db.execute(
+                "SELECT record_json FROM projects WHERE id = ?", (project_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            record = IntelligenceRecord.model_validate_json(row[0])
+            curation = record.curation.model_copy(update=changes)
+            if curation != record.curation:
+                record.curation = curation
+                record.updated_at = iso_utc(datetime.now(UTC))
+                db.execute(
+                    "UPDATE projects SET record_json = ?, updated_at = ? WHERE id = ?",
+                    (record.model_dump_json(by_alias=True), record.updated_at, project_id),
+                )
+            return record
+
+    def delete_project(self, project_id: str) -> bool:
+        with self.db.transaction(write=True) as db:
+            return db.execute("DELETE FROM projects WHERE id = ?", (project_id,)).rowcount == 1
+
+    def projects_for_export(self, project_ids: list[str]) -> list[IntelligenceRecord]:
+        with self.db.transaction() as db:
+            if project_ids:
+                rows = db.execute(
+                    """
+                    SELECT p.record_json FROM projects AS p JOIN (
+                        SELECT value AS id, MIN(key) AS position
+                        FROM json_each(?) GROUP BY value
+                    ) AS requested USING (id) ORDER BY requested.position
+                    """,
+                    (json.dumps(project_ids),),
+                ).fetchall()
+            else:
+                rows = db.execute("SELECT record_json FROM projects ORDER BY updated_at DESC, id").fetchall()
+        return [IntelligenceRecord.model_validate_json(row[0]) for row in rows]
+
+    def list_schedules(self) -> list[ScheduleRule]:
+        with self.db.transaction() as db:
+            rows = db.execute("SELECT rule_json FROM schedules ORDER BY rowid").fetchall()
+        return [ScheduleRule.model_validate_json(row[0]) for row in rows]
+
+    def create_schedule(self, payload: ScheduleCreate) -> ScheduleRule:
+        rule = ScheduleRule(id=f"sched_{uuid4().hex}", **payload.model_dump())
+        with self.db.transaction(write=True) as db:
+            self._insert_schedule(db, rule)
+        return rule
+
+    def seed_default_schedules(self, rules: tuple[ScheduleRule, ...]) -> None:
+        with self.db.transaction(write=True) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS app_metadata (key TEXT PRIMARY KEY NOT NULL)")
+            first = db.execute(
+                "INSERT OR IGNORE INTO app_metadata(key) VALUES ('default_schedules_initialized')"
+            ).rowcount
+            if first and db.execute("SELECT 1 FROM schedules LIMIT 1").fetchone() is None:
+                for rule in rules:
+                    self._insert_schedule(db, rule)
+
+    @staticmethod
+    def _insert_schedule(db: sqlite3.Connection, rule: ScheduleRule) -> None:
+        db.execute(
+            "INSERT INTO schedules(id, enabled, rule_json) VALUES (?, ?, ?)",
+            (rule.id, rule.enabled, rule.model_dump_json(by_alias=True)),
+        )
+
+    def patch_schedule(self, schedule_id: str, patch: SchedulePatch) -> ScheduleRule | None:
+        with self.db.transaction(write=True) as db:
+            rule = self._load_schedule(db, schedule_id)
+            if rule is None:
+                return None
+            rule = rule.model_copy(update=patch.model_dump(exclude_unset=True, exclude_none=True))
+            self._update_schedule(db, rule)
+            return rule
+
+    def delete_schedule(self, schedule_id: str) -> bool:
+        with self.db.transaction(write=True) as db:
+            return db.execute("DELETE FROM schedules WHERE id = ?", (schedule_id,)).rowcount == 1
+
+    @staticmethod
+    def _load_schedule(db: sqlite3.Connection, schedule_id: str) -> ScheduleRule | None:
+        row = db.execute("SELECT rule_json FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        return ScheduleRule.model_validate_json(row[0]) if row else None
+
+    @staticmethod
+    def _update_schedule(db: sqlite3.Connection, rule: ScheduleRule) -> None:
+        db.execute(
+            "UPDATE schedules SET enabled = ?, rule_json = ? WHERE id = ?",
+            (rule.enabled, rule.model_dump_json(by_alias=True), rule.id),
+        )
+
+    def start_job(self, payload: CollectJobCreate) -> CollectJob:
+        with self.db.transaction(write=True) as db:
+            return self._insert_job(db, payload, schedule_id=None)
+
+    def start_schedule_job(
+        self, schedule_id: str, *, now: datetime, expected_cron: str | None = None,
+    ) -> ScheduleDispatch | None:
+        with self.db.transaction(write=True) as db:
+            rule = self._load_schedule(db, schedule_id)
+            if rule is None or (expected_cron is not None and (not rule.enabled or expected_cron != rule.cron_expr)):
+                return None
+            running = db.execute(
+                "SELECT job_id FROM collect_jobs WHERE schedule_id = ? AND status = 'running' LIMIT 1",
+                (schedule_id,),
+            ).fetchone()
+            if running:
+                return ScheduleDispatch(running["job_id"], created=False)
+            payload = CollectJobCreate(mode="radar", region=rule.region, query="；".join(rule.topics))
+            job = self._insert_job(db, payload, schedule_id=rule.id)
+            rule.last_run_at = now.strftime("%Y-%m-%d %H:%M")
+            self._update_schedule(db, rule)
+            return ScheduleDispatch(job.job_id, created=True)
+
+    def _insert_job(
+        self, db: sqlite3.Connection, payload: CollectJobCreate, schedule_id: str | None
+    ) -> CollectJob:
+        now = datetime.now(UTC)
+        job = CollectJob(
+            job_id=f"job_{now:%Y%m%d_%H%M%S}_{uuid4().hex[:12]}",
+            mode=payload.mode,
+            region=payload.region,
+            query=Redactor(self.settings.read()).text(payload.query),
+            created_at=iso_utc(now),
+        )
+        db.execute(
+            """
+            INSERT INTO collect_jobs(job_id, schedule_id, status, mode, region, query, max_items, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (job.job_id, schedule_id, job.status, job.mode, job.region, job.query,
+             payload.max_items, job.created_at),
+        )
+        Repository._insert_event(
+            db, JobEvent(job_id=job.job_id, step=1, stage="discover", status="running",
+                         progress=0, message="已接收采集任务")
+        )
+        self.audit.start(db, job.job_id, payload.mode, payload.region, job.query)
+        return job
+
+    @staticmethod
+    def _insert_event(db: sqlite3.Connection, event: JobEvent) -> None:
+        db.execute(
+            "INSERT INTO collect_events(job_id, event_json) VALUES (?, ?)",
+            (event.job_id, event.model_dump_json(by_alias=True)),
+        )
+
+    def record_job_event(self, event: JobEvent) -> None:
+        with self.db.transaction(write=True) as db:
+            updated = db.execute(
+                "UPDATE collect_jobs SET status = ? WHERE job_id = ? AND status = 'running'",
+                (event.status, event.job_id),
+            )
+            if updated.rowcount == 1:
+                self._insert_event(db, event)
+                if event.status != "running":
+                    self.audit.finish(db, event.job_id, event.status)
+
+    def fail_interrupted_jobs(self) -> None:
+        with self.db.transaction(write=True) as db:
+            jobs = db.execute("SELECT job_id FROM collect_jobs WHERE status = 'running'").fetchall()
+            for row in jobs:
+                self._insert_event(db, JobEvent(
+                    job_id=row["job_id"], step=4, stage="verify_persist", status="failed",
+                    progress=0, message="本地服务重启，采集任务中断",
+                ))
+            db.execute("UPDATE collect_jobs SET status = 'failed' WHERE status = 'running'")
+            for row in db.execute("SELECT job_id FROM audit_runs WHERE status = 'running'").fetchall():
+                self.audit.finish(db, row["job_id"], "failed")
+
+    def list_jobs(self) -> list[CollectJob]:
+        with self.db.transaction() as db:
+            rows = db.execute(
+                """
+                SELECT job_id, status, mode, region, query, created_at FROM collect_jobs
+                ORDER BY created_at DESC, job_id LIMIT 20
+                """
+            ).fetchall()
+        return [CollectJob.model_validate(dict(row)) for row in rows]
+
+    def job_request(self, job_id: str) -> CollectJobCreate | None:
+        with self.db.transaction() as db:
+            row = db.execute(
+                "SELECT mode, region, query, max_items FROM collect_jobs WHERE job_id = ? AND status = 'running'",
+                (job_id,),
+            ).fetchone()
+        return CollectJobCreate.model_validate(dict(row)) if row else None
+
+    def job_exists(self, job_id: str) -> bool:
+        with self.db.transaction() as db:
+            return db.execute(
+                "SELECT 1 FROM collect_jobs WHERE job_id = ?", (job_id,)
+            ).fetchone() is not None
+
+    def job_events_after(self, job_id: str, cursor: int) -> list[tuple[int, JobEvent]]:
+        with self.db.transaction() as db:
+            rows = db.execute(
+                """
+                SELECT id, event_json FROM collect_events
+                WHERE job_id = ? AND id > ? ORDER BY id
+                """,
+                (job_id, cursor),
+            ).fetchall()
+        return [(row[0], JobEvent.model_validate_json(row[1])) for row in rows]

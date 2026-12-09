@@ -1,0 +1,175 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="daylight-archival"] {
+  --pv-bg: #F5F2EB;
+  --pv-bg-elevated: #FAF8F4;
+  --pv-surface: #FFFFFF;
+  --pv-surface-subtle: #EFECE4;
+  --pv-surface-selected: #E8F3EC;
+  --pv-border: #D6CFC2;
+  --pv-border-strong: #B8B0A0;
+  --pv-text: #1C1917;
+  --pv-text-secondary: #44403C;
+  --pv-text-muted: #57534E;
+  --pv-primary: #14532D;
+  --pv-primary-hover: #0F3F22;
+  --pv-primary-fg: #FFFFFF;
+  --pv-primary-soft: #DCFCE7;
+  --pv-primary-soft-fg: #14532D;
+  --pv-award-bg: #FEF3C7;
+  --pv-award-border: #D97706;
+  --pv-award-fg: #92400E;
+  --pv-verified-bg: #DCFCE7;
+  --pv-verified-fg: #14532D;
+  --pv-stale-bg: #FEE2E2;
+  --pv-stale-fg: #991B1B;
+  --pv-link: #14532D;
+  --pv-scrollbar: #C7BFB1;
+  --pv-selection-bg: rgba(20, 83, 45, 0.18);
+  --pv-selection-fg: #14532D;
+}
+
+[data-theme="obsidian-cobalt"] {
+  --pv-bg: #09090B;
+  --pv-bg-elevated: #0E0E12;
+  --pv-surface: #131318;
+  --pv-surface-subtle: #1A1A22;
+  --pv-surface-selected: #172136;
+  --pv-border: #272730;
+  --pv-border-strong: #3F3F4E;
+  --pv-text: #FAFAFA;
+  --pv-text-secondary: #D4D4D8;
+  --pv-text-muted: #A1A1AA;
+  --pv-primary: #2563EB;
+  --pv-primary-hover: #1D4ED8;
+  --pv-primary-fg: #FFFFFF;
+  --pv-primary-soft: #172554;
+  --pv-primary-soft-fg: #93C5FD;
+  --pv-award-bg: #29200C;
+  --pv-award-border: #A16207;
+  --pv-award-fg: #FDE047;
+  --pv-verified-bg: #11281B;
+  --pv-verified-fg: #86EFAC;
+  --pv-stale-bg: #2C1417;
+  --pv-stale-fg: #FCA5A5;
+  --pv-link: #60A5FA;
+  --pv-scrollbar: #32323D;
+  --pv-selection-bg: rgba(59, 130, 246, 0.32);
+  --pv-selection-fg: #FFFFFF;
+}
+
+[data-theme="abyssal-emerald"] {
+  --pv-bg: #0B1018;
+  --pv-bg-elevated: #0F1622;
+  --pv-surface: #131C2B;
+  --pv-surface-subtle: #182336;
+  --pv-surface-selected: #132C28;
+  --pv-border: #223047;
+  --pv-border-strong: #334766;
+  --pv-text: #F8FAFC;
+  --pv-text-secondary: #CBD5E1;
+  --pv-text-muted: #94A3B8;
+  --pv-primary: #10B981;
+  --pv-primary-hover: #059669;
+  --pv-primary-fg: #03140E;
+  --pv-primary-soft: #0F2E25;
+  --pv-primary-soft-fg: #6EE7B7;
+  --pv-award-bg: #281E0D;
+  --pv-award-border: #92400E;
+  --pv-award-fg: #FCD34D;
+  --pv-verified-bg: #0F2B22;
+  --pv-verified-fg: #6EE7B7;
+  --pv-stale-bg: #2D161A;
+  --pv-stale-fg: #FCA5A5;
+  --pv-link: #38BDF8;
+  --pv-scrollbar: #2A3B54;
+  --pv-selection-bg: rgba(16, 185, 129, 0.28);
+  --pv-selection-fg: #ECFDF5;
+}
+
+[data-theme="nordic-cobalt"] {
+  --pv-bg: #F3F5F9;
+  --pv-bg-elevated: #F8FAFC;
+  --pv-surface: #FFFFFF;
+  --pv-surface-subtle: #E9EEF5;
+  --pv-surface-selected: #E0EAFF;
+  --pv-border: #CBD5E1;
+  --pv-border-strong: #94A3B8;
+  --pv-text: #0F172A;
+  --pv-text-secondary: #334155;
+  --pv-text-muted: #475569;
+  --pv-primary: #1D4ED8;
+  --pv-primary-hover: #1E40AF;
+  --pv-primary-fg: #FFFFFF;
+  --pv-primary-soft: #DBEAFE;
+  --pv-primary-soft-fg: #1E3A8A;
+  --pv-award-bg: #FEF3C7;
+  --pv-award-border: #D97706;
+  --pv-award-fg: #92400E;
+  --pv-verified-bg: #DCFCE7;
+  --pv-verified-fg: #166534;
+  --pv-stale-bg: #FEE2E2;
+  --pv-stale-fg: #991B1B;
+  --pv-link: #1D4ED8;
+  --pv-scrollbar: #B6C2D1;
+  --pv-selection-bg: rgba(29, 78, 216, 0.18);
+  --pv-selection-fg: #1E3A8A;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--pv-bg);
+  color: var(--pv-text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--pv-selection-bg);
+  color: var(--pv-selection-fg);
+}
+
+.mono {
+  font-family: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--pv-scrollbar);
+  border-radius: 4px;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--pv-primary);
+  outline-offset: 2px;
+}
+
+/* Native macOS window drag area support */
+.macos-drag {
+  -webkit-app-region: drag;
+}
+.macos-no-drag {
+  -webkit-app-region: no-drag;
+}

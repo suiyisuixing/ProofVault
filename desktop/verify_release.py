@@ -1,0 +1,322 @@
+"""Validate the current release without installing it or touching the user's library."""
+
+import base64
+from html.parser import HTMLParser
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+from shutil import copyfile
+import socket
+import subprocess
+import tempfile
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin
+from urllib.request import ProxyHandler, Request, build_opener
+from xml.etree import ElementTree
+from zipfile import ZipFile
+
+from ds_store import DSStore
+
+PROJECT = Path(__file__).resolve().parents[1]
+RELEASE = Path(os.environ.get("PROOFVAULT_RELEASE_DIR") or PROJECT / "release").resolve()
+VERSION = os.environ.get("PROOFVAULT_VERSION") or "1.0.0"
+ASSETS = PROJECT / "assets"
+APP = "ProofVault.app"
+PKG = f"ProofVault-{VERSION}-Installer.pkg"
+DMG = f"ProofVault-{VERSION}-macOS-arm64.dmg"
+MAIN = Path("Contents/MacOS/ProofVault")
+ENGINE = Path("Contents/Resources/engine/proofvault-engine")
+UPDATER = Path("Contents/Helpers/proofvault-update")
+WEB = Path("Contents/Resources/web")
+
+
+class EntryAssets(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.files = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "script" and attrs.get("src"):
+            self.files.append(("javascript", attrs["src"]))
+        if tag == "link" and attrs.get("rel") == "stylesheet":
+            self.files.append(("text/css", attrs["href"]))
+
+
+def verify_signature(app):
+    subprocess.run(
+        ["/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", app],
+        check=True,
+    )
+
+
+def isolated_environment(directory):
+    home = directory / "home"
+    temporary = directory / "tmp"
+    home.mkdir()
+    temporary.mkdir()
+    return {
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "HOME": str(home),
+        "TMPDIR": str(temporary),
+        "TZ": "Asia/Shanghai",
+        "PROOFVAULT_DATA_DIR": str(directory / "data"),
+    }
+
+
+def verify_relocation(work):
+    app = work / APP
+    subprocess.run(["/usr/bin/ditto", RELEASE / APP, app], check=True)
+    verify_signature(app)
+    environment = isolated_environment(work)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    base = f"http://127.0.0.1:{port}/"
+    opener = build_opener(ProxyHandler({}))
+    log = work / "relocated-engine.log"
+
+    def request(path, payload=None):
+        data = json.dumps(payload).encode() if payload is not None else None
+        message = Request(urljoin(base, path), data=data, headers={"Content-Type": "application/json"})
+        with opener.open(message, timeout=2) as result:
+            assert result.status == 200, path
+            return result.headers.get_content_type(), result.read()
+
+    started = time.monotonic()
+    with log.open("wb") as output, subprocess.Popen(
+        [app / ENGINE, "--port", str(port), "--web-dir", app / WEB, "--parent-pid", str(os.getpid()),
+         "--app-bundle", app],
+        cwd=work, env=environment, stdout=output, stderr=subprocess.STDOUT,
+    ) as engine:
+        try:
+            while time.monotonic() - started < 15 and engine.poll() is None:
+                try:
+                    content_type, body = request("/api/v1/health")
+                    break
+                except (URLError, TimeoutError):
+                    time.sleep(0.05)
+            else:
+                raise AssertionError(f"Relocated engine failed to start:\n{log.read_text()}")
+            assert content_type == "application/json"
+            health = json.loads(body)
+            assert (health["status"], health["version"], health["activeSchedulesCount"]) == ("ok", VERSION, 1)
+            assert health["dbProjectsCount"] == 0 and not health["llmConfigured"]
+            print(f"Relocated engine /api/v1/health HTTP 200 in {time.monotonic() - started:.3f}s: {health}")
+
+            content_type, page = request("/")
+            assert content_type == "text/html" and page == (app / WEB / "index.html").read_bytes()
+            assets = EntryAssets()
+            assets.feed(page.decode("utf-8"))
+            assert {kind for kind, _ in assets.files} == {"javascript", "text/css"}
+            for kind, url in assets.files:
+                content_type, body = request(url)
+                assert kind in content_type and body == (app / WEB / url).read_bytes()
+                print(f"HTTP 200 {url} ({content_type}, {len(body)} bytes)")
+            try:
+                request("/api/v1/__relocation_probe__")
+            except HTTPError as error:
+                with error:
+                    assert error.code == 404 and error.headers.get_content_type() == "application/json"
+                    assert json.load(error) == {"detail": "Not Found"}
+            else:
+                raise AssertionError("Unknown API was not a JSON 404")
+
+            _, schedules_body = request("/api/v1/schedules")
+            rules = json.loads(schedules_body)["items"]
+            assert {(r["id"], r["cronExpr"], r["enabled"]) for r in rules} == {
+                ("sched_daily_global", "30 8 * * *", True),
+                ("sched_daily_cn", "0 20 * * *", False),
+            }
+            assert (Path(environment["PROOFVAULT_DATA_DIR"]) / "proofvault.db").is_file()
+            ca = app / ENGINE.parent / "_internal/certifi/cacert.pem"
+            assert b"-----BEGIN CERTIFICATE-----" in ca.read_bytes()
+            print("HTTP 200 /, HTTP 404 unknown API (JSON), production schedules and bundled CA verified")
+            for rule in rules:
+                print(f'{rule["id"]}: {rule["cronExpr"]}, enabled={rule["enabled"]}')
+            verify_phase_05(work, request)
+            verify_phase_06(request)
+        finally:
+            if engine.poll() is None:
+                engine.terminate()
+                try:
+                    engine.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    engine.kill()
+                    raise
+
+
+def verify_phase_05(work, request):
+    _, archives = request("/api/v1/archives/daily")
+    archive_index = json.loads(archives)
+    assert Path(archive_index["archiveDir"]) == work / "data" / "daily_archives"
+    assert archive_index["items"] == []
+    _, runs = request("/api/v1/audit/runs")
+    assert json.loads(runs) == {"items": []}
+    for board, source in (("total_stars", "live"), ("star_growth", "tracked")):
+        _, data = request(f"/api/v1/github/leaderboard?board={board}&source={source}")
+        result = json.loads(data)
+        assert (result["board"], result["source"]) == (board, source)
+        assert result["autoRefreshMinutes"] == result["aiTokensUsed"] == 0
+        assert result["items"] == []
+    day = "2026-12-09"
+    _, data = request("/api/v1/export", {"dates": [day], "format": "zip"})
+    export = json.loads(data)
+    assert export["mimeType"] == "application/zip" and export["encoding"] == "base64"
+    assert export["filename"].endswith(".zip")
+    saved = verify_native_zip(work, data)
+    assert saved.read_bytes() == base64.b64decode(export["content"], validate=True)
+    with ZipFile(saved) as archive:
+        assert archive.testzip() is None
+        assert archive.namelist() == [
+            f"{day}_ProofVault_情报归档.md", f"{day}_爬取与AI审计证据.json", "summary.csv",
+        ]
+        assert archive.read("summary.csv").startswith(b"\xef\xbb\xbf")
+    print("Phase 05 relocated archive, audit and zero-token leaderboard routes verified")
+    print("Relocated ZIP export decoded and atomically written by the native save implementation")
+
+
+def verify_native_zip(work, payload):
+    source = work / "CheckSave.swift"
+    source.write_text("""
+import Foundation
+
+@main
+struct CheckSave {
+    static func main() throws {
+        let args = CommandLine.arguments
+        let value = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: args[1]))) as! [String: String]
+        let export = ExportFile(filename: value["filename"]!, content: value["content"]!, encoding: value["encoding"]!)!
+        precondition(export.fileExtension == "zip")
+        precondition(ExportFile(filename: "invalid.zip", content: "%%%", encoding: "base64") == nil)
+        precondition(ExportFile(filename: "invalid.zip", content: "plain", encoding: "utf-8") == nil)
+        try export.write(to: URL(fileURLWithPath: args[2]))
+    }
+}
+""", encoding="utf-8")
+    executable = work / "check-native-save"
+    message = work / "export.json"
+    saved = work / "native-save.zip"
+    message.write_bytes(payload)
+    subprocess.run([
+        "/usr/bin/swiftc", "-O", "-target", "arm64-apple-macos13.0", "-parse-as-library",
+        "-module-cache-path", work / "swift-modules", PROJECT / "desktop/ExportFile.swift", source, "-o", executable,
+    ], check=True)
+    subprocess.run([executable, message, saved], cwd=work, env=isolated_check_environment(work), check=True)
+    return saved
+
+
+def verify_phase_06(request):
+    _, body = request("/api/v1/updater/status")
+    status = json.loads(body)
+    assert (status["currentVersion"], status["latestVersion"]) == (VERSION, VERSION)
+    assert status["canSelfReplace"] and status["state"] == "idle"
+    assert status["repo"] == "suiyisuixing/ProofVault"
+    assert not (status["autoUpdateCheck"] or status["autoUpdateDownload"])
+    print(f"Relocated updater reports {VERSION}, default repo {status['repo']} and self-replacement available")
+
+
+def isolated_check_environment(work):
+    return {"PATH": "/usr/bin:/bin", "HOME": str(work / "home"), "TMPDIR": str(work / "tmp")}
+
+
+def verify_machos(app):
+    count = 0
+    minimums = set()
+    for path in (app / "Contents").rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        with path.open("rb") as candidate:
+            if candidate.read(4) != b"\xcf\xfa\xed\xfe":
+                continue
+        assert subprocess.check_output(["/usr/bin/lipo", "-archs", path], text=True).strip() == "arm64", path
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", path], check=True)
+        build = subprocess.check_output(["/usr/bin/vtool", "-show-build", path], text=True)
+        match = re.search(r"(?m)^\s*(?:minos|version)\s+(\d+(?:\.\d+)+)", build)
+        assert match, path
+        minimums.add(match[1])
+        assert tuple(int(n) for n in match[1].split(".")[:2]) <= (13, 0), path
+        dependencies = subprocess.check_output(["/usr/bin/otool", "-L", path], text=True).splitlines()[1:]
+        for dependency in dependencies:
+            location = dependency.strip().split(" (compatibility version", 1)[0]
+            assert location.startswith(("@", "/usr/lib/", "/System/Library/")), (path, location)
+        count += 1
+    assert count > 2
+    print(f"{count} signed arm64 Mach-O files, minimum macOS versions {sorted(minimums)}, bundled or system dependencies")
+
+
+def verify_installer(work):
+    expanded = work / "pkg"
+    subprocess.run(["/usr/sbin/pkgutil", "--expand-full", RELEASE / PKG, expanded], check=True)
+    component = expanded / "ProofVault-component.pkg"
+    info = ElementTree.parse(component / "PackageInfo").getroot()
+    assert info.attrib["install-location"] == "/Applications"
+    assert info.attrib["version"] == VERSION
+    assert info.attrib.get("relocatable") == "false" and not info.findall("relocate/*")
+    assert any(bundle.get("path") == f"./{APP}" for bundle in info.findall("bundle"))
+    distribution = ElementTree.parse(expanded / "Distribution").getroot()
+    assert distribution.findtext("title") == f"ProofVault · 证源库 {VERSION}"
+    assert distribution.find("options").get("hostArchitectures") == "arm64"
+    assert distribution.find("volume-check/allowed-os-versions/os-version").get("min") == "13.0"
+    for page in ("welcome", "conclusion"):
+        filename = distribution.find(page).get("file")
+        expected = (ASSETS / filename).read_bytes().replace(b"1.0.0", VERSION.encode())
+        assert (expanded / "Resources" / filename).read_bytes() == expected
+    app = component / "Payload" / APP
+    verify_embedded_app(app)
+    print(f"PKG payload /Applications/{APP}, relocatable=false, branded Chinese Installer verified")
+
+
+def verify_embedded_app(app):
+    verify_signature(app)
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    assert info["CFBundleShortVersionString"] == info["CFBundleVersion"] == VERSION
+    for binary in (MAIN, ENGINE, UPDATER):
+        assert (app / binary).read_bytes() == (RELEASE / APP / binary).read_bytes()
+
+
+def verify_image(work):
+    # Give the check its own mount even if Finder already has the release open.
+    image = work / DMG
+    copyfile(RELEASE / DMG, image)
+    subprocess.run(["/usr/bin/hdiutil", "verify", image], check=True)
+    info = plistlib.loads(subprocess.check_output(["/usr/bin/hdiutil", "imageinfo", "-plist", image]))
+    assert info["Format"] == "UDZO"
+    mount = work / "dmg"
+    mount.mkdir()
+    attached = plistlib.loads(subprocess.check_output([
+        "/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, "-plist", image,
+    ]))
+    device = next(item["dev-entry"] for item in attached["system-entities"] if "mount-point" in item)
+    try:
+        volume = plistlib.loads(subprocess.check_output(["/usr/sbin/diskutil", "info", "-plist", device]))
+        assert volume["VolumeName"] == "ProofVault" and volume["WritableVolume"] is False
+        assert (mount / "Applications").readlink() == Path("/Applications")
+        assert (mount / ".background.png").read_bytes() == (ASSETS / "dmg-background.png").read_bytes()
+        assert (mount / ".VolumeIcon.icns").read_bytes() == (ASSETS / "ProofVault.icns").read_bytes()
+        with DSStore.open(str(mount / ".DS_Store"), "r") as layout:
+            view = layout["."]["icvp"]
+            assert view["backgroundType"] == 2 and view["backgroundImageAlias"]
+            assert layout[APP]["Iloc"] == (180, 210)
+            assert layout["Applications"]["Iloc"] == (480, 210)
+        verify_embedded_app(mount / APP)
+    finally:
+        subprocess.run(["/usr/bin/hdiutil", "detach", device], check=True)
+    print("Read-only ProofVault UDZO, Finder positions, background, volume icon and Applications link verified")
+
+
+def main():
+    subprocess.run(["/usr/bin/shasum", "-a", "256", "-c", "SHA256SUMS.txt"], cwd=RELEASE, check=True)
+    with tempfile.TemporaryDirectory(prefix="proofvault-relocation-", dir="/tmp") as temporary:
+        work = Path(temporary).resolve()
+        verify_relocation(work)
+        verify_machos(work / APP)
+        verify_installer(work)
+        verify_image(work)
+
+
+if __name__ == "__main__":
+    main()

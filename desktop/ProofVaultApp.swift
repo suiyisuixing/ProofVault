@@ -1,0 +1,451 @@
+import AppKit
+import Darwin
+import UniformTypeIdentifiers
+import WebKit
+
+private let preferredPort: UInt16 = 18765
+private let loopbackHost = "127.0.0.1"
+
+private func availableLoopbackPort(_ desired: UInt16) -> UInt16? {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_port = desired.bigEndian
+    address.sin_addr = in_addr(s_addr: inet_addr(loopbackHost))
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let bound = withUnsafeMutablePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
+            bind(fd, socketAddress, length) == 0 && getsockname(fd, socketAddress, &length) == 0
+        }
+    }
+    return bound ? UInt16(bigEndian: address.sin_port) : nil
+}
+
+private func applicationDataDirectory() -> URL {
+    let manager = FileManager.default
+    if let override = ProcessInfo.processInfo.environment["PROOFVAULT_DATA_DIR"], !override.isEmpty {
+        return URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true)
+    }
+    let home = manager.homeDirectoryForCurrentUser
+    let location = home.appendingPathComponent("Library/Application Support/ProofVault", isDirectory: true)
+    let legacy = home.appendingPathComponent(".proofvault", isDirectory: true)
+    if !manager.fileExists(atPath: location.appendingPathComponent("proofvault.db").path),
+       manager.fileExists(atPath: legacy.appendingPathComponent("proofvault.db").path) {
+        return legacy
+    }
+    return location
+}
+
+private enum StartupError: LocalizedError {
+    case resourcesMissing
+    case noPort
+    case processExited(Int32)
+    case timeout
+
+    var errorDescription: String? {
+        switch self {
+        case .resourcesMissing: return "安装包内缺少内置引擎或界面资源。"
+        case .noPort: return "无法取得本地回环端口。"
+        case .processExited(let status): return "内置引擎提前退出（退出码 \(status)）。"
+        case .timeout: return "本地引擎或界面在 15 秒内未就绪。"
+        }
+    }
+}
+
+private struct HealthResponse: Decodable {
+    let status: String
+    let version: String
+}
+
+@MainActor
+final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    private let dataDirectory = applicationDataDirectory()
+    private var logURL: URL { dataDirectory.appendingPathComponent("engine.log") }
+    private var window: NSWindow!
+    private let container = NSView()
+    private let splash = NSView()
+    private let loadingLabel = NSTextField(labelWithString: "正在启动 ProofVault 本地核验引擎…")
+    private let spinner = NSProgressIndicator()
+    private var webView: WKWebView?
+    private var engine: Process?
+    private var port: UInt16?
+    private var launchTask: Task<Void, Never>?
+    private var revealTask: Task<Void, Never>?
+    private var startDeadline: TimeInterval = 0
+    private var revealed = false
+    private var isTerminating = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        buildMenus()
+        buildWindow()
+        startDeadline = ProcessInfo.processInfo.systemUptime + 15
+        launchTask = Task { [weak self] in await self?.launchEngine() }
+    }
+
+    private func buildWindow() {
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1380, height: 860),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false
+        )
+        window.title = "ProofVault"
+        window.minSize = NSSize(width: 980, height: 640)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.contentView = container
+
+        splash.wantsLayer = true
+        splash.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        splash.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(splash)
+        fill(splash, in: container)
+        spinner.style = .spinning
+        spinner.controlSize = .regular
+        spinner.startAnimation(nil)
+        loadingLabel.font = .systemFont(ofSize: 16, weight: .medium)
+        let stack = NSStackView(views: [spinner, loadingLabel])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 15
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        splash.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: splash.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: splash.centerYAnchor)
+        ])
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    private func fill(_ subview: NSView, in parent: NSView) {
+        NSLayoutConstraint.activate([
+            subview.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
+            subview.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
+            subview.topAnchor.constraint(equalTo: parent.topAnchor),
+            subview.bottomAnchor.constraint(equalTo: parent.bottomAnchor)
+        ])
+    }
+
+    private func buildMenus() {
+        let bar = NSMenu()
+        let app = NSMenu(title: "ProofVault")
+        let appItem = NSMenuItem()
+        appItem.submenu = app
+        bar.addItem(appItem)
+        app.addItem(withTitle: "关于 ProofVault", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        let reload = app.addItem(withTitle: "刷新界面", action: #selector(reloadPage), keyEquivalent: "r")
+        reload.target = self
+        app.addItem(.separator())
+        app.addItem(withTitle: "退出 ProofVault", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        let edit = NSMenu(title: "编辑")
+        let editItem = NSMenuItem(title: "编辑", action: nil, keyEquivalent: "")
+        editItem.submenu = edit
+        bar.addItem(editItem)
+        edit.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        for (title, action, shortcut) in [
+            ("剪切", "cut:", "x"), ("复制", "copy:", "c"), ("粘贴", "paste:", "v"), ("全选", "selectAll:", "a")
+        ] {
+            edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: shortcut)
+        }
+
+        let windows = NSMenu(title: "窗口")
+        let windowItem = NSMenuItem(title: "窗口", action: nil, keyEquivalent: "")
+        windowItem.submenu = windows
+        bar.addItem(windowItem)
+        windows.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        NSApp.windowsMenu = windows
+        NSApp.mainMenu = bar
+    }
+
+    @objc private func reloadPage() {
+        webView?.reload()
+    }
+
+    private func launchEngine() async {
+        do {
+            guard let resources = Bundle.main.resourceURL else { throw StartupError.resourcesMissing }
+            let web = resources.appendingPathComponent("web", isDirectory: true)
+            let executable = resources.appendingPathComponent("engine/proofvault-engine")
+            guard FileManager.default.isExecutableFile(atPath: executable.path),
+                  FileManager.default.fileExists(atPath: web.appendingPathComponent("index.html").path) else {
+                throw StartupError.resourcesMissing
+            }
+            var chosen = availableLoopbackPort(preferredPort) ?? availableLoopbackPort(0)
+            var retried = false
+            while let candidate = chosen {
+                let launchID = UUID().uuidString
+                let child = try startEngine(executable, web: web, port: candidate, launchID: launchID)
+                do {
+                    try await waitForHealth(port: candidate, launchID: launchID, child: child)
+                    try Task.checkCancellation()
+                    port = candidate
+                    showWebView(port: candidate)
+                    return
+                } catch StartupError.processExited(let status) {
+                    // Reallocate if another process won the interval between probe and bind.
+                    guard !retried, availableLoopbackPort(candidate) == nil else {
+                        throw StartupError.processExited(status)
+                    }
+                    retried = true
+                    chosen = availableLoopbackPort(0)
+                }
+            }
+            throw StartupError.noPort
+        } catch is CancellationError {
+            return
+        } catch {
+            showFailure(error)
+        }
+    }
+
+    private func startEngine(_ executable: URL, web: URL, port: UInt16, launchID: String) throws -> Process {
+        let files = FileManager.default
+        try files.createDirectory(at: dataDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if !files.fileExists(atPath: logURL.path) {
+            _ = files.createFile(atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        let log = try FileHandle(forWritingTo: logURL)
+        defer { try? log.close() }
+        try log.seekToEnd()
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["--port", String(port), "--web-dir", web.path, "--parent-pid", String(getpid()),
+                             "--app-bundle", Bundle.main.bundleURL.path]
+        var environment = ProcessInfo.processInfo.environment
+        environment.removeValue(forKey: "PYTHONPATH")
+        environment.removeValue(forKey: "PYTHONHOME")
+        environment.removeValue(forKey: "VIRTUAL_ENV")
+        environment.removeValue(forKey: "PROOFVAULT_VERSION")
+        environment["PROOFVAULT_DATA_DIR"] = dataDirectory.path
+        environment["PROOFVAULT_LAUNCH_ID"] = launchID
+        process.environment = environment
+        process.currentDirectoryURL = dataDirectory
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = log
+        process.standardError = log
+        process.terminationHandler = { [weak self] child in
+            Task { @MainActor in
+                guard let self, self.engine === child, self.revealed, !self.isTerminating else { return }
+                self.showFailure(StartupError.processExited(child.terminationStatus))
+            }
+        }
+        try process.run()
+        engine = process
+        return process
+    }
+
+    private func waitForHealth(port: UInt16, launchID: String, child: Process) async throws {
+        let url = URL(string: "http://\(loopbackHost):\(port)/api/v1/health")!
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 0.5
+        config.timeoutIntervalForResource = 1
+        config.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        while ProcessInfo.processInfo.systemUptime < startDeadline {
+            try Task.checkCancellation()
+            guard child.isRunning else { throw StartupError.processExited(child.terminationStatus) }
+            if let (data, response) = try? await session.data(from: url),
+               let http = response as? HTTPURLResponse, http.statusCode == 200,
+               http.value(forHTTPHeaderField: "X-ProofVault-Launch-ID") == launchID,
+               let health = try? JSONDecoder().decode(HealthResponse.self, from: data),
+               health.status == "ok", health.version == version, child.isRunning {
+                return
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        throw StartupError.timeout
+    }
+
+    private func showWebView(port: UInt16) {
+        let origin = "http://\(loopbackHost):\(port)"
+        let configuration = WKWebViewConfiguration()
+        let bridge = configuration.userContentController
+        bridge.add(self, name: "saveFile")
+        bridge.add(self, name: "quitForUpdate")
+        bridge.addUserScript(WKUserScript(
+            source: """
+            window.__PROOFVAULT_MACOS__ = true;
+            window.__PROOFVAULT_API_BASE__ = "\(origin)/api/v1";
+            """,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = self
+        view.uiDelegate = self
+        view.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(view, positioned: .below, relativeTo: splash)
+        fill(view, in: container)
+        webView = view
+        view.load(URLRequest(url: URL(string: "\(origin)/?desktop=1")!))
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard !revealed, revealTask == nil else { return }
+        revealTask = Task { [weak self] in
+            guard let self else { return }
+            let ready = """
+            (() => {
+              const badge = document.querySelector('button[title="点击刷新本地采集引擎状态"]')?.textContent || "";
+              const count = Number(badge.match(/\\((\\d+)\\)/)?.[1] || "0");
+              const empty = Array.from(document.querySelectorAll("button")).some(b => b.textContent.includes("预览 6 条样本"));
+              return badge.includes("本地引擎就绪 · 实时库") && (count > 0 || empty);
+            })()
+            """
+            while !Task.isCancelled && ProcessInfo.processInfo.systemUptime < self.startDeadline {
+                if let online = try? await webView.evaluateJavaScript(ready) as? Bool, online {
+                    self.revealed = true
+                    self.splash.isHidden = true
+                    self.spinner.stopAnimation(nil)
+                    self.window.makeFirstResponder(webView)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 60_000_000)
+            }
+            if !Task.isCancelled { self.showFailure(StartupError.timeout) }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if !revealed && (error as NSError).code != NSURLErrorCancelled && !isTerminating {
+            showFailure(error)
+        }
+    }
+
+    private func sameOrigin(_ url: URL) -> Bool {
+        guard let port else { return false }
+        return url.scheme == "http" && url.host == loopbackHost && url.port == Int(port)
+    }
+
+    private func openExternal(_ url: URL) {
+        if url.scheme == "https" || url.scheme == "http" {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        if action.targetFrame == nil || sameOrigin(url) {
+            decisionHandler(.allow)
+        } else {
+            if action.navigationType == .linkActivated { openExternal(url) }
+            decisionHandler(.cancel)
+        }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url, action.targetFrame == nil {
+            if sameOrigin(url) {
+                webView.load(action.request)
+            } else if action.navigationType == .linkActivated {
+                openExternal(url)
+            }
+        }
+        return nil
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let url = message.frameInfo.request.url, sameOrigin(url) else { return }
+        if message.name == "quitForUpdate" {
+            Task { [weak self] in await self?.quitForUpdate() }
+            return
+        }
+        guard message.name == "saveFile",
+              let payload = message.body as? [String: Any], let file = payload["filename"] as? String,
+              let content = payload["content"] as? String, window.attachedSheet == nil else { return }
+        let encoding = payload["encoding"] as? String ?? "utf-8"
+        guard let export = ExportFile(filename: file, content: content, encoding: encoding) else { return }
+        let panel = NSSavePanel()
+        panel.title = "保存 ProofVault 导出"
+        panel.nameFieldStringValue = export.filename
+        panel.allowedContentTypes = [UTType(filenameExtension: export.fileExtension) ?? .plainText]
+        panel.canCreateDirectories = true
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let target = panel.url else { return }
+            do {
+                try export.write(to: target)
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "保存导出失败"
+                alert.informativeText = error.localizedDescription
+                if let window = self?.window { alert.beginSheetModal(for: window) }
+            }
+        }
+    }
+
+    private func quitForUpdate() async {
+        guard !isTerminating, let port, let engine, engine.isRunning else { return }
+        let url = URL(string: "http://\(loopbackHost):\(port)/api/v1/updater/status")!
+        let options = URLSessionConfiguration.ephemeral
+        options.timeoutIntervalForRequest = 2
+        options.timeoutIntervalForResource = 3
+        options.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: options)
+        defer { session.invalidateAndCancel() }
+        if let (data, response) = try? await session.data(from: url),
+           (response as? HTTPURLResponse)?.statusCode == 200,
+           let status = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           status["state"] as? String == "installing", status["installMode"] as? String == "self_replace",
+           !isTerminating, engine.isRunning {
+            isTerminating = true
+            NSApp.terminate(nil)
+        }
+    }
+
+    private func showFailure(_ error: Error) {
+        spinner.stopAnimation(nil)
+        splash.isHidden = false
+        loadingLabel.stringValue = "ProofVault 内置引擎未就绪"
+        guard window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "ProofVault 无法连接本地引擎"
+        alert.informativeText = "\(error.localizedDescription)\n\n日志位置\n\(logURL.path)"
+        alert.addButton(withTitle: "确定")
+        alert.beginSheetModal(for: window)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        isTerminating = true
+        launchTask?.cancel()
+        revealTask?.cancel()
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "saveFile")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "quitForUpdate")
+        if let engine, engine.isRunning { engine.terminate() }
+    }
+}
+
+@main
+@MainActor
+struct ProofVault {
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let delegate = ProofVaultDelegate()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}

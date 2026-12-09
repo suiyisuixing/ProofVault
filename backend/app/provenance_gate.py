@@ -1,0 +1,229 @@
+import hashlib
+import ipaddress
+import json
+import re
+from collections import defaultdict
+from collections.abc import Mapping
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from urllib.parse import SplitResult, urlsplit
+
+from app.config import get_data_dir
+from app.filesystem import exclusive_file_lock, write_json_atomically
+from app.schemas import IntelligenceRecord
+
+HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.I | re.ASCII)
+REPO_PART = re.compile(r"[a-z0-9_][a-z0-9._-]*", re.I | re.ASCII)
+PLACEHOLDER_DOMAINS = ("example.com", "example.net", "example.org")
+LOCAL_SUFFIXES = (".example", ".invalid", ".test", ".localhost", ".local")
+
+
+class ProvenanceError(ValueError):
+    """The record or snapshot does not meet the evidence contract."""
+
+
+def normalize_text(value: str) -> str:
+    return " ".join(value.split())
+
+
+def validate_source_url(url: str) -> SplitResult:
+    if not url or "\\" in url or any(char.isspace() or ord(char) < 32 for char in url):
+        raise ProvenanceError("URL 须为完整的 HTTP(S) 网址")
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").removesuffix(".")
+        port = parts.port
+    except ValueError:
+        raise ProvenanceError("URL 的主机名或端口无效") from None
+    if (
+        parts.scheme not in {"http", "https"}
+        or not host
+        or "@" in parts.netloc
+        or port == 0
+    ):
+        raise ProvenanceError("URL 须为不含账号信息的完整 HTTP(S) 网址")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            host = host.encode("idna").decode("ascii").lower()
+        except UnicodeError:
+            raise ProvenanceError("URL 的主机名无效") from None
+        if "." not in host or not all(HOST_LABEL.fullmatch(part) for part in host.split(".")):
+            raise ProvenanceError("URL 的主机名无效")
+        if host.endswith(LOCAL_SUFFIXES) or any(
+            host == domain or host.endswith("." + domain) for domain in PLACEHOLDER_DOMAINS
+        ):
+            raise ProvenanceError("URL 使用了占位或本地保留域名")
+    return parts
+
+
+def repo_identity(url: str) -> tuple[str, str, str] | None:
+    """Return provider and repository coordinates for a site or metadata URL."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower().removeprefix("www.").removesuffix(".")
+    if parts.scheme not in {"http", "https"} or parts.port not in {None, 80, 443}:
+        return None
+    segments = parts.path.strip("/").split("/")
+    if host == "api.github.com" and segments[:1] == ["repos"]:
+        host, segments = "github.com", segments[1:]
+    if host == "gitee.com" and segments[:3] == ["api", "v5", "repos"]:
+        segments = segments[3:]
+    if host not in {"github.com", "gitee.com"} or len(segments) != 2:
+        return None
+    owner, name = segments
+    name = name.removesuffix(".git")
+    if REPO_PART.fullmatch(owner) and REPO_PART.fullmatch(name):
+        return host, owner, name
+    return None
+
+
+def parse_timestamp(value: str) -> datetime:
+    if "T" not in value and " " not in value:
+        raise ValueError("时间须包含日期和时刻")
+    parsed = datetime.fromisoformat(value)
+    return parsed.replace(tzinfo=parsed.tzinfo or UTC).astimezone(UTC)
+
+
+def iso_utc(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def compute_post_award_vitality(
+    award_year_or_date: str | int | date | datetime | None,
+    last_commit_iso: str,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    try:
+        commit = parse_timestamp(last_commit_iso)
+    except (ValueError, OverflowError):
+        return False
+    current = now or datetime.now(UTC)
+    current = current.replace(tzinfo=current.tzinfo or UTC)
+    age = current - commit
+    if age < timedelta(0):
+        return False
+    if age <= timedelta(days=90):
+        return True
+    try:
+        if isinstance(award_year_or_date, datetime):
+            award = award_year_or_date
+        elif isinstance(award_year_or_date, date):
+            award = datetime.combine(award_year_or_date, datetime.min.time())
+        elif str(award_year_or_date).isdigit() and len(str(award_year_or_date)) == 4:
+            # The latest possible award date gives a conservative result for a year alone.
+            award = datetime(int(award_year_or_date), 12, 31)
+        else:
+            award = datetime.fromisoformat(str(award_year_or_date))
+    except ValueError:
+        return False
+    award = award.replace(tzinfo=award.tzinfo or UTC)
+    return commit - award > timedelta(days=30)
+
+
+class SnapshotStore:
+    def __init__(self, data_dir: Path):
+        self.data_dir = data_dir
+
+    @staticmethod
+    def path_for(url: str, *, raw: bool = False) -> str:
+        digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
+        directory = "audit_snapshots" if raw else "snapshots"
+        return f"{directory}/{digest}.json"
+
+    def read_captures(self, url: str, *, raw: bool = False) -> list[str]:
+        try:
+            data = json.loads((self.data_dir / self.path_for(url, raw=raw)).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        except (ValueError, OSError):
+            raise ProvenanceError("本地快照无法读取") from None
+        if not isinstance(data, list) or any(not isinstance(item, str) for item in data):
+            raise ProvenanceError("本地快照格式无效")
+        return data
+
+    def save_snapshot(self, url: str, raw_text: str, *, raw: bool = False) -> str:
+        validate_source_url(url)
+        if not raw_text.strip():
+            raise ProvenanceError("快照正文不得为空")
+        relative_path = self.path_for(url, raw=raw)
+        path = self.data_dir / relative_path
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with exclusive_file_lock(path.parent / ".snapshots.lock"):
+            captures = self.read_captures(url, raw=raw)
+            changed = captures[-1:] != [raw_text] if raw else raw_text not in captures
+            if changed:
+                # Keep older revisions so refreshing a shared URL never destroys its evidence.
+                write_json_atomically(path, [*captures, raw_text])
+        return relative_path
+
+
+def save_snapshot(url: str, raw_text: str) -> str:
+    return SnapshotStore(get_data_dir()).save_snapshot(url, raw_text)
+
+
+def metric_occurs(value: str, text: str) -> bool:
+    value = normalize_text(value)
+    if not value:
+        return False
+    pattern = re.escape(value)
+    if re.match(r"^[+−-]?(?:\d|\.\d)", value):
+        pattern = r"(?<![\d.+−-])(?<!\d,)" + pattern
+    if value[-1].isdigit():
+        pattern += r"(?!\d|[.,]\d)"
+    return re.search(pattern, text) is not None
+
+
+def validate_record(
+    record: IntelligenceRecord,
+    snapshots: SnapshotStore,
+    captures: Mapping[str, str] | None = None,
+) -> None:
+    if not record.sources:
+        raise ProvenanceError("sources 至少需要 1 条已核验来源")
+
+    metrics_by_source: dict[int, list[tuple[int, str]]] = defaultdict(list)
+    for idx, metric in enumerate(record.metrics):
+        if not 0 <= metric.ref_idx < len(record.sources):
+            raise ProvenanceError(f"metrics[{idx}].refIdx 越界")
+        metrics_by_source[metric.ref_idx].append((idx, metric.value))
+
+    verified_repos = set()
+    for idx, source in enumerate(record.sources):
+        label = f"sources[{idx}]"
+        try:
+            validate_source_url(source.url)
+            parse_timestamp(source.fetched_at)
+        except (ValueError, OverflowError) as error:
+            raise ProvenanceError(f"{label} 的 URL 或 fetchedAt 无效（{error}）") from None
+        if not 200 <= source.http_code < 300 or not re.match(
+            rf"^{source.http_code}\s+\S", source.status
+        ):
+            raise ProvenanceError(f"{label} 缺少与 HTTP 状态码一致的成功抓取状态")
+        if not 10 <= len(source.quote.strip()) <= 600:
+            raise ProvenanceError(f"{label}.quote 须为 10 至 600 字符的原文")
+        if source.snapshot_path != snapshots.path_for(source.url):
+            raise ProvenanceError(f"{label}.snapshotPath 与 URL 的 SHA-256 不符")
+
+        texts = [captures[source.url]] if captures is not None and source.url in captures else (
+            snapshots.read_captures(source.url)
+        )
+        quote = normalize_text(source.quote)
+        normalized = map(normalize_text, texts)
+        matching = [text for text in normalized if quote in text]
+        if not matching:
+            raise ProvenanceError(f"{label}.quote 在本地快照中未找到")
+        for metric_idx, value in metrics_by_source[idx]:
+            matching = [text for text in matching if metric_occurs(value, text)]
+            if not matching:
+                raise ProvenanceError(f"metrics[{metric_idx}].value 在对应来源快照中未找到")
+        identity = repo_identity(source.url)
+        if identity is not None:
+            verified_repos.add(tuple(part.casefold() for part in identity))
+
+    if record.github.url:
+        validate_source_url(record.github.url)
+        identity = repo_identity(record.github.url)
+        if identity is None or tuple(part.casefold() for part in identity) not in verified_repos:
+            raise ProvenanceError("github.url 缺少已核验的对应仓库来源")

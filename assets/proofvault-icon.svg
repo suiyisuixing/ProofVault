@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="pv-base" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#171A24"/>
+      <stop offset="100%" stop-color="#0B0D13"/>
+    </linearGradient>
+    <linearGradient id="pv-spine" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#166534"/>
+      <stop offset="100%" stop-color="#0C3B1E"/>
+    </linearGradient>
+    <linearGradient id="pv-cobalt" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="pv-folio" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FAF8F4"/>
+      <stop offset="100%" stop-color="#EBE6DC"/>
+    </linearGradient>
+    <clipPath id="pv-squircle">
+      <rect x="64" y="64" width="896" height="896" rx="204" ry="204"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#pv-squircle)">
+    <!-- Obsidian Titanium Vault Base (from B: ProofScout) -->
+    <rect x="64" y="64" width="896" height="896" fill="url(#pv-base)"/>
+
+    <!-- Deep Forest Archival Spine on Left (from C: VeriVault) -->
+    <rect x="64" y="64" width="232" height="896" fill="url(#pv-spine)"/>
+    <line x1="296" y1="64" x2="296" y2="960" stroke="#D97706" stroke-width="12"/>
+
+    <!-- Verification Check Seal on Spine -->
+    <circle cx="180" cy="242" r="50" fill="#0B2E18" stroke="#FCD34D" stroke-width="11"/>
+    <path d="M 157 242 L 174 259 L 205 226" fill="none" stroke="#FCD34D" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Spine Calibration Ticks -->
+    <line x1="142" y1="736" x2="218" y2="736" stroke="#86EFAC" stroke-opacity="0.55" stroke-width="10" stroke-linecap="round"/>
+    <line x1="142" y1="782" x2="196" y2="782" stroke="#86EFAC" stroke-opacity="0.35" stroke-width="10" stroke-linecap="round"/>
+
+    <!-- Warm Mineral Archival Folio Sheet in Vault -->
+    <rect x="364" y="186" width="504" height="652" rx="48" fill="url(#pv-folio)" stroke="#D6CFC2" stroke-width="8"/>
+
+    <!-- Precision Scout Reticle Corner Marks (3 corners; 4th corner anchored by Gold Citation Badge) -->
+    <g fill="none" stroke="#94A3B8" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 416 276 L 416 238 L 454 238"/>
+      <path d="M 778 238 L 816 238 L 816 276"/>
+      <path d="M 454 786 L 416 786 L 416 748"/>
+    </g>
+
+    <!-- Interlocking Geometric Proof Chain in Center (-45 deg) -->
+    <defs>
+      <clipPath id="pv-top-weave">
+        <rect x="-64" y="-128" width="128" height="104"/>
+      </clipPath>
+    </defs>
+    <g transform="translate(612, 476) rotate(-45)">
+      <!-- Left Link (Dark Slate) -->
+      <rect x="-188" y="-74" width="236" height="148" rx="74" fill="none" stroke="#1E293B" stroke-width="38"/>
+      <!-- Right Link (Electric Cobalt, passes over at bottom crossing) -->
+      <rect x="-48" y="-74" width="236" height="148" rx="74" fill="none" stroke="url(#pv-cobalt)" stroke-width="38"/>
+      <!-- Left Link passes seamlessly over Right Link at top crossing (0, -69.28) -->
+      <rect x="-188" y="-74" width="236" height="148" rx="74" fill="none" stroke="#1E293B" stroke-width="38" clip-path="url(#pv-top-weave)"/>
+    </g>
+
+    <!-- Gold Award & Citation Badge [↗] at Bottom Right of Folio -->
+    <g transform="translate(702, 668)">
+      <rect x="0" y="0" width="114" height="114" rx="28" fill="#FEF3C7" stroke="#D97706" stroke-width="9"/>
+      <path d="M 37 77 L 77 37 M 47 37 L 77 37 L 77 67" fill="none" stroke="#B45309" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Outer Rim Highlight -->
+    <rect x="72" y="72" width="880" height="880" rx="198" ry="198" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="8"/>
+  </g>
+</svg>

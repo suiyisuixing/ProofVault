@@ -1,0 +1,28 @@
+# macOS
+.DS_Store
+
+# Frontend dependencies & compiled bundle (rebuilt cleanly in CI)
+frontend/node_modules/
+frontend/dist/
+design-preview/node_modules/
+design-preview/dist/
+
+# Python virtual environment, caches & PyInstaller freeze output
+backend/.venv/
+backend/.pytest_cache/
+backend/build/
+backend/dist/
+backend/.freeze.*/
+**/__pycache__/
+*.py[cod]
+
+# Local built macOS installers & app bundles (published via GitHub Releases)
+release/
+
+# Local runtime secrets & SQLite data (never commit API keys or local vault DB)
+.proofvault/
+settings.json
+*.db
+*.db-wal
+*.db-shm
+engine.log

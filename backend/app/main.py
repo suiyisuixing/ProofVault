@@ -1,0 +1,97 @@
+import os
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+from fastapi import APIRouter, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.config import SettingsStore, get_data_dir
+from app.db.database import Database
+from app.db.repository import Repository
+from app.desktop_web import API_PREFIX, DesktopWebMount
+from app.leaderboard.service import GithubLeaderboard
+from app.orchestrator.collection import CollectionRunner
+from app.provenance_gate import SnapshotStore
+from app.routers import archives, audit, collect, export, health, leaderboard, projects, schedules, settings, updater
+from app.scheduler.radar import DEFAULT_RULES, RadarScheduler
+from app.updater.service import Updater
+from app.version import current_version
+
+
+def create_app(
+    *,
+    outbound_transport: httpx.BaseTransport | None = None,
+    model_transport: httpx.BaseTransport | None = None,
+    enable_scheduler: bool = True,
+    seed_default_schedules: bool = False,
+    schedule_clock: Callable[[], datetime] | None = None,
+    web_dir: str | Path | None = None,
+    app_bundle: str | Path | None = None,
+    parent_pid: int | None = None,
+) -> FastAPI:
+    configured_bundle = app_bundle or os.environ.get("PROOFVAULT_APP_BUNDLE")
+    bundle = Path(configured_bundle).expanduser() if configured_bundle else None
+    version = current_version(bundle)
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        data_dir = get_data_dir()
+        db = Database(data_dir)
+        db.initialize()
+        application.state.settings_store = SettingsStore(data_dir)
+        repository = Repository(db, SnapshotStore(data_dir), clock=schedule_clock, settings=application.state.settings_store)
+        repository.fail_interrupted_jobs()
+        repository.archives.dirty()
+        application.state.repository = repository
+        application.state.outbound_transport = outbound_transport
+        application.state.model_transport = model_transport
+        application.state.collector = collector = CollectionRunner(
+            repository, application.state.settings_store, outbound_transport, model_transport,
+        )
+        application.state.leaderboard = board_service = GithubLeaderboard(repository, outbound_transport)
+        application.state.updater = update_service = Updater(
+            application.state.settings_store, version, app_bundle=bundle, parent_pid=parent_pid,
+            transport=outbound_transport, clock=schedule_clock,
+        )
+        if seed_default_schedules:
+            repository.seed_default_schedules(DEFAULT_RULES)
+        application.state.scheduler = scheduler = RadarScheduler(
+            repository, collector, clock=schedule_clock, leaderboard=board_service, updater=update_service,
+        )
+        if enable_scheduler:
+            await scheduler.start()
+        try:
+            yield
+        finally:
+            update_service.stopping.set()
+            await scheduler.stop()
+
+    application = FastAPI(title="ProofVault", version=version, lifespan=lifespan)
+    application.add_middleware(
+        CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+    )
+
+    @application.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, error: RequestValidationError) -> JSONResponse:
+        if request.url.path == "/api/v1/settings":
+            return JSONResponse(status_code=422, content={"detail": "设置参数无效"})
+        return JSONResponse(status_code=422, content={"detail": [
+            {key: item[key] for key in ("loc", "msg", "type")} for item in error.errors()
+        ]})
+
+    api = APIRouter(prefix=API_PREFIX)
+    for router in (health.router, projects.router, settings.router, schedules.router, collect.router,
+                   export.router, archives.router, audit.router, leaderboard.router, updater.router):
+        api.include_router(router)
+    application.include_router(api)
+    if web_dir is not None:
+        application.router.routes.append(DesktopWebMount(web_dir))
+    return application
+
+
+app = create_app()
