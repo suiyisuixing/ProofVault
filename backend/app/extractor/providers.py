@@ -7,12 +7,16 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from app.config import Settings
+from app.local_endpoints import LocalTransport
+from app.schemas import OutputLanguage
 
 PROVIDER_ORDER = {
-    "deepseek_primary": ("deepseek", "google"),
-    "google_primary": ("google", "deepseek"),
+    "deepseek_primary": ("deepseek", "google", "local"),
+    "google_primary": ("google", "deepseek", "local"),
     "deepseek_only": ("deepseek",),
     "google_only": ("google",),
+    "local_only": ("local",),
+    "local_primary": ("local", "deepseek", "google"),
     "rules_only": (),
 }
 MAX_RESPONSE_BYTES = 1024 * 1024
@@ -28,6 +32,9 @@ OUTPUT_SCHEMA = {
         "summaryEvidence": SPAN,
         "subtitle": TEXT,
         "subtitleEvidence": SPAN,
+        "editorialTitle": TEXT,
+        "editorialBody": TEXT,
+        "editorialEvidence": {"type": "array", "items": SPAN},
         "award": {
             "type": "object",
             "properties": {
@@ -57,6 +64,15 @@ quotes 可用于推荐某一来源的更精确引文。无法确认的字段省�
 "quote":"独立评测集上的准确率为 94.2%。"}],"quotes":[]}。示例是格式说明，不是此项目证据。"""
 
 
+def instructions(language: OutputLanguage) -> str:
+    target = {"zh": "中文", "en": "English", "original": "原始快照的实际语种"}[language]
+    return INSTRUCTIONS + (
+        f"\n另用 {target} 写 editorialTitle 与 editorialBody（一至两段）。只翻译或编译已给出的事实，"
+        "保留专名和原始数字，勿添加外链、主张、数字或 Markdown 符号。为文章给出 editorialEvidence 数组，"
+        "包含支持正文的 refIdx 与 10 至 600 字符连续原文。找不到原文时省略文章字段。"
+    )
+
+
 def model_proxy(base_url: str, outbound_proxy: str) -> str | None:
     host = (urlsplit(base_url).hostname or "").rstrip(".").casefold()
     if host == "localhost" or host.endswith((".localhost", ".local")):
@@ -80,12 +96,13 @@ def read_model_json(
     payload: dict,
     settings: Settings,
     transport: httpx.BaseTransport | None,
+    direct: bool = False,
 ) -> dict | None:
     deadline = monotonic() + settings.request_timeout_sec
     try:
         with httpx.Client(
-            proxy=model_proxy(url, settings.outbound_proxy) if transport is None else None,
-            transport=transport,
+            proxy=None if direct or transport is not None else model_proxy(url, settings.outbound_proxy),
+            transport=transport if transport is not None or not direct else LocalTransport(trust_env=False),
             timeout=settings.request_timeout_sec,
             follow_redirects=False,
             trust_env=False,
@@ -105,23 +122,23 @@ def read_model_json(
         return None
 
 
-def deepseek_completion(
-    settings: Settings, context: str, transport: httpx.BaseTransport | None = None,
+def openai_completion(
+    settings: Settings, base: str, key: str, model: str, context: str,
+    transport: httpx.BaseTransport | None, prompt: str, *, direct: bool = False,
 ) -> str | None:
-    if not (settings.deepseek_api_key and settings.deepseek_base_url and settings.deepseek_model):
-        return None
     document = read_model_json(
-        url=settings.deepseek_base_url.rstrip("/") + "/chat/completions",
-        headers={"Authorization": f"Bearer {settings.deepseek_api_key.get_secret_value()}"},
+        url=base.rstrip("/") + "/chat/completions",
+        headers={"Authorization": f"Bearer {key}"} if key else {},
         payload={
-            "model": settings.deepseek_model,
-            "messages": [{"role": "system", "content": INSTRUCTIONS}, {"role": "user", "content": context}],
+            "model": model,
+            "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": context}],
             "response_format": {"type": "json_object"},
             "temperature": 0.1,
             "max_tokens": 2500,
         },
         settings=settings,
         transport=transport,
+        direct=direct,
     )
     try:
         selected = document["choices"][0]
@@ -131,19 +148,42 @@ def deepseek_completion(
         return None
 
 
+class LocalOpenAiProvider:
+    def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None):
+        self.settings = settings
+        self.transport = transport
+
+    def complete(self, context: str, prompt: str) -> str | None:
+        config = self.settings
+        return openai_completion(config, config.local_llm_base_url, config.local_llm_api_key.get_secret_value(),
+                                 config.local_llm_model, context, self.transport, prompt, direct=True)
+
+
+def deepseek_completion(
+    settings: Settings, context: str, transport: httpx.BaseTransport | None = None,
+    *, model: str | None = None, prompt: str = INSTRUCTIONS,
+) -> str | None:
+    return openai_completion(settings, settings.deepseek_base_url, settings.deepseek_api_key.get_secret_value(),
+                             model or settings.deepseek_model, context, transport, prompt)
+
+
 def google_completion(
     settings: Settings, context: str, transport: httpx.BaseTransport | None = None,
+    *, model: str | None = None, prompt: str = INSTRUCTIONS,
 ) -> str | None:
     if not (settings.google_api_key and settings.google_base_url and settings.google_model):
         return None
     base = settings.google_base_url.rstrip("/")
     versioned = base if base.endswith("/v1beta") else base + "/v1beta"
-    model = quote(settings.google_model.removeprefix("models/"), safe="")
+    selected_model = (model or settings.google_model).removeprefix("models/")
+    if selected_model == "gemini-3.1-pro" and urlsplit(base).hostname == "generativelanguage.googleapis.com":
+        selected_model = "gemini-3.1-pro-preview"
+    model_name = quote(selected_model, safe="")
     document = read_model_json(
-        url=f"{versioned}/models/{model}:generateContent",
+        url=f"{versioned}/models/{model_name}:generateContent",
         headers={"x-goog-api-key": settings.google_api_key.get_secret_value()},
         payload={
-            "systemInstruction": {"parts": [{"text": INSTRUCTIONS}]},
+            "systemInstruction": {"parts": [{"text": prompt}]},
             "contents": [{"role": "user", "parts": [{"text": context}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
@@ -170,21 +210,34 @@ def google_completion(
 
 def request_refinement(
     settings: Settings, context: str, transport: httpx.BaseTransport | None = None,
-    *, on_attempt: Callable[[str], None] | None = None,
+    *, on_attempt: Callable[[str], None] | None = None, language: OutputLanguage = "zh",
 ) -> dict | None:
     adapters = {"deepseek": deepseek_completion, "google": google_completion}
+    prompt = instructions(language)
     for provider in PROVIDER_ORDER[settings.ai_provider_mode]:
-        if not all(getattr(settings, f"{provider}_{field}") for field in ("api_key", "base_url", "model")):
-            continue
-        if on_attempt:
-            on_attempt(provider)
-        text = adapters[provider](settings, context, transport)
-        if not text:
-            continue
-        try:
-            result = json.loads(text, parse_constant=reject_non_json_number)
-        except (ValueError, RecursionError):
-            continue
-        if isinstance(result, dict):
-            return result
+        if provider == "local":
+            if not settings.local_configured:
+                continue
+            versions = [settings.local_llm_model]
+        else:
+            if not all(getattr(settings, f"{provider}_{field}") for field in ("api_key", "base_url", "model")):
+                continue
+            versions = [getattr(settings, f"{provider}_model")]
+            if settings.auto_try_model_versions:
+                versions.extend(getattr(settings, f"{provider}_candidate_models"))
+        for version in dict.fromkeys(versions):
+            if on_attempt:
+                on_attempt(f"{provider}:{version}")
+            if provider == "local":
+                text = LocalOpenAiProvider(settings, transport).complete(context, prompt)
+            else:
+                text = adapters[provider](settings, context, transport, model=version, prompt=prompt)
+            if not text:
+                continue
+            try:
+                result = json.loads(text, parse_constant=reject_non_json_number)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(result, dict):
+                return result
     return None

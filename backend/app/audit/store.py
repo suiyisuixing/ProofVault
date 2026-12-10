@@ -158,6 +158,10 @@ class AuditStore:
             """INSERT OR IGNORE INTO archive_dirty(local_date)
                SELECT DISTINCT local_date FROM archive_run_projects WHERE job_id = ?""", (job_id,),
         )
+        db.execute(
+            "INSERT OR IGNORE INTO archive_dirty SELECT local_date FROM archive_run_projects WHERE local_date = ?",
+            (row["local_date"],),
+        )
 
     @staticmethod
     def populate(db: sqlite3.Connection, row: sqlite3.Row) -> RunSummary:
@@ -189,7 +193,7 @@ class AuditStore:
         return db.execute(
             """SELECT a.* FROM audit_runs a WHERE ? = '' OR a.local_date = ? OR EXISTS (
                    SELECT 1 FROM archive_run_projects p WHERE p.job_id = a.job_id AND p.local_date = ?
-               ) ORDER BY a.started_utc DESC, a.job_id DESC LIMIT ?""", (day, day, day, limit),
+               ) ORDER BY a.started_utc DESC, a.rowid DESC LIMIT ?""", (day, day, day, limit),
         ).fetchall()
 
     def runs(self, day: str, limit: int = 50) -> list[RunSummary]:

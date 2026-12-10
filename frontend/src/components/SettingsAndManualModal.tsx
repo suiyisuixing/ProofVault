@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   AiProviderMode,
   AutoRefreshMinutes,
+  ConcreteSection,
+  OutputLanguage,
   RegionScope,
   ScheduleRule,
   SettingsModalTab,
@@ -10,23 +12,33 @@ import {
   UpdaterStatus
 } from "../types/intelligence";
 import {
+  DEEPSEEK_MODEL_VERSIONS,
+  GOOGLE_GEMINI_MODEL_VERSIONS,
+  LOCAL_LLM_PRESETS
+} from "../data/modelCatalog";
+import {
+  canNativePickDirectory,
   checkGithubUpdate,
   describeActiveEngineHost,
   downloadGithubUpdate,
   fetchUpdaterStatus,
   installGithubUpdate,
-  requestNativeQuitForUpdate
+  probeLocalLlmModels,
+  requestNativeChooseDirectory,
+  requestNativeQuitForUpdate,
+  syncObsidianVault
 } from "../services/apiClient";
 import {
+  IconBook,
   IconCheck,
   IconClock,
   IconClose,
+  IconCpu,
   IconDownload,
   IconExternal,
+  IconFolder,
   IconGithub,
-  IconPlus,
   IconRefresh,
-  IconSettings,
   IconShield
 } from "./Icons";
 
@@ -74,38 +86,67 @@ export const SettingsAndManualModal: React.FC<Props> = ({
   updaterStatus,
   onUpdaterStatusChange
 }) => {
-  const [activeTab, setActiveTab] = useState<SettingsModalTab>(openTab || "schedules");
+  const mapInitialTab = (t: SettingsModalTab | null): SettingsModalTab => {
+    if (!t || t === "settings") return "content";
+    return t;
+  };
+  const [activeTab, setActiveTab] = useState<SettingsModalTab>(() => mapInitialTab(openTab));
 
-  // Schedule form state
-  const [schedName, setSchedName] = useState("每日 12:30 AI Agent 获奖与开源新星增量追踪");
-  const [schedRegion, setSchedRegion] = useState<RegionScope>("all");
-  const [schedCron, setSchedCron] = useState("30 12 * * *");
+  // Tab 1: Daily Content, Scope, Language, Sections & Confirmation Preferences
+  const [regionScope, setRegionScope] = useState<RegionScope>(settings.defaultRegionScope);
+  const [outputLang, setOutputLang] = useState<OutputLanguage>(settings.outputLanguage);
+  const [sections, setSections] = useState<ConcreteSection[]>(settings.enabledSections);
+  const [confirmBefore, setConfirmBefore] = useState<boolean>(settings.confirmBeforeUpdate);
+  const [auditExpanded, setAuditExpanded] = useState<boolean>(settings.auditDefaultExpanded);
+  const [contentSavedMsg, setContentSavedMsg] = useState<string>("");
 
-  // Manual URL form state
-  const [manualUrl, setManualUrl] = useState("");
-  const [extraUrl, setExtraUrl] = useState("");
-  const [manualRegion, setManualRegion] = useState<"auto" | "cn" | "global">("auto");
-  const [manualTopic, setManualTopic] = useState("RAG / 证据核验");
-  const [manualLoading, setManualLoading] = useState(false);
-  const [manualMsg, setManualMsg] = useState("");
-
-  // Dual AI Engine (DeepSeek + Google Gemini) & Network Settings form state
+  // Tab 2: Multi-Engine, Multi-Version Pricing & Local LLM
   const [aiMode, setAiMode] = useState<AiProviderMode>(settings.aiProviderMode);
+  const [autoTryVersions, setAutoTryVersions] = useState<boolean>(settings.autoTryModelVersions);
   const [dsBaseUrl, setDsBaseUrl] = useState(settings.deepseekBaseUrl);
   const [dsModel, setDsModel] = useState(settings.deepseekModel);
+  const [dsCandidates, setDsCandidates] = useState<string[]>(settings.deepseekCandidateModels);
   const [dsKey, setDsKey] = useState("");
 
   const [ggBaseUrl, setGgBaseUrl] = useState(settings.googleBaseUrl);
   const [ggModel, setGgModel] = useState(settings.googleModel);
+  const [ggCandidates, setGgCandidates] = useState<string[]>(settings.googleCandidateModels);
   const [ggKey, setGgKey] = useState("");
+
+  const [localBaseUrl, setLocalBaseUrl] = useState(settings.localLlmBaseUrl);
+  const [localModel, setLocalModel] = useState(settings.localLlmModel);
+  const [localKey, setLocalKey] = useState("");
+  const [probedModels, setProbedModels] = useState<string[]>([]);
+  const [probeMsg, setProbeMsg] = useState<string>("");
+  const [probing, setProbing] = useState<boolean>(false);
 
   const [ghToken, setGhToken] = useState("");
   const [proxyUrl, setProxyUrl] = useState(settings.outboundProxy);
   const [cnOn, setCnOn] = useState(settings.enableCnSources);
   const [globalOn, setGlobalOn] = useState(settings.enableGlobalSources);
-  const [settingsSavedMsg, setSettingsSavedMsg] = useState("");
+  const [modelsSavedMsg, setModelsSavedMsg] = useState("");
 
-  // GitHub Auto-Updater form & runtime state
+  // Tab 3: Obsidian Knowledge Base
+  const [obsEnabled, setObsEnabled] = useState<boolean>(settings.obsidianEnabled);
+  const [obsVaultPath, setObsVaultPath] = useState<string>(settings.obsidianVaultPath);
+  const [obsSubfolder, setObsSubfolder] = useState<string>(settings.obsidianSubfolder);
+  const [obsMsg, setObsMsg] = useState<string>("");
+  const [obsError, setObsError] = useState<string>("");
+  const [obsBusy, setObsBusy] = useState<boolean>(false);
+  const [lastObsidianUri, setLastObsidianUri] = useState<string>("");
+
+  // Tab 4: Schedules & Manual URL Entry
+  const [schedName, setSchedName] = useState("每日 08:30 自动生成精选每日内容 (.md)");
+  const [schedRegion, setSchedRegion] = useState<RegionScope>("all");
+  const [schedCron, setSchedCron] = useState("30 8 * * *");
+  const [manualUrl, setManualUrl] = useState("");
+  const [extraUrl, setExtraUrl] = useState("");
+  const [manualRegion, setManualRegion] = useState<"auto" | "cn" | "global">("auto");
+  const [manualTopic, setManualTopic] = useState("前沿论文迭代");
+  const [manualLoading, setManualLoading] = useState(false);
+  const [manualMsg, setManualMsg] = useState("");
+
+  // Tab 5: GitHub Auto-Updater
   const [repoInput, setRepoInput] = useState(settings.githubUpdateRepo);
   const [autoCheck, setAutoCheck] = useState(settings.autoUpdateCheck);
   const [autoDownload, setAutoDownload] = useState(settings.autoUpdateDownload);
@@ -123,25 +164,40 @@ export const SettingsAndManualModal: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    if (openTab) setActiveTab(openTab);
+    if (openTab) setActiveTab(mapInitialTab(openTab));
   }, [openTab]);
 
   useEffect(() => {
+    setRegionScope(settings.defaultRegionScope);
+    setOutputLang(settings.outputLanguage);
+    setSections(settings.enabledSections);
+    setConfirmBefore(settings.confirmBeforeUpdate);
+    setAuditExpanded(settings.auditDefaultExpanded);
+
     setAiMode(settings.aiProviderMode);
+    setAutoTryVersions(settings.autoTryModelVersions);
     setDsBaseUrl(settings.deepseekBaseUrl);
     setDsModel(settings.deepseekModel);
+    setDsCandidates(settings.deepseekCandidateModels);
     setGgBaseUrl(settings.googleBaseUrl);
     setGgModel(settings.googleModel);
+    setGgCandidates(settings.googleCandidateModels);
+    setLocalBaseUrl(settings.localLlmBaseUrl);
+    setLocalModel(settings.localLlmModel);
     setProxyUrl(settings.outboundProxy);
     setCnOn(settings.enableCnSources);
     setGlobalOn(settings.enableGlobalSources);
+
+    setObsEnabled(settings.obsidianEnabled);
+    setObsVaultPath(settings.obsidianVaultPath);
+    setObsSubfolder(settings.obsidianSubfolder);
+
     setRepoInput(settings.githubUpdateRepo);
     setAutoCheck(settings.autoUpdateCheck);
     setAutoDownload(settings.autoUpdateDownload);
     setBoardAutoMin(settings.githubLeaderboardAutoMinutes);
   }, [settings]);
 
-  // Poll updater status automatically while background download or check is active
   useEffect(() => {
     if (!openTab || !backendOnline) return;
     if (updaterStatus.state !== "downloading" && updaterStatus.state !== "checking") return;
@@ -156,6 +212,28 @@ export const SettingsAndManualModal: React.FC<Props> = ({
 
   if (!openTab) return null;
 
+  const toggleSectionEnabled = (sec: ConcreteSection) => {
+    setSections(prev => {
+      if (prev.includes(sec)) {
+        return prev.length > 1 ? prev.filter(x => x !== sec) : prev;
+      }
+      return [...prev, sec];
+    });
+  };
+
+  const toggleCandidateModel = (provider: "deepseek" | "google", modelId: string) => {
+    if (provider === "deepseek") {
+      setDsCandidates(prev =>
+        prev.includes(modelId) ? (prev.length > 1 ? prev.filter(m => m !== modelId) : prev) : [...prev, modelId]
+      );
+    } else {
+      setGgCandidates(prev =>
+        prev.includes(modelId) ? (prev.length > 1 ? prev.filter(m => m !== modelId) : prev) : [...prev, modelId]
+      );
+    }
+  };
+
+  // GitHub Updater actions
   const handleToggleAutoCheck = async (nextVal: boolean) => {
     setAutoCheck(nextVal);
     setUpdaterError("");
@@ -172,7 +250,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
         autoUpdateCheck: nextVal,
         autoUpdateDownload: nextDownload
       });
-      setUpdaterFeedback(nextVal ? "已开启自动检查 GitHub 最新版本（启动时及每 6 小时自动检测）" : "已切换为手动检查更新模式");
+      setUpdaterFeedback(nextVal ? "已开启自动检查 GitHub 最新版本" : "已切换为手动检查更新模式");
     } catch (err) {
       setUpdaterError(err instanceof Error ? err.message : "保存自动更新开关失败");
     }
@@ -194,54 +272,25 @@ export const SettingsAndManualModal: React.FC<Props> = ({
         autoUpdateCheck: effectiveCheck,
         autoUpdateDownload: nextVal
       });
-      setUpdaterFeedback(
-        nextVal
-          ? "已开启后台自动拉取安装包（检测到新版后将自动下载并核验 SHA-256）"
-          : "已关闭后台自动下载，保留手动点击拉取"
-      );
+      setUpdaterFeedback(nextVal ? "已开启后台自动拉取安装包" : "已关闭后台自动下载");
     } catch (err) {
       setUpdaterError(err instanceof Error ? err.message : "保存自动拉取开关失败");
-    }
-  };
-
-  const handleSaveUpdaterConfig = async () => {
-    setUpdaterError("");
-    setUpdaterFeedback("");
-    const normalized = normalizeRepoPreview(repoInput);
-    try {
-      await onSaveSettings({
-        githubUpdateRepo: normalized,
-        autoUpdateCheck: autoCheck,
-        autoUpdateDownload: autoDownload,
-        githubLeaderboardAutoMinutes: boardAutoMin
-      });
-      setRepoInput(normalized);
-      onUpdaterStatusChange({
-        ...updaterStatus,
-        repo: normalized,
-        autoUpdateCheck: autoCheck,
-        autoUpdateDownload: autoDownload,
-        releaseUrl: normalized ? `https://github.com/${normalized}/releases` : ""
-      });
-      setUpdaterFeedback("GitHub 自动更新仓库与开关配置已保存！");
-    } catch (err) {
-      setUpdaterError(err instanceof Error ? err.message : "保存仓库配置失败");
     }
   };
 
   const handleCheckLatest = async () => {
     const targetRepo = normalizeRepoPreview(repoInput);
     if (!targetRepo) {
-      setUpdaterError("请先输入 GitHub 发布仓库（例如 owner/ProofVault 或完整 GitHub 仓库链接）");
+      setUpdaterError("请先输入 GitHub 发布仓库（例如 suiyisuixing/ProofVault）");
       return;
     }
     if (!backendOnline) {
-      setUpdaterError("当前内置引擎尚未连接，请待本地引擎就绪后再检查 GitHub 最新发版。");
+      setUpdaterError("当前内置引擎尚未连接，请待本地引擎就绪后再检查。");
       return;
     }
     setUpdaterBusy(true);
     setUpdaterError("");
-    setUpdaterFeedback("正在向 GitHub Releases 查询最新正式版本…");
+    setUpdaterFeedback("正在查询 GitHub Releases 最新正式版…");
     try {
       await onSaveSettings({
         githubUpdateRepo: targetRepo,
@@ -256,11 +305,9 @@ export const SettingsAndManualModal: React.FC<Props> = ({
         setUpdaterError(checked.error);
         setUpdaterFeedback("");
       } else if (checked.updateAvailable) {
-        setUpdaterFeedback(
-          `发现新版本 v${checked.latestVersion}（当前 v${checked.currentVersion}），点击右侧「一键拉取并更新」即可直接升级。`
-        );
+        setUpdaterFeedback(`发现新版本 v${checked.latestVersion}，点击右侧「一键拉取并更新」即可升级。`);
       } else {
-        setUpdaterFeedback(`当前版本 v${checked.currentVersion} 已是 GitHub 最新正式版。`);
+        setUpdaterFeedback(`当前版本 v${checked.currentVersion} 已是最新正式版。`);
       }
     } catch (err) {
       if (!mountedRef.current) return;
@@ -273,83 +320,59 @@ export const SettingsAndManualModal: React.FC<Props> = ({
 
   const handleOneClickPullAndUpdate = async () => {
     const targetRepo = normalizeRepoPreview(repoInput);
-    if (!targetRepo) {
-      setUpdaterError("请先填写 GitHub 发布仓库（例如 owner/ProofVault），再执行一键拉取更新。");
+    if (!targetRepo || !backendOnline) {
+      setUpdaterError(!targetRepo ? "请先填写 GitHub 发布仓库" : "本地引擎未连接");
       return;
     }
-    if (!backendOnline) {
-      setUpdaterError("当前内置引擎未连接，无法执行自动拉取与安装。");
-      return;
-    }
-
     setUpdaterBusy(true);
     setUpdaterError("");
     try {
       let current = updaterStatus;
       if (targetRepo !== settings.githubUpdateRepo) {
-        await onSaveSettings({
-          githubUpdateRepo: targetRepo,
-          autoUpdateCheck: autoCheck,
-          autoUpdateDownload: autoDownload
-        });
+        await onSaveSettings({ githubUpdateRepo: targetRepo, autoUpdateCheck: autoCheck, autoUpdateDownload: autoDownload });
         setRepoInput(targetRepo);
       }
-
-      // Step 1: Ensure latest release metadata is checked
       if (current.state !== "downloaded" || current.repo !== targetRepo) {
-        setUpdaterFeedback("第 1/3 步：正在从 GitHub 获取最新 Release 元数据与校验清单…");
+        setUpdaterFeedback("第 1/3 步：正在检查最新 Release 元数据…");
         current = await checkGithubUpdate(targetRepo, appVersion);
         if (!mountedRef.current) return;
         onUpdaterStatusChange(current);
-        if (current.error) {
-          throw new Error(current.error);
-        }
+        if (current.error) throw new Error(current.error);
         if (!current.updateAvailable && current.state !== "downloaded") {
-          setUpdaterFeedback(`当前运行版本 v${current.currentVersion} 已是最新正式版，无需更新。`);
+          setUpdaterFeedback(`当前 v${current.currentVersion} 已是最新正式版，无需重复更新。`);
           return;
         }
       }
-
-      // Step 2: Stream download & verify SHA256SUMS.txt if not already verified on disk
       if (current.state !== "downloaded" || !current.sha256Verified) {
-        setUpdaterFeedback("第 2/3 步：正在从 GitHub 拉取最新安装包并核验 SHA-256 指纹…");
+        setUpdaterFeedback("第 2/3 步：正在流式拉取安装包并核验 SHA-256…");
         current = await downloadGithubUpdate(appVersion);
         if (!mountedRef.current) return;
         onUpdaterStatusChange(current);
-
-        let guardTicks = 0;
-        while (current.state === "downloading" && guardTicks < 900) {
-          await new Promise(resolve => setTimeout(resolve, 320));
+        let guard = 0;
+        while (current.state === "downloading" && guard < 900) {
+          await new Promise(r => setTimeout(r, 320));
           const polled = await fetchUpdaterStatus(appVersion);
           if (!mountedRef.current) return;
           if (polled) {
             current = polled;
             onUpdaterStatusChange(polled);
           }
-          guardTicks += 1;
-        }
-
-        if (current.state === "error" || current.error) {
-          throw new Error(current.error || "安装包下载或 SHA-256 校验未通过");
+          guard += 1;
         }
         if (current.state !== "downloaded" || !current.sha256Verified) {
-          throw new Error("更新包尚未完成 SHA-256 完整性校验，已中止安装");
+          throw new Error(current.error || "安装包 SHA-256 核验未通过");
         }
       }
-
-      // Step 3: Trigger atomic self-replace or official .pkg installer
-      setUpdaterFeedback("第 3/3 步：SHA-256 核验通过，正在执行本地签名验证并应用更新…");
+      setUpdaterFeedback("第 3/3 步：签名核验通过，正在应用更新…");
       const installRes = await installGithubUpdate();
       if (!mountedRef.current) return;
       setUpdaterFeedback(installRes.message);
       if (installRes.shouldQuitApp) {
-        setTimeout(() => {
-          requestNativeQuitForUpdate();
-        }, 450);
+        setTimeout(() => requestNativeQuitForUpdate(), 450);
       }
     } catch (err) {
       if (!mountedRef.current) return;
-      setUpdaterError(err instanceof Error ? err.message : "一键拉取更新失败");
+      setUpdaterError(err instanceof Error ? err.message : "一键更新失败");
       setUpdaterFeedback("");
     } finally {
       if (mountedRef.current) setUpdaterBusy(false);
@@ -358,22 +381,18 @@ export const SettingsAndManualModal: React.FC<Props> = ({
 
   const stateBadge = (() => {
     switch (updaterStatus.state) {
-      case "checking":
-        return { label: "正在检查 GitHub…", cls: "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)] border-[var(--pv-primary)]" };
       case "up_to_date":
-        return { label: "已是最新版本", cls: "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] border-[var(--pv-verified-fg)]" };
+        return { label: "已是最新", cls: "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] border-[var(--pv-verified-fg)]" };
       case "available":
         return { label: `发现新版 v${updaterStatus.latestVersion}`, cls: "bg-[var(--pv-award-bg)] text-[var(--pv-award-fg)] border-[var(--pv-award-border)]" };
       case "downloading":
-        return { label: `正在拉取 ${updaterStatus.progress}%`, cls: "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)] border-[var(--pv-primary)]" };
+        return { label: `拉取中 ${updaterStatus.progress}%`, cls: "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)] border-[var(--pv-primary)]" };
       case "downloaded":
         return { label: "安装包已核验就绪", cls: "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] border-[var(--pv-verified-fg)]" };
-      case "installing":
-        return { label: "正在替换升级…", cls: "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)] border-[var(--pv-primary)]" };
       case "error":
-        return { label: "检查或拉取异常", cls: "bg-[var(--pv-surface)] text-[var(--pv-danger-fg)] border-[var(--pv-danger-fg)]" };
+        return { label: "更新检查异常", cls: "bg-[var(--pv-surface)] text-[var(--pv-danger-fg)] border-[var(--pv-danger-fg)]" };
       default:
-        return { label: settings.githubUpdateRepo ? "待检查更新" : "待配置 GitHub 仓库", cls: "bg-[var(--pv-surface)] text-[var(--pv-text-muted)] border-[var(--pv-border)]" };
+        return { label: "待检查更新", cls: "bg-[var(--pv-surface)] text-[var(--pv-text-muted)] border-[var(--pv-border)]" };
     }
   })();
 
@@ -385,47 +404,64 @@ export const SettingsAndManualModal: React.FC<Props> = ({
       aria-modal="true"
     >
       <div
-        className="w-full max-w-3xl rounded-2xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] overflow-hidden"
+        className="w-full max-w-4xl rounded-2xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] overflow-hidden"
         onClick={e => e.stopPropagation()}
       >
+        {/* Clean 5-Tab Modal Header */}
         <header className="px-5 py-3.5 bg-[var(--pv-bg-elevated)] border-b border-[var(--pv-border)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
+              onClick={() => setActiveTab("content")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
+                activeTab === "content"
+                  ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
+                  : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"
+              }`}
+            >
+              <IconBook className="w-3.5 h-3.5" />
+              每日内容与范围语言
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("models")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
+                activeTab === "models"
+                  ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
+                  : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"
+              }`}
+            >
+              <IconCpu className="w-3.5 h-3.5" />
+              AI 模型与本地部署
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("obsidian")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
+                activeTab === "obsidian"
+                  ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
+                  : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"
+              }`}
+            >
+              <IconFolder className="w-3.5 h-3.5" />
+              Obsidian 知识库
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab("schedules")}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-                activeTab === "schedules"
+                activeTab === "schedules" || activeTab === "manual"
                   ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
                   : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"
               }`}
             >
-              <IconClock />
-              日常定时追踪规则
+              <IconClock className="w-3.5 h-3.5" />
+              定时与链接补录
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("manual")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-                activeTab === "manual"
-                  ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
-                  : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"
-              }`}
-            >
-              <IconPlus />
-              手工链接补录核验
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("settings")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-                activeTab === "settings"
-                  ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
-                  : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"
-              }`}
-            >
-              <IconSettings />
-              双引擎与网络设置
-            </button>
+
             <button
               type="button"
               onClick={() => setActiveTab("updater")}
@@ -448,66 +484,816 @@ export const SettingsAndManualModal: React.FC<Props> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭窗口"
+            aria-label="关闭设置窗口"
             className="p-1.5 rounded-lg text-[var(--pv-text-muted)] hover:text-[var(--pv-text)] shrink-0"
           >
             <IconClose />
           </button>
         </header>
 
-        <div className="p-5 max-h-[78vh] overflow-y-auto text-xs space-y-4">
-          {activeTab === "schedules" ? (
-            <>
-              <div className="space-y-2.5">
-                {schedules.map(rule => (
-                  <div
-                    key={rule.id}
-                    className="p-3.5 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-sm text-[var(--pv-text)]">{rule.name}</span>
-                        <span className="px-2 py-0.5 rounded bg-[var(--pv-surface)] border border-[var(--pv-border)] mono">
-                          {rule.region === "all" ? "全球双线" : rule.region === "cn" ? "仅国内 CN" : "仅海外 Global"}
-                        </span>
-                      </div>
-                      <div className="text-[var(--pv-text-muted)] mono">
-                        Cron: {rule.cronExpr} · 上次执行: {rule.lastRunAt || "尚未执行"} · 下次预计: {rule.nextRunAt || "待调度器触发"}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onRunScheduleNow(rule)}
-                        className="px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] font-semibold text-[var(--pv-link)] hover:bg-[var(--pv-surface-subtle)]"
-                      >
-                        立即巡航一次
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onToggleSchedule(rule.id, !rule.enabled)}
-                        className={`px-3 py-1.5 rounded-lg font-semibold ${
-                          rule.enabled
-                            ? "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)]"
-                            : "bg-[var(--pv-surface-subtle)] text-[var(--pv-text-muted)]"
-                        }`}
-                      >
-                        {rule.enabled ? "已开启" : "已暂停"}
-                      </button>
-                    </div>
-                  </div>
-                ))}
+        <div className="p-5 max-h-[80vh] overflow-y-auto text-xs space-y-4">
+          {/* ================================================================
+              TAB 1: 每日内容范围、统一语言、板块开关与确认交互
+             ================================================================ */}
+          {activeTab === "content" ? (
+            <div className="space-y-4">
+              {/* 1. Region Scope for .md Generation */}
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
+                <h3 className="text-sm font-bold text-[var(--pv-text)]">每日 .md 文档生成范围</h3>
+                <p className="text-[var(--pv-text-muted)]">
+                  自行指定每次生成的每日内容涵盖国内、海外还是全球联合信源。
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      { id: "all", title: "生成全球内容", desc: "国内 + 海外全部精选合并生成" },
+                      { id: "cn", title: "仅生成国内内容", desc: "专注国内赛事、中文社区与团队成果" },
+                      { id: "global", title: "仅生成海外内容", desc: "专注国际开源项目、arXiv 论文与赛事" }
+                    ] as const
+                  ).map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setRegionScope(opt.id)}
+                      className={`p-3 rounded-xl border text-left space-y-1 transition-colors ${
+                        regionScope === opt.id
+                          ? "bg-[var(--pv-primary-soft)] border-[var(--pv-primary)] text-[var(--pv-primary-soft-fg)]"
+                          : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text)] hover:bg-[var(--pv-surface-subtle)]"
+                      }`}
+                    >
+                      <div className="font-bold">{opt.title}</div>
+                      <div className="text-[var(--pv-text-muted)]">{opt.desc}</div>
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
-                <h3 className="text-sm font-bold text-[var(--pv-text)]">新增定时追踪雷达</h3>
+              {/* 2. Unified Output Language */}
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
+                <h3 className="text-sm font-bold text-[var(--pv-text)]">每日内容文字语言统一规则</h3>
+                <p className="text-[var(--pv-text-muted)]">
+                  控制 AI 与整理引擎写入每日 .md 小文章的文字语种（保留项目原名、链接与真实数字不篡改）。
+                </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      {
+                        id: "zh",
+                        title: "统一生成中文",
+                        desc: "无论原始网页或论文是英文还是中文，统一整理为通顺自然的中文小文章"
+                      },
+                      {
+                        id: "en",
+                        title: "统一生成英文 (English)",
+                        desc: "所有国内外项目与论文统一输出为规范的英文文章卡片"
+                      },
+                      {
+                        id: "original",
+                        title: "中英文混合（保持原语言）",
+                        desc: "搜索抓取出来是什么语言就保留什么语言，不做跨语种翻译"
+                      }
+                    ] as const
+                  ).map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setOutputLang(opt.id)}
+                      className={`p-3 rounded-xl border text-left space-y-1 transition-colors ${
+                        outputLang === opt.id
+                          ? "bg-[var(--pv-primary-soft)] border-[var(--pv-primary)] text-[var(--pv-primary-soft-fg)]"
+                          : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text)] hover:bg-[var(--pv-surface-subtle)]"
+                      }`}
+                    >
+                      <div className="font-bold">{opt.title}</div>
+                      <div className="text-[var(--pv-text-muted)] leading-relaxed">{opt.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 3. Enabled Sections */}
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
+                <h3 className="text-sm font-bold text-[var(--pv-text)]">启用的内容板块（各板块均独立生成 .md 并配固定更新按钮）</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      { id: "papers", title: "前沿论文与版本迭代", desc: "追踪 arXiv v1→v2→v3 修订、新实验与开源代码" },
+                      { id: "awards", title: "国内外比赛获奖", desc: "追踪挑战杯、国创、计设、Devpost、Kaggle 获奖作品" },
+                      { id: "github", title: "GitHub 开源项目", desc: "追踪高星与近期飙升的优质开源工程仓库" }
+                    ] as const
+                  ).map(sec => {
+                    const active = sections.includes(sec.id);
+                    return (
+                      <button
+                        key={sec.id}
+                        type="button"
+                        onClick={() => toggleSectionEnabled(sec.id)}
+                        className={`p-3 rounded-xl border text-left space-y-1 transition-colors ${
+                          active
+                            ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
+                            : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
+                        }`}
+                      >
+                        <div className="font-bold flex items-center justify-between">
+                          <span>{sec.title}</span>
+                          <span>{active ? "已启用" : "已停用"}</span>
+                        </div>
+                        <div className="opacity-85 leading-relaxed">{sec.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 4. Confirmation & Collapsible Crawl Record Preferences */}
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
+                <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-bold text-[var(--pv-text)]">点击各板块固定「更新」按钮前先弹出确认</div>
+                    <div className="text-[var(--pv-text-muted)]">
+                      开启时点击更新会先让您确认范围与可选关键词；关掉后点击各板块更新按钮即刻直接自动更新并生成 .md。
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={confirmBefore}
+                    onClick={() => setConfirmBefore(v => !v)}
+                    className={`px-3.5 py-1.5 rounded-lg border font-semibold shrink-0 ${
+                      confirmBefore
+                        ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
+                        : "bg-[var(--pv-surface-subtle)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
+                    }`}
+                  >
+                    {confirmBefore ? "需确认" : "直接自动更新"}
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-bold text-[var(--pv-text)]">每日 .md 文档内默认展开「运行与爬取记录」</div>
+                    <div className="text-[var(--pv-text-muted)]">
+                      默认关闭（折叠成底部一行，点击才展开，保持阅读界面整洁）；开启后每次查看日报自动展开爬取明细。
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={auditExpanded}
+                    onClick={() => setAuditExpanded(v => !v)}
+                    className={`px-3.5 py-1.5 rounded-lg border font-semibold shrink-0 ${
+                      auditExpanded
+                        ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
+                        : "bg-[var(--pv-surface-subtle)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
+                    }`}
+                  >
+                    {auditExpanded ? "默认展开" : "默认折叠"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[var(--pv-verified-fg)] font-semibold">{contentSavedMsg}</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onSaveSettings({
+                      defaultRegionScope: regionScope,
+                      outputLanguage: outputLang,
+                      enabledSections: sections,
+                      confirmBeforeUpdate: confirmBefore,
+                      auditDefaultExpanded: auditExpanded,
+                      enableCnSources: regionScope !== "global",
+                      enableGlobalSources: regionScope !== "cn"
+                    });
+                    setContentSavedMsg("每日内容生成范围、语言与板块设置已保存！");
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold"
+                >
+                  保存每日内容偏好
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {/* ================================================================
+              TAB 2: AI 模型自由选择、多版本官方定价与自动切换、本地部署模型
+             ================================================================ */}
+          {activeTab === "models" ? (
+            <div className="space-y-4">
+              {/* Engine Selector */}
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-[var(--pv-text)]">
+                    选择运行模型引擎（可自由指定 DeepSeek、Gemini 或本地部署模型）
+                  </h3>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoTryVersions}
+                    onClick={() => setAutoTryVersions(v => !v)}
+                    className={`px-3 py-1 rounded-lg border font-semibold ${
+                      autoTryVersions
+                        ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
+                        : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
+                    }`}
+                  >
+                    {autoTryVersions ? "多版本自动切换尝试：已开启" : "多版本自动切换尝试：已关闭"}
+                  </button>
+                </div>
+
+                <select
+                  value={aiMode}
+                  onChange={e => setAiMode(e.target.value as AiProviderMode)}
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] text-[var(--pv-text)] font-semibold"
+                >
+                  <option value="deepseek_only">指定使用 DeepSeek 运行（仅 DeepSeek）</option>
+                  <option value="google_only">指定使用 Google Gemini 运行（仅 Gemini）</option>
+                  <option value="local_only">指定使用本地部署模型运行（Ollama / LM Studio / vLLM · ¥0 免费离线）</option>
+                  <option value="deepseek_primary">优先 DeepSeek · 异常时自动切换 Google Gemini 主备容灾</option>
+                  <option value="google_primary">优先 Google Gemini · 异常时自动切换 DeepSeek 主备容灾</option>
+                  <option value="local_primary">优先本地部署模型 · 未启动时自动回退云端模型</option>
+                  <option value="rules_only">不使用大模型（纯本地确定性规则整理 · ¥0）</option>
+                </select>
+                <p className="text-[var(--pv-text-muted)]">
+                  开启「多版本自动切换尝试」后，当所选版本（如 <code className="mono">gemini-4-carbon</code> 或{" "}
+                  <code className="mono">deepseek-v4-pro</code>）遇到限流或权限受限时，会自动顺次切换您勾选的其他版本尝试运行。所有量化数字依然经过原文逐字核验防造假。
+                </p>
+              </div>
+
+              {/* DeepSeek Multi-Version Selector with Official API Pricing */}
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-[var(--pv-text)]">DeepSeek 模型版本选择与官方 API 价格</h3>
+                    <p className="text-[var(--pv-text-muted)]">点击卡片切换当前主用版本；勾选框可控制参与自动切换尝试的候选版本。</p>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded mono ${
+                      settings.hasDeepseekApiKey
+                        ? "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)]"
+                        : "bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-muted)]"
+                    }`}
+                  >
+                    {settings.hasDeepseekApiKey ? settings.deepseekApiKeyMasked : "未填密钥"}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  {DEEPSEEK_MODEL_VERSIONS.map(ver => {
+                    const selected = dsModel === ver.id;
+                    const inPool = dsCandidates.includes(ver.id);
+                    return (
+                      <div
+                        key={ver.id}
+                        onClick={() => setDsModel(ver.id)}
+                        className={`p-3 rounded-xl border cursor-pointer space-y-1.5 transition-colors ${
+                          selected
+                            ? "bg-[var(--pv-primary-soft)] border-[var(--pv-primary)]"
+                            : "bg-[var(--pv-surface)] border-[var(--pv-border)] hover:bg-[var(--pv-surface-subtle)]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-bold text-[var(--pv-text)]">{ver.name}</span>
+                          <label
+                            className="inline-flex items-center gap-1 text-[11px] text-[var(--pv-text-muted)]"
+                            onClick={e => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={inPool}
+                              onChange={() => toggleCandidateModel("deepseek", ver.id)}
+                            />
+                            <span>自动轮换</span>
+                          </label>
+                        </div>
+                        <div className="mono text-[11px] text-[var(--pv-link)] font-semibold">{ver.id}</div>
+                        <div className="px-2 py-1 rounded bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] mono tabular text-[11px] text-[var(--pv-text)]">
+                          {ver.priceSummary}
+                        </div>
+                        <div className="text-[var(--pv-text-muted)] leading-snug">{ver.description}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-1">
+                  <label className="space-y-1">
+                    <span className="text-[var(--pv-text-secondary)] font-medium">当前模型 ID（支持手填新版本）</span>
+                    <input
+                      type="text"
+                      value={dsModel}
+                      onChange={e => setDsModel(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--pv-text-secondary)] font-medium">DeepSeek 接口地址</span>
+                    <input
+                      type="text"
+                      value={dsBaseUrl}
+                      onChange={e => setDsBaseUrl(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--pv-text-secondary)] font-medium">DeepSeek API Key</span>
+                    <input
+                      type="password"
+                      value={dsKey}
+                      onChange={e => setDsKey(e.target.value)}
+                      placeholder="sk-...（留空保持原密钥）"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Google Gemini Multi-Version Selector (Pro / Carbon / Neon / Hydrogen / Flash) with Official Pricing */}
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-[var(--pv-text)]">
+                      Google Gemini 全系版本选择（含 Pro / Carbon / Neon / Hydrogen / Flash）与官方价格
+                    </h3>
+                    <p className="text-[var(--pv-text-muted)]">支持一键切换任意旗舰或省钱版本，自动标注每百万 Token 官方输入/输出定价。</p>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded mono ${
+                      settings.hasGoogleApiKey
+                        ? "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)]"
+                        : "bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-muted)]"
+                    }`}
+                  >
+                    {settings.hasGoogleApiKey ? settings.googleApiKeyMasked : "未填密钥"}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                  {GOOGLE_GEMINI_MODEL_VERSIONS.map(ver => {
+                    const selected = ggModel === ver.id;
+                    const inPool = ggCandidates.includes(ver.id);
+                    return (
+                      <div
+                        key={ver.id}
+                        onClick={() => setGgModel(ver.id)}
+                        className={`p-3 rounded-xl border cursor-pointer space-y-1.5 transition-colors ${
+                          selected
+                            ? "bg-[var(--pv-primary-soft)] border-[var(--pv-primary)]"
+                            : "bg-[var(--pv-surface)] border-[var(--pv-border)] hover:bg-[var(--pv-surface-subtle)]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-bold text-[var(--pv-text)]">{ver.name}</span>
+                          <label
+                            className="inline-flex items-center gap-1 text-[11px] text-[var(--pv-text-muted)]"
+                            onClick={e => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={inPool}
+                              onChange={() => toggleCandidateModel("google", ver.id)}
+                            />
+                            <span>自动轮换</span>
+                          </label>
+                        </div>
+                        <div className="mono text-[11px] text-[var(--pv-link)] font-semibold">{ver.id}</div>
+                        <div className="px-2 py-1 rounded bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] mono tabular text-[11px] text-[var(--pv-text)]">
+                          {ver.priceSummary}
+                        </div>
+                        <div className="text-[var(--pv-text-muted)] leading-snug">{ver.description}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-1">
+                  <label className="space-y-1">
+                    <span className="text-[var(--pv-text-secondary)] font-medium">当前 Gemini 模型 ID</span>
+                    <input
+                      type="text"
+                      value={ggModel}
+                      onChange={e => setGgModel(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--pv-text-secondary)] font-medium">Google 接口地址</span>
+                    <input
+                      type="text"
+                      value={ggBaseUrl}
+                      onChange={e => setGgBaseUrl(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--pv-text-secondary)] font-medium">Google AI Studio API Key</span>
+                    <input
+                      type="password"
+                      value={ggKey}
+                      onChange={e => setGgKey(e.target.value)}
+                      placeholder="AIza...（留空保持原密钥）"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Local Deployed Models (Ollama / LM Studio / vLLM) */}
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-[var(--pv-text)]">
+                      本地部署模型（Ollama / LM Studio / vLLM · 官方费用 ¥0 / $0）
+                    </h3>
+                    <p className="text-[var(--pv-text-muted)]">
+                      直接使用您 Mac 本机或局域网部署的开源大模型离线运行，无需支付任何云端 Token 费用。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={probing}
+                    onClick={async () => {
+                      setProbing(true);
+                      setProbeMsg("");
+                      const res = await probeLocalLlmModels(localBaseUrl);
+                      setProbing(false);
+                      if (res.online && res.models.length > 0) {
+                        setProbedModels(res.models);
+                        if (!res.models.includes(localModel)) {
+                          setLocalModel(res.models[0]);
+                        }
+                        setProbeMsg(`已检测到 ${res.models.length} 个本机可用模型`);
+                      } else if (res.online) {
+                        setProbeMsg("本地服务已连接，但尚未拉取模型（例如可执行 ollama pull qwen3:8b）");
+                      } else {
+                        setProbeMsg(res.detail || "未检测到运行中的本地模型服务");
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] font-semibold text-[var(--pv-text)] hover:bg-[var(--pv-surface-subtle)] inline-flex items-center gap-1.5"
+                  >
+                    <IconRefresh />
+                    <span>{probing ? "正在探测…" : "探测本机已装模型"}</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {LOCAL_LLM_PRESETS.map(preset => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setLocalBaseUrl(preset.baseUrl);
+                        setLocalModel(preset.suggestedModels[0]);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border font-semibold ${
+                        localBaseUrl === preset.baseUrl
+                          ? "bg-[var(--pv-primary-soft)] border-[var(--pv-primary)] text-[var(--pv-primary-soft-fg)]"
+                          : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text-secondary)]"
+                      }`}
+                    >
+                      {preset.name}（¥0）
+                    </button>
+                  ))}
+                </div>
+
+                {probedModels.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[var(--pv-text-muted)]">本机已安装：</span>
+                    {probedModels.map(m => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          setLocalModel(m);
+                          setAiMode("local_only");
+                        }}
+                        className={`px-2.5 py-0.5 rounded border mono ${
+                          localModel === m
+                            ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)] font-bold"
+                            : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text)]"
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
+                {probeMsg ? <div className="text-[var(--pv-text-secondary)]">{probeMsg}</div> : null}
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  <label className="space-y-1">
+                    <span className="text-[var(--pv-text-secondary)] font-medium">本地接口地址 (OpenAI 兼容)</span>
+                    <input
+                      type="text"
+                      value={localBaseUrl}
+                      onChange={e => setLocalBaseUrl(e.target.value)}
+                      placeholder="http://127.0.0.1:11434/v1"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--pv-text-secondary)] font-medium">本地模型名称</span>
+                    <input
+                      type="text"
+                      value={localModel}
+                      onChange={e => setLocalModel(e.target.value)}
+                      placeholder="qwen3:8b / deepseek-r1:14b"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--pv-text-secondary)] font-medium">本地鉴权密钥（Ollama 可留空）</span>
+                    <input
+                      type="password"
+                      value={localKey}
+                      onChange={e => setLocalKey(e.target.value)}
+                      placeholder="免密钥可留空"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Network Proxy & Optional GitHub Token */}
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] grid grid-cols-1 md:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-[var(--pv-text)]">
+                    GitHub Token（可选 · {settings.hasGithubToken ? settings.githubTokenMasked : "当前使用公开免鉴权配额"}）
+                  </span>
+                  <input
+                    type="password"
+                    value={ghToken}
+                    onChange={e => setGhToken(e.target.value)}
+                    placeholder="ghp_...（可提升至 5,000 次/小时）"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-[var(--pv-text)]">本地出站代理（可选 · 加速 GitHub / Gemini / arXiv）</span>
+                  <input
+                    type="text"
+                    value={proxyUrl}
+                    onChange={e => setProxyUrl(e.target.value)}
+                    placeholder="例如 http://127.0.0.1:7897（留空直连）"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                  />
+                </label>
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[var(--pv-text-muted)]">
+                  {modelsSavedMsg ? (
+                    <span className="text-[var(--pv-verified-fg)] font-semibold">{modelsSavedMsg}</span>
+                  ) : backendOnline ? (
+                    `本地引擎已连接 ${describeActiveEngineHost()}（所有密钥以 0600 权限离线保护）`
+                  ) : (
+                    "离线预览模式"
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onSaveSettings({
+                      aiProviderMode: aiMode,
+                      autoTryModelVersions: autoTryVersions,
+                      deepseekBaseUrl: dsBaseUrl.trim(),
+                      deepseekModel: dsModel.trim(),
+                      deepseekCandidateModels: dsCandidates,
+                      deepseekApiKey: dsKey || undefined,
+                      googleBaseUrl: ggBaseUrl.trim(),
+                      googleModel: ggModel.trim(),
+                      googleCandidateModels: ggCandidates,
+                      googleApiKey: ggKey || undefined,
+                      localLlmBaseUrl: localBaseUrl.trim(),
+                      localLlmModel: localModel.trim(),
+                      localLlmApiKey: localKey || undefined,
+                      githubToken: ghToken || undefined,
+                      outboundProxy: proxyUrl.trim(),
+                      enableCnSources: cnOn,
+                      enableGlobalSources: globalOn
+                    });
+                    setDsKey("");
+                    setGgKey("");
+                    setLocalKey("");
+                    setGhToken("");
+                    setModelsSavedMsg("AI 引擎、版本轮换与本地模型配置已保存！");
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold"
+                >
+                  保存模型与网络配置
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {/* ================================================================
+              TAB 3: Obsidian 知识库连接与自动整理归档
+             ================================================================ */}
+          {activeTab === "obsidian" ? (
+            <div className="space-y-4">
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-bold text-[var(--pv-text)]">连接本地 Obsidian 知识库自动整理</h3>
+                    <p className="text-[var(--pv-text-muted)] leading-relaxed">
+                      绑定您的 Obsidian Vault 本地文件夹后，每次生成的每日内容与分板块（论文迭代、比赛获奖、GitHub 开源）干净 .md 文章都会自动写入知识库，并维护一份支持双链跳转的 <code className="mono">00_ProofVault知识库总索引.md</code>。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={obsEnabled}
+                    onClick={() => setObsEnabled(v => !v)}
+                    className={`px-3.5 py-1.5 rounded-lg border font-semibold shrink-0 ${
+                      obsEnabled
+                        ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
+                        : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
+                    }`}
+                  >
+                    {obsEnabled ? "自动同步：已开启" : "自动同步：已关闭"}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                  <label className="sm:col-span-2 block space-y-1">
+                    <span className="font-semibold text-[var(--pv-text)]">Obsidian Vault 知识库本地路径</span>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={obsVaultPath}
+                        onChange={e => setObsVaultPath(e.target.value)}
+                        placeholder="例如 /Users/您的用户名/Documents/ObsidianVault"
+                        className="flex-1 px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                      />
+                      {canNativePickDirectory() ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const picked = await requestNativeChooseDirectory(obsVaultPath);
+                            if (picked) setObsVaultPath(picked);
+                          }}
+                          className="px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] font-semibold text-[var(--pv-text)] hover:bg-[var(--pv-surface-subtle)] shrink-0"
+                        >
+                          选择文件夹…
+                        </button>
+                      ) : null}
+                    </div>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-[var(--pv-text)]">知识库内归档子文件夹</span>
+                    <input
+                      type="text"
+                      value={obsSubfolder}
+                      onChange={e => setObsSubfolder(e.target.value)}
+                      placeholder="ProofVault"
+                      className="w-full px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                    />
+                  </label>
+                </div>
+
+                <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text-secondary)] space-y-1">
+                  <div className="font-sans font-semibold text-[var(--pv-text)]">自动整理的 Obsidian 目录结构：</div>
+                  <div>{obsVaultPath || "<ObsidianVault>"}/{obsSubfolder || "ProofVault"}/00_ProofVault知识库总索引.md</div>
+                  <div>{obsVaultPath || "<ObsidianVault>"}/{obsSubfolder || "ProofVault"}/每日内容/2026-12/2026-12-10.md</div>
+                  <div>{obsVaultPath || "<ObsidianVault>"}/{obsSubfolder || "ProofVault"}/论文迭代/2026-12-10_论文更新.md</div>
+                  <div>{obsVaultPath || "<ObsidianVault>"}/{obsSubfolder || "ProofVault"}/比赛获奖/2026-12-10_比赛获奖.md</div>
+                  <div>{obsVaultPath || "<ObsidianVault>"}/{obsSubfolder || "ProofVault"}/GitHub开源/2026-12-10_GitHub开源.md</div>
+                </div>
+
+                {obsMsg ? (
+                  <div className="p-2.5 rounded-lg bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] font-semibold">
+                    {obsMsg}
+                  </div>
+                ) : null}
+                {obsError ? (
+                  <div className="p-2.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-danger-fg)] text-[var(--pv-danger-fg)] font-semibold">
+                    {obsError}
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex items-center gap-2">
+                    {lastObsidianUri || obsVaultPath ? (
+                      <a
+                        href={
+                          lastObsidianUri ||
+                          `obsidian://open?path=${encodeURIComponent(
+                            `${obsVaultPath.replace(/\/+$/, "")}/${obsSubfolder || "ProofVault"}`
+                          )}`
+                        }
+                        className="px-3 py-2 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border)] font-semibold text-[var(--pv-link)] hover:underline inline-flex items-center gap-1"
+                      >
+                        <span>在 Obsidian 中打开知识库</span>
+                        <IconExternal />
+                      </a>
+                    ) : null}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setObsError("");
+                        await onSaveSettings({
+                          obsidianEnabled: obsEnabled,
+                          obsidianVaultPath: obsVaultPath.trim(),
+                          obsidianSubfolder: obsSubfolder.trim() || "ProofVault"
+                        });
+                        setObsMsg("Obsidian 知识库连接设置已保存！");
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] font-semibold text-[var(--pv-text)]"
+                    >
+                      保存路径与开关
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={obsBusy || !obsVaultPath.trim()}
+                      onClick={async () => {
+                        setObsBusy(true);
+                        setObsError("");
+                        setObsMsg("");
+                        try {
+                          await onSaveSettings({
+                            obsidianEnabled: obsEnabled,
+                            obsidianVaultPath: obsVaultPath.trim(),
+                            obsidianSubfolder: obsSubfolder.trim() || "ProofVault"
+                          });
+                          const res = await syncObsidianVault({
+                            vaultPath: obsVaultPath.trim(),
+                            subfolder: obsSubfolder.trim() || "ProofVault"
+                          });
+                          setLastObsidianUri(res.obsidianUri);
+                          setObsMsg(`已成功同步 ${res.syncedFilesCount} 份 .md 笔记与双链索引至 ${res.targetDir}`);
+                        } catch (err) {
+                          setObsError(err instanceof Error ? err.message : "同步至 Obsidian 失败");
+                        } finally {
+                          setObsBusy(false);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <IconFolder className="w-3.5 h-3.5" />
+                      <span>{obsBusy ? "正在同步笔记…" : "立即同步至 Obsidian"}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {/* ================================================================
+              TAB 4: 定时自动追踪与手工链接补录
+             ================================================================ */}
+          {activeTab === "schedules" || activeTab === "manual" ? (
+            <div className="space-y-4">
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
+                <h3 className="text-sm font-bold text-[var(--pv-text)]">日常定时自动生成规则</h3>
+                <div className="space-y-2">
+                  {schedules.map(rule => (
+                    <div
+                      key={rule.id}
+                      className="p-3 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border)] flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div>
+                        <div className="font-bold text-[var(--pv-text)]">{rule.name}</div>
+                        <div className="mono text-[var(--pv-text-muted)]">
+                          Cron: {rule.cronExpr} · 上次: {rule.lastRunAt || "待运行"} · 下次: {rule.nextRunAt || "已暂停"}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onRunScheduleNow(rule)}
+                          className="px-2.5 py-1.5 rounded-lg bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] font-semibold text-[var(--pv-link)]"
+                        >
+                          立即执行
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onToggleSchedule(rule.id, !rule.enabled)}
+                          className={`px-3 py-1.5 rounded-lg font-semibold ${
+                            rule.enabled
+                              ? "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)]"
+                              : "bg-[var(--pv-surface-subtle)] text-[var(--pv-text-muted)]"
+                          }`}
+                        >
+                          {rule.enabled ? "已开启" : "已暂停"}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-2">
                   <input
                     type="text"
                     value={schedName}
                     onChange={e => setSchedName(e.target.value)}
-                    placeholder="规则名称"
+                    placeholder="定时任务名称"
                     className="sm:col-span-2 px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text)]"
                   />
                   <select
@@ -515,434 +1301,115 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                     onChange={e => setSchedRegion(e.target.value as RegionScope)}
                     className="px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text)]"
                   >
-                    <option value="all">全球双线联合</option>
-                    <option value="cn">仅国内信源 CN</option>
-                    <option value="global">仅海外信源 Global</option>
+                    <option value="all">全球范围</option>
+                    <option value="cn">仅国内</option>
+                    <option value="global">仅海外</option>
                   </select>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <input
-                    type="text"
-                    value={schedCron}
-                    onChange={e => setSchedCron(e.target.value)}
-                    placeholder="五字段 Cron 表达式，如 30 8 * * *"
-                    className="w-56 px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!schedName.trim()) return;
-                      onAddSchedule({
-                        name: schedName.trim(),
-                        region: schedRegion,
-                        topics: ["全部课题"],
-                        cronExpr: schedCron.trim() || "30 8 * * *"
-                      });
-                    }}
-                    className="px-4 py-2 rounded-lg bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold"
-                  >
-                    保存定时规则
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={schedCron}
+                      onChange={e => setSchedCron(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!schedName.trim()) return;
+                        onAddSchedule({
+                          name: schedName.trim(),
+                          region: schedRegion,
+                          topics: ["全部课题"],
+                          cronExpr: schedCron.trim() || "30 8 * * *"
+                        });
+                      }}
+                      className="px-3 py-2 rounded-lg bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold shrink-0"
+                    >
+                      新增
+                    </button>
+                  </div>
                 </div>
               </div>
-            </>
-          ) : null}
 
-          {activeTab === "manual" ? (
-            <div className="space-y-3">
-              <p className="text-[var(--pv-text-secondary)] leading-relaxed">
-                直接粘贴任意比赛获奖公告网页、带页码的 `.pdf#page=N` 公示链接或 GitHub/Gitee 仓库网址。后端会真实请求校验 HTTP 200 存活并截取原文证据快照入库（404 或反爬验证页会被自动拦截拒收）。
-              </p>
-              <div className="space-y-2.5">
-                <label className="block space-y-1">
-                  <span className="font-semibold text-[var(--pv-text)]">主来源 URL（必填，真实 http/https 网址）</span>
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
+                <h3 className="text-sm font-bold text-[var(--pv-text)]">手工粘贴单篇论文 / 赛事公告 / GitHub 链接入库</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input
                     type="url"
                     value={manualUrl}
                     onChange={e => setManualUrl(e.target.value)}
-                    placeholder="https://github.com/psf/requests 或赛事获奖公示页 URL"
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                    placeholder="主链接（如 https://arxiv.org/abs/... 或 GitHub / 获奖公示网址）"
+                    className="sm:col-span-2 px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
                   />
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="font-semibold text-[var(--pv-text)]">交叉佐证 URL（选填，如对应的赛事公示或报道链接）</span>
                   <input
                     type="url"
                     value={extraUrl}
                     onChange={e => setExtraUrl(e.target.value)}
-                    placeholder="https://devpost.com/software/..."
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
+                    placeholder="补充印证链接（选填）"
+                    className="px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
                   />
-                </label>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <label className="block space-y-1">
-                    <span className="font-semibold text-[var(--pv-text)]">归属信源区</span>
+                  <div className="flex items-center gap-2">
                     <select
                       value={manualRegion}
                       onChange={e => setManualRegion(e.target.value as "auto" | "cn" | "global")}
-                      className="w-full px-3 py-2 rounded-lg bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] text-[var(--pv-text)]"
+                      className="px-2.5 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text)]"
                     >
-                      <option value="auto">自动识别域名分区</option>
-                      <option value="cn">国内信源 CN</option>
-                      <option value="global">海外信源 Global</option>
+                      <option value="auto">自动分区</option>
+                      <option value="cn">国内</option>
+                      <option value="global">海外</option>
                     </select>
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="font-semibold text-[var(--pv-text)]">课题分类</span>
                     <input
                       type="text"
                       value={manualTopic}
                       onChange={e => setManualTopic(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] text-[var(--pv-text)]"
+                      placeholder="所属分类"
+                      className="flex-1 px-2.5 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text)]"
                     />
-                  </label>
+                  </div>
                 </div>
-              </div>
-
-              {manualMsg ? (
-                <div className="p-2.5 rounded-lg bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)]">
-                  {manualMsg}
+                {manualMsg ? <div className="text-[var(--pv-text-secondary)]">{manualMsg}</div> : null}
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={manualLoading || !manualUrl.trim()}
+                    onClick={async () => {
+                      setManualLoading(true);
+                      setManualMsg("");
+                      try {
+                        await onManualSubmit({
+                          url: manualUrl.trim(),
+                          extraUrls: extraUrl.trim() ? [extraUrl.trim()] : [],
+                          region: manualRegion,
+                          topic: manualTopic.trim() || "精选内容"
+                        });
+                        setManualMsg("已核验并写入今日 .md 内容！");
+                        setManualUrl("");
+                        setExtraUrl("");
+                      } catch (err) {
+                        setManualMsg(err instanceof Error ? err.message : "提交失败");
+                      } finally {
+                        setManualLoading(false);
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold disabled:opacity-50"
+                  >
+                    {manualLoading ? "正在抓取核验…" : "核验并加入今日内容"}
+                  </button>
                 </div>
-              ) : null}
-
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  disabled={manualLoading || !manualUrl.trim()}
-                  onClick={async () => {
-                    setManualLoading(true);
-                    setManualMsg("");
-                    try {
-                      await onManualSubmit({
-                        url: manualUrl.trim(),
-                        extraUrls: extraUrl.trim() ? [extraUrl.trim()] : [],
-                        region: manualRegion,
-                        topic: manualTopic.trim() || "其他课题"
-                      });
-                      setManualMsg("链接核验通过，原文快照与指标已成功入库！");
-                      setManualUrl("");
-                      setExtraUrl("");
-                    } catch (err) {
-                      setManualMsg(err instanceof Error ? err.message : "提交失败");
-                    } finally {
-                      setManualLoading(false);
-                    }
-                  }}
-                  className="px-4 py-2 rounded-lg bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold disabled:opacity-50"
-                >
-                  {manualLoading ? "正在核验抓取..." : "立即抓取核验并入库"}
-                </button>
               </div>
             </div>
           ) : null}
 
-          {activeTab === "settings" ? (
-            <div className="space-y-4">
-              {/* Quick GitHub Auto-Update Strip inside General Settings */}
-              <div className="p-3.5 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-bold text-[var(--pv-text)] inline-flex items-center gap-1.5">
-                      <IconGithub className="w-4 h-4" />
-                      软件 GitHub 自动拉取更新
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-[var(--pv-surface)] border border-[var(--pv-border)] mono tabular text-[var(--pv-text-secondary)]">
-                      当前 v{updaterStatus.currentVersion || appVersion}
-                    </span>
-                    <span className={`px-2 py-0.5 rounded border mono tabular ${stateBadge.cls}`}>
-                      {stateBadge.label}
-                    </span>
-                  </div>
-                  <p className="text-[var(--pv-text-muted)]">
-                    {settings.githubUpdateRepo
-                      ? `已绑定仓库 ${settings.githubUpdateRepo} · ${autoCheck ? "自动检查已开启" : "当前为手动点击更新"}`
-                      : "绑定 GitHub 仓库后可一键拉取最新安装包，或手动开启后台自动检测更新"}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={autoCheck}
-                    onClick={() => handleToggleAutoCheck(!autoCheck)}
-                    className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
-                      autoCheck
-                        ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
-                        : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)]"
-                    }`}
-                  >
-                    {autoCheck ? "自动更新：已开启" : "自动更新：已关闭"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("updater")}
-                    className="px-3 py-1.5 rounded-lg bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold inline-flex items-center gap-1.5"
-                  >
-                    <IconRefresh />
-                    <span>{updaterStatus.updateAvailable ? "立即一键更新" : "打开更新面板"}</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Primary-Backup AI Routing Strategy */}
-              <div className="p-3.5 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2">
-                <label className="block space-y-1">
-                  <span className="text-sm font-bold text-[var(--pv-text)]">
-                    AI 原文锚点抽取 · 主备引擎路由策略（DeepSeek × Google Gemini）
-                  </span>
-                  <select
-                    value={aiMode}
-                    onChange={e => setAiMode(e.target.value as AiProviderMode)}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] text-[var(--pv-text)] font-semibold"
-                  >
-                    <option value="deepseek_primary">
-                      优先 DeepSeek API · 超时/限流自动无缝切换 Google Gemini（推荐主备容灾）
-                    </option>
-                    <option value="google_primary">
-                      优先 Google Gemini API · 超时/限流自动无缝切换 DeepSeek（主备容灾）
-                    </option>
-                    <option value="deepseek_only">仅使用 DeepSeek API（异常时自动降级本地零 Token 规则抽取）</option>
-                    <option value="google_only">仅使用 Google Gemini API（异常时自动降级本地零 Token 规则抽取）</option>
-                    <option value="rules_only">纯本地确定性规则抽取（零 Token 消耗，不调用任何大模型）</option>
-                  </select>
-                </label>
-                <p className="text-[var(--pv-text-muted)] leading-relaxed">
-                  无论由 DeepSeek 还是 Google Gemini 抽取出的获奖级别与量化数字，入库前均须通过后端的<strong>原文快照逐字命中核验闸门</strong>，任何原文中不存在的数字会被自动剥离。所有密钥均以本地 0600 权限加密保护，前端仅显示掩码。
-                </p>
-              </div>
-
-              {/* Dual Provider Cards Side-by-Side */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {/* DeepSeek Card */}
-                <div className="p-3.5 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold text-[var(--pv-text)]">DeepSeek API</h3>
-                    <span
-                      className={`px-2 py-0.5 rounded mono text-xs ${
-                        settings.hasDeepseekApiKey
-                          ? "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)]"
-                          : "bg-[var(--pv-surface)] text-[var(--pv-text-muted)] border border-[var(--pv-border)]"
-                      }`}
-                    >
-                      {settings.hasDeepseekApiKey ? settings.deepseekApiKeyMasked : "未配置密钥"}
-                    </span>
-                  </div>
-
-                  <label className="block space-y-1">
-                    <span className="font-medium text-[var(--pv-text-secondary)]">接口地址 (Base URL)</span>
-                    <input
-                      type="text"
-                      value={dsBaseUrl}
-                      onChange={e => setDsBaseUrl(e.target.value)}
-                      placeholder="https://api.deepseek.com/v1"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
-                    />
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="font-medium text-[var(--pv-text-secondary)]">模型 (Model)</span>
-                    <input
-                      type="text"
-                      value={dsModel}
-                      onChange={e => setDsModel(e.target.value)}
-                      placeholder="deepseek-flash / deepseek-v4-pro"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
-                    />
-                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                      {(["deepseek-flash", "deepseek-v4-pro", "deepseek-chat"] as const).map(preset => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => setDsModel(preset)}
-                          className={`px-2 py-0.5 rounded border mono text-xs transition-colors ${
-                            dsModel === preset
-                              ? "bg-[var(--pv-primary-soft)] border-[var(--pv-primary)] text-[var(--pv-primary-soft-fg)] font-semibold"
-                              : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text-muted)] hover:text-[var(--pv-text)]"
-                          }`}
-                        >
-                          {preset === "deepseek-flash" ? "deepseek-flash (官方推荐)" : preset}
-                        </button>
-                      ))}
-                    </div>
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="font-medium text-[var(--pv-text-secondary)]">DeepSeek API Key</span>
-                    <input
-                      type="password"
-                      value={dsKey}
-                      onChange={e => setDsKey(e.target.value)}
-                      placeholder="sk-...（留空保持已存密钥不变）"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
-                    />
-                  </label>
-                </div>
-
-                {/* Google Gemini Card */}
-                <div className="p-3.5 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold text-[var(--pv-text)]">Google Gemini API</h3>
-                    <span
-                      className={`px-2 py-0.5 rounded mono text-xs ${
-                        settings.hasGoogleApiKey
-                          ? "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)]"
-                          : "bg-[var(--pv-surface)] text-[var(--pv-text-muted)] border border-[var(--pv-border)]"
-                      }`}
-                    >
-                      {settings.hasGoogleApiKey ? settings.googleApiKeyMasked : "未配置密钥"}
-                    </span>
-                  </div>
-
-                  <label className="block space-y-1">
-                    <span className="font-medium text-[var(--pv-text-secondary)]">Google 接口地址</span>
-                    <input
-                      type="text"
-                      value={ggBaseUrl}
-                      onChange={e => setGgBaseUrl(e.target.value)}
-                      placeholder="https://generativelanguage.googleapis.com"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
-                    />
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="font-medium text-[var(--pv-text-secondary)]">Gemini 模型 (Model)</span>
-                    <input
-                      type="text"
-                      value={ggModel}
-                      onChange={e => setGgModel(e.target.value)}
-                      placeholder="gemini-3.5-flash-lite / gemini-2.5-flash"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
-                    />
-                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                      {(["gemini-3.5-flash-lite", "gemini-2.5-flash"] as const).map(preset => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => setGgModel(preset)}
-                          className={`px-2 py-0.5 rounded border mono text-xs transition-colors ${
-                            ggModel === preset
-                              ? "bg-[var(--pv-primary-soft)] border-[var(--pv-primary)] text-[var(--pv-primary-soft-fg)] font-semibold"
-                              : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text-muted)] hover:text-[var(--pv-text)]"
-                          }`}
-                        >
-                          {preset === "gemini-3.5-flash-lite" ? "gemini-3.5-flash-lite (官方现行)" : preset}
-                        </button>
-                      ))}
-                    </div>
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="font-medium text-[var(--pv-text-secondary)]">Google AI Studio API Key</span>
-                    <input
-                      type="password"
-                      value={ggKey}
-                      onChange={e => setGgKey(e.target.value)}
-                      placeholder="AIza...（留空保持已存密钥不变）"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              {/* GitHub Token & Outbound Proxy */}
-              <div className="p-3.5 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
-                  <label className="block space-y-1">
-                    <span className="font-semibold text-[var(--pv-text)] block truncate">
-                      GitHub Token（可选 · {settings.hasGithubToken ? settings.githubTokenMasked : "免鉴权公开配额"}）
-                    </span>
-                    <input
-                      type="password"
-                      value={ghToken}
-                      onChange={e => setGhToken(e.target.value)}
-                      placeholder="ghp_...（可提升至 5,000 次/小时，同时供自动更新复用）"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
-                    />
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="font-semibold text-[var(--pv-text)] block truncate">
-                      本地出站代理（可选 · 解决 GitHub / Google 超时）
-                    </span>
-                    <input
-                      type="text"
-                      value={proxyUrl}
-                      onChange={e => setProxyUrl(e.target.value)}
-                      placeholder="例如 http://127.0.0.1:7890（留空则公网直连）"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
-                    />
-                  </label>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-5 pt-1">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" checked={cnOn} onChange={e => setCnOn(e.target.checked)} />
-                    <span className="font-medium text-[var(--pv-text)]">启用国内赛事与社区通道（挑战杯/国创/计设/PDF/Gitee/B站）</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" checked={globalOn} onChange={e => setGlobalOn(e.target.checked)} />
-                    <span className="font-medium text-[var(--pv-text)]">启用海外技术与竞赛通道（GitHub/Devpost/Kaggle/arXiv/HN）</span>
-                  </label>
-                </div>
-              </div>
-
-              {settingsSavedMsg ? (
-                <div className="text-[var(--pv-verified-fg)] font-semibold">{settingsSavedMsg}</div>
-              ) : null}
-
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[var(--pv-text-muted)]">
-                  后端引擎连接：
-                  {backendOnline
-                    ? `已连接 ${describeActiveEngineHost()}（配置实时落盘 0600 保护）`
-                    : "离线（配置将在内置引擎启动后同步生效）"}
-                </span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await onSaveSettings({
-                      githubToken: ghToken || undefined,
-                      aiProviderMode: aiMode,
-                      deepseekBaseUrl: dsBaseUrl,
-                      deepseekModel: dsModel,
-                      deepseekApiKey: dsKey || undefined,
-                      googleBaseUrl: ggBaseUrl,
-                      googleModel: ggModel,
-                      googleApiKey: ggKey || undefined,
-                      outboundProxy: proxyUrl.trim(),
-                      enableCnSources: cnOn,
-                      enableGlobalSources: globalOn,
-                      githubUpdateRepo: repoInput.trim() ? normalizeRepoPreview(repoInput) : settings.githubUpdateRepo,
-                      autoUpdateCheck: autoCheck,
-                      autoUpdateDownload: autoDownload,
-                      githubLeaderboardAutoMinutes: boardAutoMin
-                    });
-                    setGhToken("");
-                    setDsKey("");
-                    setGgKey("");
-                    setSettingsSavedMsg("DeepSeek + Google 双引擎与自动更新配置已保存！");
-                  }}
-                  className="px-4 py-2 rounded-lg bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold"
-                >
-                  保存全部配置
-                </button>
-              </div>
-            </div>
-          ) : null}
-
+          {/* ================================================================
+              TAB 5: GitHub 自动拉取更新
+             ================================================================ */}
           {activeTab === "updater" ? (
             <div className="space-y-4">
-              {/* Card 1: Version Comparison & One-Click Update Console */}
               <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3.5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1.5">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-sm font-bold text-[var(--pv-text)]">
-                        ProofVault 版本状态与一键拉取升级
-                      </h3>
+                      <h3 className="text-sm font-bold text-[var(--pv-text)]">软件版本与 GitHub 一键更新</h3>
                       <span className={`px-2 py-0.5 rounded border mono tabular ${stateBadge.cls}`}>
                         {stateBadge.label}
                       </span>
@@ -955,17 +1422,8 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                     </div>
                     <div className="text-[var(--pv-text-secondary)] mono tabular flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span>当前版本：v{updaterStatus.currentVersion || appVersion}</span>
-                      <span>
-                        GitHub 最新：
-                        {updaterStatus.releaseTag || `v${updaterStatus.latestVersion || appVersion}`}
-                      </span>
+                      <span>最新发版：{updaterStatus.releaseTag || `v${updaterStatus.latestVersion || appVersion}`}</span>
                       <span>最近检查：{updaterStatus.lastCheckedAt || "尚未检查"}</span>
-                      <span>
-                        安装模式：
-                        {updaterStatus.installMode === "self_replace"
-                          ? "原子自替换 .app 并自动重启"
-                          : "唤起官方 .pkg 安装向导"}
-                      </span>
                     </div>
                   </div>
 
@@ -974,17 +1432,16 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                       type="button"
                       disabled={updaterBusy || updaterStatus.state === "downloading"}
                       onClick={handleCheckLatest}
-                      className="px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] text-[var(--pv-text)] font-semibold hover:bg-[var(--pv-surface-subtle)] inline-flex items-center gap-1.5 disabled:opacity-50"
+                      className="px-3 py-2 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] text-[var(--pv-text)] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
                     >
                       <IconRefresh />
                       <span>检查最新发版</span>
                     </button>
-
                     <button
                       type="button"
                       disabled={updaterBusy || updaterStatus.state === "downloading"}
                       onClick={handleOneClickPullAndUpdate}
-                      className="px-4 py-2 rounded-lg bg-[var(--pv-primary)] hover:bg-[var(--pv-primary-hover)] text-[var(--pv-primary-fg)] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors"
+                      className="px-4 py-2 rounded-xl bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
                     >
                       {updaterStatus.state === "downloaded" && updaterStatus.sha256Verified ? (
                         <>
@@ -1005,24 +1462,18 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   </div>
                 </div>
 
-                {/* Live Download & Verification Progress Bar */}
-                {updaterStatus.state === "downloading" ||
-                updaterStatus.state === "downloaded" ||
-                updaterStatus.state === "installing" ? (
-                  <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] space-y-2">
-                    <div className="flex items-center justify-between gap-2 mono tabular">
-                      <span className="font-semibold text-[var(--pv-text)] truncate">
-                        {updaterStatus.assetName || "ProofVault-macOS-arm64 安装包"}
-                      </span>
-                      <span className="text-[var(--pv-text-secondary)] shrink-0">
-                        {formatBytes(updaterStatus.downloadedBytes)}
-                        {updaterStatus.totalBytes > 0 ? ` / ${formatBytes(updaterStatus.totalBytes)}` : ""} ·{" "}
+                {updaterStatus.state === "downloading" || updaterStatus.state === "downloaded" ? (
+                  <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] space-y-1.5">
+                    <div className="flex items-center justify-between mono tabular">
+                      <span>{updaterStatus.assetName || "ProofVault 安装包"}</span>
+                      <span>
+                        {formatBytes(updaterStatus.downloadedBytes)} / {formatBytes(updaterStatus.totalBytes)} ·{" "}
                         {updaterStatus.progress}%
                       </span>
                     </div>
-                    <div className="h-2 rounded-full bg-[var(--pv-surface-subtle)] border border-[var(--pv-border)] overflow-hidden">
+                    <div className="h-2 rounded-full bg-[var(--pv-surface-subtle)] overflow-hidden">
                       <div
-                        className="h-full bg-[var(--pv-primary)] transition-all duration-200"
+                        className="h-full bg-[var(--pv-primary)] transition-all"
                         style={{ width: `${Math.max(4, updaterStatus.progress)}%` }}
                       />
                     </div>
@@ -1034,7 +1485,6 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                     {updaterFeedback || updaterStatus.message}
                   </div>
                 ) : null}
-
                 {updaterError || updaterStatus.error ? (
                   <div className="p-2.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-danger-fg)] text-[var(--pv-danger-fg)] font-medium">
                     {updaterError || updaterStatus.error}
@@ -1042,154 +1492,77 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                 ) : null}
               </div>
 
-              {/* Card 2: GitHub Release Repo & Manual Auto-Update Toggles */}
-              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3.5">
-                <div className="space-y-1">
-                  <h3 className="text-sm font-bold text-[var(--pv-text)]">
-                    GitHub 发布源与自动更新开关
-                  </h3>
-                  <p className="text-[var(--pv-text-muted)] leading-relaxed">
-                    将新版本上传至 GitHub Releases（附带 <code className="mono">SHA256SUMS.txt</code> 与{" "}
-                    <code className="mono">.dmg</code> / <code className="mono">.pkg</code>）后，软件会自动复用「双引擎与网络设置」中的可选 GitHub Token 与本地出站代理完成拉取、SHA-256 指纹比对与本地签名核验（全程 0 AI Token 消耗）。
-                  </p>
-                </div>
-
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5">
                   <label className="flex-1 block space-y-1">
-                    <span className="font-semibold text-[var(--pv-text)]">
-                      GitHub 发布仓库（支持 <code className="mono">owner/repo</code> 或完整 GitHub 仓库 URL）
-                    </span>
+                    <span className="font-semibold text-[var(--pv-text)]">GitHub 发布仓库</span>
                     <input
                       type="text"
                       value={repoInput}
                       onChange={e => setRepoInput(e.target.value)}
-                      placeholder="例如 suiyisuixing/ProofVault 或 https://github.com/suiyisuixing/ProofVault"
+                      placeholder="例如 suiyisuixing/ProofVault"
                       className="w-full px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
                     />
                   </label>
                   <button
                     type="button"
-                    onClick={handleSaveUpdaterConfig}
-                    className="px-4 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] text-[var(--pv-text)] font-semibold hover:bg-[var(--pv-surface-subtle)] shrink-0"
+                    onClick={async () => {
+                      const normalized = normalizeRepoPreview(repoInput);
+                      await onSaveSettings({
+                        githubUpdateRepo: normalized,
+                        autoUpdateCheck: autoCheck,
+                        autoUpdateDownload: autoDownload,
+                        githubLeaderboardAutoMinutes: boardAutoMin
+                      });
+                      setRepoInput(normalized);
+                      setUpdaterFeedback("更新仓库与开关已保存！");
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] font-semibold text-[var(--pv-text)]"
                   >
-                    保存仓库配置
+                    保存仓库
                   </button>
                 </div>
 
-                <div className="space-y-2.5 pt-1">
-                  {/* Manual Toggle 1: Auto Check Updates */}
-                  <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] flex items-center justify-between gap-3">
-                    <div className="space-y-0.5">
-                      <div className="font-bold text-[var(--pv-text)]">
-                        开启自动检查 GitHub 最新版本
-                      </div>
-                      <div className="text-[var(--pv-text-muted)]">
-                        开启后在软件启动时及后台每 6 小时自动检测新版本；关闭后仅在您手动点击按钮时检查。
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={autoCheck}
-                      onClick={() => handleToggleAutoCheck(!autoCheck)}
-                      className={`px-3.5 py-1.5 rounded-lg border font-semibold shrink-0 transition-colors ${
-                        autoCheck
-                          ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
-                          : "bg-[var(--pv-surface-subtle)] border-[var(--pv-border)] text-[var(--pv-text-muted)] hover:text-[var(--pv-text)]"
-                      }`}
-                    >
-                      {autoCheck ? "已开启" : "已关闭"}
-                    </button>
+                <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-bold text-[var(--pv-text)]">开启自动检查 GitHub 最新版本</div>
+                    <div className="text-[var(--pv-text-muted)]">启动软件时及后台每 6 小时自动检测新版本。</div>
                   </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoCheck}
+                    onClick={() => handleToggleAutoCheck(!autoCheck)}
+                    className={`px-3.5 py-1.5 rounded-lg border font-semibold ${
+                      autoCheck
+                        ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
+                        : "bg-[var(--pv-surface-subtle)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
+                    }`}
+                  >
+                    {autoCheck ? "已开启" : "已关闭"}
+                  </button>
+                </div>
 
-                  {/* Manual Toggle 2: Auto Background Pull */}
-                  <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] flex items-center justify-between gap-3">
-                    <div className="space-y-0.5">
-                      <div className="font-bold text-[var(--pv-text)]">
-                        发现新版本后自动在后台拉取更新包
-                      </div>
-                      <div className="text-[var(--pv-text-muted)]">
-                        自动下载最新 <code className="mono">.dmg</code> / <code className="mono">.pkg</code> 并预先完成{" "}
-                        <code className="mono">SHA256SUMS.txt</code> 核验，就绪后点击一次即可直接完成安装。
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={autoDownload}
-                      onClick={() => handleToggleAutoDownload(!autoDownload)}
-                      className={`px-3.5 py-1.5 rounded-lg border font-semibold shrink-0 transition-colors ${
-                        autoDownload
-                          ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
-                          : "bg-[var(--pv-surface-subtle)] border-[var(--pv-border)] text-[var(--pv-text-muted)] hover:text-[var(--pv-text)]"
-                      }`}
-                    >
-                      {autoDownload ? "已开启" : "已关闭"}
-                    </button>
+                <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-bold text-[var(--pv-text)]">发现新版本后自动在后台拉取更新包</div>
+                    <div className="text-[var(--pv-text-muted)]">预先完成下载与 SHA-256 核验，点击即可秒级安装。</div>
                   </div>
-
-                  {/* Unified GitHub Leaderboard Data Auto-Pull Interval */}
-                  <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] flex flex-wrap items-center justify-between gap-3">
-                    <div className="space-y-0.5">
-                      <div className="font-bold text-[var(--pv-text)]">
-                        GitHub 实时排行榜数据自动拉取频率
-                      </div>
-                      <div className="text-[var(--pv-text-muted)]">
-                        控制总星榜与星标飙升榜的后台静默同步频率（纯 GitHub 公开接口，0 AI Token 消耗）。
-                      </div>
-                    </div>
-                    <select
-                      aria-label="GitHub 榜单自动拉取频率"
-                      value={boardAutoMin}
-                      onChange={async e => {
-                        const nextMin = Number(e.target.value) as AutoRefreshMinutes;
-                        setBoardAutoMin(nextMin);
-                        await onSaveSettings({ githubLeaderboardAutoMinutes: nextMin }).catch(() => null);
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] text-[var(--pv-text)] font-semibold"
-                    >
-                      <option value={0}>仅手动拉取（省流默认）</option>
-                      <option value={15}>每 15 分钟自动拉取</option>
-                      <option value={60}>每 1 小时自动拉取</option>
-                      <option value={360}>每 6 小时自动拉取</option>
-                      <option value={1440}>每日自动拉取一次</option>
-                    </select>
-                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoDownload}
+                    onClick={() => handleToggleAutoDownload(!autoDownload)}
+                    className={`px-3.5 py-1.5 rounded-lg border font-semibold ${
+                      autoDownload
+                        ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
+                        : "bg-[var(--pv-surface-subtle)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
+                    }`}
+                  >
+                    {autoDownload ? "已开启" : "已关闭"}
+                  </button>
                 </div>
               </div>
-
-              {/* Card 3: Latest Release Notes & Link */}
-              {updaterStatus.releaseNotes || updaterStatus.releaseUrl ? (
-                <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold text-[var(--pv-text)]">
-                      发版说明{" "}
-                      {updaterStatus.releaseTag ? (
-                        <span className="mono tabular font-semibold text-[var(--pv-text-secondary)]">
-                          ({updaterStatus.releaseTag}
-                          {updaterStatus.publishedAt ? ` · ${updaterStatus.publishedAt}` : ""})
-                        </span>
-                      ) : null}
-                    </h3>
-                    {updaterStatus.releaseUrl ? (
-                      <a
-                        href={updaterStatus.releaseUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[var(--pv-link)] font-semibold hover:underline inline-flex items-center gap-1"
-                      >
-                        <span>打开 GitHub Release 页面</span>
-                        <IconExternal />
-                      </a>
-                    ) : null}
-                  </div>
-                  {updaterStatus.releaseNotes ? (
-                    <pre className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)] whitespace-pre-wrap font-sans leading-relaxed max-h-44 overflow-y-auto">
-                      {updaterStatus.releaseNotes}
-                    </pre>
-                  ) : null}
-                </div>
-              ) : null}
             </div>
           ) : null}
         </div>

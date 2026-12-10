@@ -8,6 +8,8 @@ import httpx
 from app.audit.models import AiAudit
 from app.audit.store import Redactor
 from app.config import Settings
+from app.editorial import editorial_record, supported_editorial
+from app.schemas import OutputLanguage
 from app.connectors.common import raw_metrics
 from app.extractor.providers import request_refinement
 from app.provenance_gate import (
@@ -193,8 +195,10 @@ def refine_record(
     settings: Settings,
     snapshots: SnapshotStore,
     transport: httpx.BaseTransport | None = None,
-    *, audit: AiAudit | None = None,
+    *, audit: AiAudit | None = None, language: OutputLanguage | None = None,
 ) -> IntelligenceRecord:
+    language = language or settings.output_language
+    record = editorial_record(record, language)
     if not settings.llm_configured:
         if audit:
             audit.note = "未调用模型，使用本地确定性规则和已核验原文。"
@@ -207,6 +211,7 @@ def refine_record(
     context = Redactor(settings).text(bounded_context(record, texts))
     result = request_refinement(
         settings, context, transport, on_attempt=audit.attempted_providers.append if audit else None,
+        language=language,
     )
     if result is None:
         if audit and audit.attempted_providers:
@@ -248,6 +253,16 @@ def refine_record(
         "summary": summary, "subtitle": subtitle, "award": award, "github": github,
         "sources": sources, "metrics": metrics,
     })
+    proposed = result.get("editorialEvidence")
+    evidence = [match[1] for item in proposed[:8] if (match := checked_reference(item, texts))] if isinstance(proposed, list) else []
+    if editorial := supported_editorial(record, result, evidence, language):
+        title, body = editorial
+        redactor = Redactor(settings)
+        refined = refined.model_copy(update={"editorial_title": redactor.text(title), "editorial_body": redactor.text(body)})
+        if audit:
+            audit.accepted_fields.extend(("editorialTitle", "editorialBody"))
+    elif audit and (result.get("editorialTitle") or result.get("editorialBody")):
+        audit.rejected_hallucinations.append("editorial：缺少有效原文、数字或目标语言支持")
     try:
         validate_record(refined, snapshots, captures)
     except ProvenanceError:
@@ -258,6 +273,6 @@ def refine_record(
             audit.note = "最终原文闸门拒绝模型变更，沿用确定性规则。\n" + audit.note
         return record
     if audit:
-        audit.active_provider = audit.attempted_providers[-1]
+        audit.active_provider = audit.attempted_providers[-1].split(":", 1)[0]
         audit.status = "refined"
     return refined

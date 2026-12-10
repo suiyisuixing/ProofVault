@@ -15,6 +15,7 @@ API = "/api/v1"
 PROJECT_KEYS = {
     "id", "region", "regionLabel", "topic", "name", "subtitle", "summary", "demoUrl", "videoUrl",
     "award", "github", "metrics", "sources", "curation", "createdAt", "updatedAt",
+    "section", "outputLanguage", "editorialTitle", "editorialBody", "paper",
 }
 SOURCE_KEYS = {"title", "domain", "url", "httpCode", "status", "fetchedAt", "quote", "snapshotPath"}
 GITHUB_KEYS = {
@@ -182,7 +183,7 @@ def test_export_all_formats_keep_each_source_and_quote(client, seeded, format, s
         assert url in content
         assert quote in content
     if format == "markdown":
-        assert "| 项目 | 赛区 | 赛事奖项" in content and "> " + CN_QUOTE in content
+        assert "| --- |" not in content and "<blockquote>" + CN_QUOTE in content
         assert f"]({CN_URL})" in content and "全国特等奖" in content and "Stars 3000" in content
     elif format == "csv":
         assert content.startswith("\ufeff")

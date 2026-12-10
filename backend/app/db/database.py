@@ -143,6 +143,20 @@ CREATE TABLE IF NOT EXISTS github_leaderboard_cache (
 COMMIT;
 """
 
+CONTENT_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS collect_job_options (
+    job_id TEXT PRIMARY KEY NOT NULL REFERENCES collect_jobs(job_id) ON DELETE CASCADE,
+    options_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS archive_format (version INTEGER PRIMARY KEY);
+INSERT OR IGNORE INTO archive_dirty(local_date)
+    SELECT DISTINCT local_date FROM archive_run_projects
+    WHERE NOT EXISTS(SELECT 1 FROM archive_format WHERE version = 2);
+INSERT OR IGNORE INTO archive_format(version) VALUES (2);
+COMMIT;
+"""
+
 
 class Database:
     def __init__(self, data_dir: Path):
@@ -167,6 +181,7 @@ class Database:
                 raise RuntimeError(f"无法打开 ProofVault 数据库版本 {version}")
             # Additive tables also initialize on an existing v1 library.
             connection.executescript(PHASE05_SCHEMA)
+            connection.executescript(CONTENT_SCHEMA)
 
     @contextmanager
     def transaction(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:

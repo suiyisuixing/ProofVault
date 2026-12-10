@@ -7,11 +7,12 @@ from pydantic import Field, SecretStr, ValidationError, field_validator, model_v
 from pydantic.alias_generators import to_camel
 
 from app.filesystem import exclusive_file_lock, write_json_atomically
-from app.schemas import AiProviderMode, AutoRefreshMinutes, NetworkTimeout, SettingsPatch, SettingsView, WireModel
+from app.local_endpoints import DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_URL
+from app.schemas import AiProviderMode, AutoRefreshMinutes, GenerationOptions, NetworkTimeout, SettingsPatch, SettingsView
 from app.updater.repo import DEFAULT_GITHUB_UPDATE_REPO, normalize_update_repo
 
 LEGACY_FIELDS = tuple((f"llm_{suffix}", f"deepseek_{suffix}") for suffix in ("base_url", "model", "api_key"))
-SECRET_FIELDS = ("github_token", "llm_api_key", "deepseek_api_key", "google_api_key")
+SECRET_FIELDS = ("github_token", "llm_api_key", "deepseek_api_key", "google_api_key", "local_llm_api_key")
 
 
 def get_data_dir() -> Path:
@@ -53,7 +54,7 @@ def synchronize_legacy_fields(changes: dict) -> dict:
     return synchronized
 
 
-class Settings(WireModel):
+class Settings(GenerationOptions):
     github_token: SecretStr = Field(default_factory=lambda: SecretStr(""))
     ai_provider_mode: AiProviderMode = "deepseek_primary"
     deepseek_base_url: str = "https://api.deepseek.com/v1"
@@ -73,6 +74,7 @@ class Settings(WireModel):
     github_update_repo: str = DEFAULT_GITHUB_UPDATE_REPO
     auto_update_check: bool = False
     auto_update_download: bool = False
+    local_llm_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
 
     @field_validator("github_update_repo")
     @classmethod
@@ -101,13 +103,24 @@ class Settings(WireModel):
 
     @property
     def llm_configured(self) -> bool:
+        if self.ai_provider_mode == "local_only":
+            return self.local_configured
         return self.ai_provider_mode != "rules_only" and bool(
             (self.deepseek_api_key and self.deepseek_base_url and self.deepseek_model)
             or (self.google_api_key and self.google_base_url and self.google_model)
+            or (self.ai_provider_mode.endswith("_primary") and self.local_configured)
         )
+
+    @property
+    def local_configured(self) -> bool:
+        return bool(self.local_llm_base_url and self.local_llm_model and (
+            self.ai_provider_mode.startswith("local_") or self.local_llm_api_key
+            or self.local_llm_base_url != DEFAULT_LOCAL_URL or self.local_llm_model != DEFAULT_LOCAL_MODEL
+        ))
 
     def public_view(self) -> SettingsView:
         return SettingsView(
+            **self.model_dump(include=set(GenerationOptions.model_fields)),
             github_token_masked=mask_secret(self.github_token),
             has_github_token=bool(self.github_token),
             ai_provider_mode=self.ai_provider_mode,
@@ -131,6 +144,8 @@ class Settings(WireModel):
             github_update_repo=self.github_update_repo,
             auto_update_check=self.auto_update_check,
             auto_update_download=self.auto_update_download,
+            local_llm_api_key_masked=mask_secret(self.local_llm_api_key),
+            has_local_llm_api_key=bool(self.local_llm_api_key),
         )
 
 

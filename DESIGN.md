@@ -2,10 +2,10 @@
 
 ## 1. Visual Identity & Core Thesis
 
-**`ProofVault · 证源库`** merges two complementary intelligence-workstation grammars into one unified macOS native application:
-- **Audit Ledger View (`对账台` · inherited from `ProofScout` Scheme B)**: High-efficiency Omni-Command Bar paired with a split master-detail workbench whose focal point is a **Side-by-Side Claim ↔ Verbatim Source Proof Ledger**.
-- **Archival Folio View (`档案册` · inherited from `VeriVault` Scheme C)**: Spacious 2-column research dossier cards with inline expandable citation footnotes (`[出处 1]`, `[出处 2]`) for extended reading without visual fatigue.
-- **Persistent Cross-View Comparison Tray (`横向策展对比台`)**: Anchored at the bottom of both views, comparing up to 3 selected records side-by-side and exporting citation-complete Markdown briefings, CSVs, and JSON archives.
+**`ProofVault · 证源库`** centers its primary experience on **serene, symbol-free editorial reading (`每日内容` Daily Content)** while keeping deep technical tools neatly tucked into a secondary navigation row:
+- **Daily Content Editorial Stream (`每日内容` · Primary Default Screen)**: Displays each day's generated `.md` document as clean, well-spaced mini-article cards—free of raw Markdown markup symbols—with clickable titles, fluent prose paragraphs, concise key verified figures (`tabular-nums`), clickable source/PDF/repository link pills, and a single inline collapsible run/crawl audit footer (collapsed by default).
+- **Per-Section Dedicated Streams (`论文迭代` · `比赛获奖` · `GitHub 开源`)**: Secondary tabs on the classification row, each with its own fixed section Update button (with optional confirmation prompt configurable in Settings).
+- **Advanced Precision Views (`更多功能`: `GitHub 实时榜` · `对账台` · `档案册`)**: Accessible from the secondary row without cluttering the daily reading experience.
 
 ## 2. Multi-Theme Semantic Color Architecture
 

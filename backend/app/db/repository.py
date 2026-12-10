@@ -8,10 +8,13 @@ from uuid import uuid4
 from app.archives.service import Archives
 from app.audit.store import AuditStore, Redactor, RunProject
 from app.config import SettingsStore
+from app.connectors.papers import version_number
 from app.db.database import Database
 from app.db.entity_merge import combine_project, project_name_key, project_repo_key
+from app.editorial import record_section
 from app.leaderboard.store import observe_project
 from app.local_time import system_zone
+from app.obsidian.service import Obsidian
 from app.provenance_gate import (
     SnapshotStore,
     compute_post_award_vitality,
@@ -25,6 +28,7 @@ from app.schemas import (
     REGION_LABELS,
     CollectJob,
     CollectJobCreate,
+    ContentSection,
     CurationPatch,
     GithubTelemetry,
     IntelligenceRecord,
@@ -63,7 +67,13 @@ class Repository:
         self.clock = clock or (lambda: datetime.now(zone))
         self.settings = settings or SettingsStore(db.path.parent)
         self.audit = AuditStore(db, self.clock)
-        self.archives = Archives(self.audit)
+        self.archives = Archives(self.audit, self.settings)
+        self.obsidian = Obsidian(self.archives)
+
+    def finish_archives(self, job_id: str, *, success: bool) -> None:
+        days = self.archives.dirty(job_id)
+        if success:
+            self.obsidian.auto_sync(days)
 
     def local_day(self, timestamp: str) -> str:
         try:
@@ -113,11 +123,14 @@ class Repository:
         self, record: IntelligenceRecord, *, captures: Mapping[str, str] | None = None,
         refresh_prose: Set[str] = frozenset(),
         run: RunProject | None = None,
+        separate_section: bool = False,
     ) -> tuple[IntelligenceRecord, bool]:
         """Resolve identities and write the combined evidence under one SQLite writer lock."""
         record = IntelligenceRecord.model_validate(record.model_dump())
         validate_record(record, self.snapshots, captures)
         with self.db.transaction(write=True) as db:
+            if record.paper:
+                return self._merge_paper(db, record, captures, run)
             db.create_function("project_name_key", 1, project_name_key, deterministic=True)
             db.create_function("project_repo_key", 1, project_repo_key, deterministic=True)
             incoming_repo = project_repo_key(record.github.url)
@@ -127,12 +140,16 @@ class Repository:
                 SELECT id, record_json, awarded_at,
                        project_repo_key(json_extract(record_json, '$.github.url')) AS repo_key
                 FROM projects
-                WHERE id = ? OR (? != '' AND repo_key = ?)
-                    OR (length(?) >= 2 AND project_name_key(json_extract(record_json, '$.name')) = ?)
+                WHERE json_type(record_json, '$.paper') IS NOT 'object' AND (
+                    id = ? OR (? != '' AND repo_key = ?)
+                    OR (length(?) >= 2 AND project_name_key(json_extract(record_json, '$.name')) = ?))
                 ORDER BY rowid
                 """,
                 (record.id, incoming_repo, incoming_repo, incoming_name, incoming_name),
             ).fetchall()
+            if separate_section:
+                rows = [row for row in rows if row["id"] == record.id or
+                        record_section(IntelligenceRecord.model_validate_json(row["record_json"])) == record.section]
             known = {row["repo_key"] for row in rows if row["repo_key"]}
             matches = [
                 row for row in rows
@@ -173,6 +190,33 @@ class Repository:
                            (combined.id, row["id"]))
             db.executemany("DELETE FROM projects WHERE id = ?", ((row["id"],) for row in duplicates))
             return combined, False
+
+    def _merge_paper(
+        self, db: sqlite3.Connection, record: IntelligenceRecord, captures: Mapping[str, str] | None,
+        run: RunProject | None,
+    ) -> tuple[IntelligenceRecord, bool]:
+        row = db.execute("SELECT record_json FROM projects WHERE id = ?", (record.id,)).fetchone()
+        old = IntelligenceRecord.model_validate_json(row[0]) if row else None
+        paper = record.paper
+        previous = old.paper if old else None
+        self._save_captures(record, captures)
+        if previous and (version_number(previous.version), previous.updated_at) > (
+            version_number(paper.version), paper.updated_at
+        ):
+            saved = old
+        else:
+            if previous and version_number(previous.version) < version_number(paper.version):
+                paper.previous_version = previous.version or paper.previous_version
+            elif previous and previous.version == paper.version:
+                paper.previous_version = previous.previous_version
+            if paper.is_updated:
+                change = f"{paper.previous_version} → {paper.version} 版本迭代"
+                paper.revision_note = f"{change}：{paper.revision_note}" if paper.revision_note else change
+            record = record.model_copy(update={"created_at": old.created_at, "curation": old.curation} if old else {})
+            saved = self._write_project(db, record, None)
+        if run:
+            self.audit.link_project(db, run, saved, old is None)
+        return saved, old is None
 
     def _save_captures(
         self, record: IntelligenceRecord, captures: Mapping[str, str] | None,
@@ -250,7 +294,8 @@ class Repository:
         fields = [
             record.name, record.subtitle, record.summary, record.topic, record.award.event,
             record.award.short_event, record.award.track, record.award.tier, record.award.org,
-            record.github.repo, *record.github.stack, *(source.quote for source in record.sources),
+            record.github.repo, record.editorial_title, record.editorial_body,
+            record.paper.arxiv_id if record.paper else "", *record.github.stack, *(source.quote for source in record.sources),
         ]
         return "\n".join(normalize_text(field).casefold() for field in fields)
 
@@ -263,11 +308,15 @@ class Repository:
         only_active: bool = False,
         sort: ProjectSort = "updated",
         dates: list[str] | None = None,
+        section: ContentSection = "all",
     ) -> ProjectsResponse:
         conditions: list[str] = []
         params: list[str] = []
         where_dates = ""
         date_args: tuple[str, ...] = ()
+        if section != "all":
+            conditions.append("pv_section(record_json) = ?")
+            params.append(section)
         if dates:
             where_dates = """(pv_local_date(updated_at) IN (SELECT value FROM json_each(?))
                 OR pv_local_date(json_extract(record_json, '$.createdAt')) IN (SELECT value FROM json_each(?))
@@ -295,6 +344,10 @@ class Repository:
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
 
         with self.db.transaction() as db:
+            if section != "all":
+                db.create_function("pv_section", 1,
+                                   lambda data: record_section(IntelligenceRecord.model_validate_json(data)),
+                                   deterministic=True)
             if dates:
                 db.create_function("pv_local_date", 1, self.local_day)
             rows = db.execute(
@@ -421,6 +474,8 @@ class Repository:
         )
 
     def start_job(self, payload: CollectJobCreate) -> CollectJob:
+        if "region" not in payload.model_fields_set:
+            payload = payload.model_copy(update={"region": self.settings.read().default_region_scope})
         with self.db.transaction(write=True) as db:
             return self._insert_job(db, payload, schedule_id=None)
 
@@ -437,7 +492,10 @@ class Repository:
             ).fetchone()
             if running:
                 return ScheduleDispatch(running["job_id"], created=False)
-            payload = CollectJobCreate(mode="radar", region=rule.region, query="；".join(rule.topics))
+            config = self.settings.read()
+            scope = config.default_region_scope if rule.region == "all" else rule.region
+            payload = CollectJobCreate(mode="radar", region=scope, query="；".join(rule.topics),
+                                       section="all", language=config.output_language)
             job = self._insert_job(db, payload, schedule_id=rule.id)
             rule.last_run_at = now.strftime("%Y-%m-%d %H:%M")
             self._update_schedule(db, rule)
@@ -462,6 +520,8 @@ class Repository:
             (job.job_id, schedule_id, job.status, job.mode, job.region, job.query,
              payload.max_items, job.created_at),
         )
+        options = payload.model_dump(include={"section", "sections", "language"}, exclude_unset=True, exclude_none=True)
+        db.execute("INSERT INTO collect_job_options VALUES (?, ?)", (job.job_id, json.dumps(options)))
         Repository._insert_event(
             db, JobEvent(job_id=job.job_id, step=1, stage="discover", status="running",
                          progress=0, message="已接收采集任务")
@@ -512,10 +572,14 @@ class Repository:
     def job_request(self, job_id: str) -> CollectJobCreate | None:
         with self.db.transaction() as db:
             row = db.execute(
-                "SELECT mode, region, query, max_items FROM collect_jobs WHERE job_id = ? AND status = 'running'",
+                """SELECT mode, region, query, max_items, options_json FROM collect_jobs
+                   LEFT JOIN collect_job_options USING (job_id) WHERE job_id = ? AND status = 'running'""",
                 (job_id,),
             ).fetchone()
-        return CollectJobCreate.model_validate(dict(row)) if row else None
+        if row is None:
+            return None
+        values = dict(row)
+        return CollectJobCreate.model_validate(values | json.loads(values.pop("options_json") or "{}"))
 
     def job_exists(self, job_id: str) -> bool:
         with self.db.transaction() as db:

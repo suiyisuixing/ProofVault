@@ -32,7 +32,9 @@ def responses(request: httpx.Request, data: dict) -> httpx.Response:
 
 
 def credentials(mode="deepseek_primary", **kwargs):
-    return Settings(deepseekApiKey=DEEP, googleApiKey=GOOGLE, aiProviderMode=mode, **kwargs)
+    # These tests isolate cross-provider selection from the Phase 08 per-model retry chain.
+    return Settings(deepseekApiKey=DEEP, googleApiKey=GOOGLE, aiProviderMode=mode,
+                    **({"autoTryModelVersions": False} | kwargs))
 
 
 def assert_protocol(request):
@@ -155,7 +157,7 @@ def test_dedicated_model_client_proxy_routing_and_no_environment(monkeypatch, ur
 
     monkeypatch.setattr("app.extractor.providers.httpx.Client", spy)
     settings = Settings(deepseekApiKey=DEEP, deepseekBaseUrl=url, outboundProxy="http://127.0.0.1:7890",
-                        aiProviderMode="deepseek_only")
+                        aiProviderMode="deepseek_only", autoTryModelVersions=False)
     assert request_refinement(settings, '{"sources":[]}') is None
     assert len(calls) == 1 and calls[0].path.endswith("/chat/completions")
 
@@ -253,7 +255,7 @@ def test_automatic_job_still_saves_rule_results_when_models_fail_or_are_disabled
                      model_transport=httpx.MockTransport(model_handler))
     with TestClient(app) as client:
         assert client.put("/api/v1/settings", json={
-            "deepseekApiKey": DEEP, "googleApiKey": GOOGLE, "aiProviderMode": mode,
+            "deepseekApiKey": DEEP, "googleApiKey": GOOGLE, "aiProviderMode": mode, "autoTryModelVersions": False,
         }).status_code == 200
         result = client.post("/api/v1/collect/jobs", json={
             "mode": "target", "region": "global", "query": PROJECT, "maxItems": 1,

@@ -279,6 +279,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         let bridge = configuration.userContentController
         bridge.add(self, name: "saveFile")
         bridge.add(self, name: "quitForUpdate")
+        bridge.add(self, name: "chooseDirectory")
         bridge.addUserScript(WKUserScript(
             source: """
             window.__PROOFVAULT_MACOS__ = true;
@@ -302,6 +303,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
             guard let self else { return }
             let ready = """
             (() => {
+              if (window.__PROOFVAULT_APP_READY__ === true) return true;
               const badge = document.querySelector('button[title="点击刷新本地采集引擎状态"]')?.textContent || "";
               const count = Number(badge.match(/\\((\\d+)\\)/)?.[1] || "0");
               const empty = Array.from(document.querySelectorAll("button")).some(b => b.textContent.includes("预览 6 条样本"));
@@ -334,7 +336,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
     }
 
     private func openExternal(_ url: URL) {
-        if url.scheme == "https" || url.scheme == "http" {
+        if let scheme = url.scheme, ["https", "http", "obsidian"].contains(scheme) {
             NSWorkspace.shared.open(url)
         }
     }
@@ -371,6 +373,10 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
             Task { [weak self] in await self?.quitForUpdate() }
             return
         }
+        if message.name == "chooseDirectory" {
+            chooseDirectory(message.body)
+            return
+        }
         guard message.name == "saveFile",
               let payload = message.body as? [String: Any], let file = payload["filename"] as? String,
               let content = payload["content"] as? String, window.attachedSheet == nil else { return }
@@ -392,6 +398,34 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
                 if let window = self?.window { alert.beginSheetModal(for: window) }
             }
         }
+    }
+
+    private func chooseDirectory(_ body: Any) {
+        guard window.attachedSheet == nil else {
+            reportDirectory("")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.title = "选择 Obsidian 知识库文件夹"
+        panel.prompt = "选择文件夹"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        if let payload = body as? [String: Any], let path = payload["currentPath"] as? String,
+           path.hasPrefix("/"), (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            panel.directoryURL = URL(fileURLWithPath: path, isDirectory: true)
+        }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            self?.reportDirectory(response == .OK ? panel.url?.path ?? "" : "")
+        }
+    }
+
+    private func reportDirectory(_ path: String) {
+        guard let webView, let origin = webView.url, sameOrigin(origin),
+              let encoded = try? JSONEncoder().encode(path),
+              let argument = String(data: encoded, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.__onProofVaultDirectoryChosen?.(\(argument))", completionHandler: nil)
     }
 
     private func quitForUpdate() async {
@@ -434,6 +468,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         revealTask?.cancel()
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "saveFile")
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "quitForUpdate")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "chooseDirectory")
         if let engine, engine.isRunning { engine.terminate() }
     }
 }

@@ -2,6 +2,7 @@ import { IntelligenceRecord, ScheduleRule } from "../types/intelligence";
 
 export const DEFAULT_TOPICS = [
   "全部课题",
+  "前沿论文迭代",
   "RAG / 证据核验",
   "AI Agent / 爬虫",
   "多模态 / 语音文档",
@@ -33,7 +34,78 @@ export const PREVIEW_SCHEDULES: ScheduleRule[] = [
 
 export const PREVIEW_RECORDS: IntelligenceRecord[] = [
   {
+    id: "paper-longcite-v2",
+    section: "papers",
+    region: "global",
+    regionLabel: "海外信源 · Global",
+    topic: "前沿论文迭代",
+    name: "LongCite-Verify v2：长上下文检索增强生成的句级细粒度归因与幻觉消融",
+    subtitle: "arXiv 2611.08421 · v1 → v2 重大修订版（新增百万上下文基准与开源评测仓）",
+    summary:
+      "这篇论文针对百万词级文档问答中的隐式拼凑幻觉问题，提出了无需额外微调主模型的双向句级跨度对齐算法。本次 v2 版本相比初版新增了法律与金融双栏表格实测对比，并正式开源了完整复现代码库。",
+    award: {
+      shortEvent: "",
+      event: "",
+      track: "",
+      tier: "",
+      year: "2026",
+      org: "MIT & Stanford NLP"
+    },
+    github: {
+      hasRepo: true,
+      repo: "longcite-lab/longcite-verify",
+      url: "https://github.com/longcite-lab/longcite-verify",
+      stars: 1840,
+      starsDelta: "+520 / 7d",
+      forks: 142,
+      issues: 9,
+      license: "Apache-2.0",
+      stack: ["Python", "PyTorch", "vLLM"],
+      lastCommit: "12 小时前",
+      postAwardActive: true,
+      vitalityNote: "随论文 v2 同步更新评测脚本"
+    },
+    paper: {
+      arxivId: "2611.08421",
+      version: "v2",
+      previousVersion: "v1",
+      isUpdated: true,
+      authors: ["Elena Park", "Minghao Liu", "David Liang"],
+      venue: "arXiv cs.CL · ICLR Camera-Ready Revision",
+      publishedAt: "2026-11-14",
+      updatedAt: "2026-12-09",
+      revisionNote: "v1 → v2 更新：补充 1M 上下文延迟消融实验，引文准确率提升至 95.6%，公开评测代码。",
+      pdfUrl: "https://arxiv.org/pdf/2611.08421v2",
+      absUrl: "https://arxiv.org/abs/2611.08421v2",
+      codeUrl: "https://github.com/longcite-lab/longcite-verify"
+    },
+    metrics: [
+      { label: "论文版本迭代", value: "v1 → v2", refIdx: 0 },
+      { label: "长文档句级归因 F1", value: "95.6%", refIdx: 0 },
+      { label: "配套开源仓库 Stars", value: "1,840", refIdx: 1 }
+    ],
+    sources: [
+      {
+        title: "arXiv 2611.08421v2 论文摘要与修订记录",
+        domain: "arxiv.org",
+        url: "https://arxiv.org/abs/2611.08421v2",
+        status: "200 OK · 版本变更已核验",
+        fetchedAt: "2026-12-09 09:10",
+        quote: "v2 revision: Added 1M-context latency ablation and released reproducible evaluation suite (95.6% sentence attribution F1)."
+      },
+      {
+        title: "配套开源代码仓库 longcite-verify",
+        domain: "github.com",
+        url: "https://github.com/longcite-lab/longcite-verify",
+        status: "200 OK · API 已对账",
+        fetchedAt: "2026-12-09 09:11",
+        quote: "Official code and benchmark suite for LongCite-Verify (v2 update)."
+      }
+    ]
+  },
+  {
     id: "docshield-rag",
+    section: "awards",
     region: "cn",
     regionLabel: "国内信源 · CN",
     topic: "RAG / 证据核验",
@@ -104,6 +176,7 @@ export const PREVIEW_RECORDS: IntelligenceRecord[] = [
   },
   {
     id: "crawlforge",
+    section: "github",
     region: "global",
     regionLabel: "海外信源 · Global",
     topic: "AI Agent / 爬虫",

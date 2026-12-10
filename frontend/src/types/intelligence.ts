@@ -1,17 +1,39 @@
 export type RegionScope = "all" | "cn" | "global";
 export type CollectionMode = "radar" | "topic" | "target";
-export type ViewLayout = "ledger" | "folio" | "daily" | "leaderboard";
+export type ContentSection = "all" | "papers" | "awards" | "github";
+export type ConcreteSection = "papers" | "awards" | "github";
+export type OutputLanguage = "zh" | "en" | "original";
+
+export type ViewLayout =
+  | "daily"
+  | "papers"
+  | "awards"
+  | "github"
+  | "leaderboard"
+  | "ledger"
+  | "folio";
+
 export type ThemeId = "obsidian-cobalt" | "daylight-archival" | "abyssal-emerald" | "nordic-cobalt";
+
 export type AiProviderMode =
   | "deepseek_primary"
   | "google_primary"
+  | "local_primary"
   | "deepseek_only"
   | "google_only"
+  | "local_only"
   | "rules_only";
 
 export type AutoRefreshMinutes = 0 | 15 | 60 | 360 | 1440;
 
-export type SettingsModalTab = "schedules" | "manual" | "settings" | "updater";
+export type SettingsModalTab =
+  | "content"
+  | "models"
+  | "obsidian"
+  | "schedules"
+  | "manual"
+  | "updater"
+  | "settings";
 
 export type UpdaterState =
   | "idle"
@@ -50,6 +72,21 @@ export interface GithubTelemetry {
   vitalityNote: string;
 }
 
+export interface PaperInfo {
+  arxivId: string;
+  version: string;
+  previousVersion?: string;
+  isUpdated: boolean;
+  authors: string[];
+  venue: string;
+  publishedAt: string;
+  updatedAt: string;
+  revisionNote: string;
+  pdfUrl: string;
+  absUrl: string;
+  codeUrl?: string;
+}
+
 export interface MetricItem {
   label: string;
   value: string;
@@ -76,6 +113,10 @@ export interface CurationInfo {
 
 export interface IntelligenceRecord {
   id: string;
+  section?: ConcreteSection;
+  outputLanguage?: OutputLanguage;
+  editorialTitle?: string;
+  editorialBody?: string;
   region: "cn" | "global";
   regionLabel: string;
   topic: string;
@@ -86,11 +127,33 @@ export interface IntelligenceRecord {
   videoUrl?: string;
   award: AwardInfo;
   github: GithubTelemetry;
+  paper?: PaperInfo;
   metrics: MetricItem[];
   sources: SourceEvidence[];
   curation?: CurationInfo;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface DailyArticleLink {
+  label: string;
+  url: string;
+  domain?: string;
+}
+
+export interface DailyArticleCard {
+  id: string;
+  section: ConcreteSection;
+  sectionLabel: string;
+  region: "cn" | "global";
+  regionLabel: string;
+  title: string;
+  primaryUrl: string;
+  paragraphs: string[];
+  highlights: string[];
+  links: DailyArticleLink[];
+  updatedBadge?: string;
+  timestamp?: string;
 }
 
 export interface ProjectsListResponse {
@@ -131,19 +194,34 @@ export interface SystemSettingsView {
   githubTokenMasked: string;
   hasGithubToken: boolean;
   aiProviderMode: AiProviderMode;
+  autoTryModelVersions: boolean;
   deepseekBaseUrl: string;
   deepseekModel: string;
+  deepseekCandidateModels: string[];
   hasDeepseekApiKey: boolean;
   deepseekApiKeyMasked: string;
   googleBaseUrl: string;
   googleModel: string;
+  googleCandidateModels: string[];
   hasGoogleApiKey: boolean;
   googleApiKeyMasked: string;
+  localLlmBaseUrl: string;
+  localLlmModel: string;
+  hasLocalLlmApiKey: boolean;
+  localLlmApiKeyMasked: string;
   outboundProxy: string;
   githubLeaderboardAutoMinutes: AutoRefreshMinutes;
   githubUpdateRepo: string;
   autoUpdateCheck: boolean;
   autoUpdateDownload: boolean;
+  defaultRegionScope: RegionScope;
+  outputLanguage: OutputLanguage;
+  enabledSections: ConcreteSection[];
+  confirmBeforeUpdate: boolean;
+  auditDefaultExpanded: boolean;
+  obsidianEnabled: boolean;
+  obsidianVaultPath: string;
+  obsidianSubfolder: string;
   llmBaseUrl: string;
   llmModel: string;
   hasLlmApiKey: boolean;
@@ -156,20 +234,61 @@ export interface SystemSettingsView {
 export interface SettingsUpdatePayload {
   githubToken?: string;
   aiProviderMode?: AiProviderMode;
+  autoTryModelVersions?: boolean;
   deepseekBaseUrl?: string;
   deepseekModel?: string;
+  deepseekCandidateModels?: string[];
   deepseekApiKey?: string;
   googleBaseUrl?: string;
   googleModel?: string;
+  googleCandidateModels?: string[];
   googleApiKey?: string;
+  localLlmBaseUrl?: string;
+  localLlmModel?: string;
+  localLlmApiKey?: string;
   outboundProxy?: string;
   githubLeaderboardAutoMinutes?: AutoRefreshMinutes;
   githubUpdateRepo?: string;
   autoUpdateCheck?: boolean;
   autoUpdateDownload?: boolean;
+  defaultRegionScope?: RegionScope;
+  outputLanguage?: OutputLanguage;
+  enabledSections?: ConcreteSection[];
+  confirmBeforeUpdate?: boolean;
+  auditDefaultExpanded?: boolean;
+  obsidianEnabled?: boolean;
+  obsidianVaultPath?: string;
+  obsidianSubfolder?: string;
   enableCnSources?: boolean;
   enableGlobalSources?: boolean;
   requestTimeoutSec?: number;
+}
+
+export interface LocalModelsProbeResponse {
+  online: boolean;
+  baseUrl: string;
+  models: string[];
+  detail?: string;
+}
+
+export interface ObsidianSyncResponse {
+  ok: boolean;
+  vaultPath: string;
+  targetDir: string;
+  syncedFilesCount: number;
+  indexNotePath: string;
+  obsidianUri: string;
+  syncedAt: string;
+}
+
+export interface ObsidianStatusResponse {
+  enabled: boolean;
+  vaultPath: string;
+  subfolder: string;
+  vaultExists: boolean;
+  syncedFilesCount: number;
+  lastSyncedAt: string;
+  obsidianUri: string;
 }
 
 export interface HealthStatus {
@@ -231,7 +350,6 @@ export interface LinkVerifyReport {
   results: LinkVerifyItem[];
 }
 
-// v1.1: Daily Real Markdown Archives
 export interface DailyArchiveSummary {
   date: string;
   runCount: number;
@@ -257,9 +375,10 @@ export interface DailyArchiveDetail {
   runCount: number;
   markdown: string;
   projectIds: string[];
+  articles?: DailyArticleCard[];
+  runs?: RunAuditSummary[];
 }
 
-// v1.1: Transparent Crawl & AI Audit Trail
 export interface RunAuditSummary {
   jobId: string;
   mode: string;
@@ -320,7 +439,6 @@ export interface RawSnapshotView {
   latestText: string;
 }
 
-// v1.1: GitHub Live Leaderboard (Zero AI Token Mode)
 export type LeaderboardBoard = "total_stars" | "star_growth";
 export type LeaderboardSource = "live" | "tracked";
 export type LeaderboardWindow = "daily" | "weekly" | "monthly";

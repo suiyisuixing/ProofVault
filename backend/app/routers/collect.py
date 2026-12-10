@@ -1,17 +1,18 @@
 import asyncio
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from app.db.repository import Repository
 from app.routers.dependencies import Repo
+from app.routers.updater import require_local_update_origin
 from app.schemas import CollectJob, CollectJobCreate, JobsResponse
 
 router = APIRouter(prefix="/collect/jobs")
 
 
-@router.post("", status_code=202)
+@router.post("", status_code=202, dependencies=[Depends(require_local_update_origin)])
 def start_job(payload: CollectJobCreate, repository: Repo, tasks: BackgroundTasks, request: Request) -> CollectJob:
     job = repository.start_job(payload)
     tasks.add_task(request.app.state.collector.run, job.job_id)

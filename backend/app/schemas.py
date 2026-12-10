@@ -1,9 +1,11 @@
+from pathlib import Path
 from typing import Annotated, Literal
 
 from croniter import croniter
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
+from app.local_endpoints import DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_URL, local_endpoint
 from app.local_time import validate_day
 from app.updater.repo import DEFAULT_GITHUB_UPDATE_REPO, normalize_update_repo
 from app.version import current_version
@@ -11,8 +13,12 @@ from app.version import current_version
 type Region = Literal["cn", "global"]
 type RegionScope = Literal["all", "cn", "global"]
 type AiProviderMode = Literal[
-    "deepseek_primary", "google_primary", "deepseek_only", "google_only", "rules_only"
+    "deepseek_primary", "google_primary", "deepseek_only", "google_only", "local_only", "local_primary", "rules_only"
 ]
+type OutputLanguage = Literal["zh", "en", "original"]
+type ConcreteSection = Literal["papers", "awards", "github"]
+type ContentSection = Literal["all", "papers", "awards", "github"]
+DEFAULT_SECTIONS: tuple[ConcreteSection, ...] = ("papers", "awards", "github")
 type CollectionMode = Literal["radar", "topic", "target"]
 type ProjectSort = Literal["updated", "stars", "year"]
 type JobStatus = Literal["running", "done", "failed"]
@@ -92,6 +98,21 @@ class CurationPatch(WireModel):
     tags: list[str] | None = None
 
 
+class PaperInfo(WireModel):
+    arxiv_id: str
+    version: str = Field(default="", pattern=r"^(?:v[1-9][0-9]*)?$")
+    previous_version: str = ""
+    is_updated: bool = False
+    authors: list[str] = Field(default_factory=list)
+    venue: str = ""
+    published_at: str = ""
+    updated_at: str = ""
+    revision_note: str = ""
+    pdf_url: str
+    abs_url: str
+    code_url: str = ""
+
+
 class IntelligenceRecord(WireModel):
     id: str = Field(min_length=1)
     region: Region
@@ -109,6 +130,11 @@ class IntelligenceRecord(WireModel):
     curation: CurationInfo = Field(default_factory=CurationInfo)
     created_at: str = ""
     updated_at: str = ""
+    section: ConcreteSection | None = None
+    output_language: OutputLanguage | None = None
+    editorial_title: str = ""
+    editorial_body: str = ""
+    paper: PaperInfo | None = None
 
 
 class RegionCounts(WireModel):
@@ -136,7 +162,75 @@ class DeletedResponse(WireModel):
     id: str
 
 
-class SettingsPatch(WireModel):
+def safe_subfolder(value: str) -> str:
+    parts = value.strip().split("/")
+    if (len(parts) > 8 or len(value) > 240 or any(
+            not part or part in {".", ".."} or any(c in part for c in "\\[]|#:%")
+            or any(ord(c) < 32 for c in part) for part in parts)):
+        raise ValueError("Obsidian 子目录须为安全的相对路径")
+    return "/".join(parts)
+
+
+class GenerationOptions(WireModel):
+    auto_try_model_versions: bool = True
+    deepseek_candidate_models: list[str] = Field(default_factory=lambda: [
+        "deepseek-flash", "deepseek-v4-pro", "deepseek-reasoner",
+    ], max_length=20)
+    google_candidate_models: list[str] = Field(default_factory=lambda: [
+        "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.1-pro",
+        "gemini-4-neon", "gemini-4-carbon",
+    ], max_length=20)
+    local_llm_base_url: str = DEFAULT_LOCAL_URL
+    local_llm_model: str = DEFAULT_LOCAL_MODEL
+    default_region_scope: RegionScope = "all"
+    output_language: OutputLanguage = "zh"
+    enabled_sections: list[ConcreteSection] = Field(default_factory=lambda: list(DEFAULT_SECTIONS), min_length=1, max_length=3)
+    confirm_before_update: bool = True
+    audit_default_expanded: bool = False
+    obsidian_enabled: bool = False
+    obsidian_vault_path: str = ""
+    obsidian_subfolder: str = "ProofVault"
+
+    @field_validator("deepseek_candidate_models", "google_candidate_models")
+    @classmethod
+    def model_candidates(cls, models: list[str]) -> list[str]:
+        values = [value.strip() for value in models]
+        if any(not value or len(value) > 160 or any(ord(c) < 33 for c in value) for value in values):
+            raise ValueError("候选模型名称无效")
+        return list(dict.fromkeys(values))
+
+    @field_validator("local_llm_base_url")
+    @classmethod
+    def local_base(cls, value: str) -> str:
+        return local_endpoint(value) if value.strip() else ""
+
+    @field_validator("local_llm_model")
+    @classmethod
+    def local_model(cls, value: str) -> str:
+        model = value.strip()
+        if len(model) > 200 or any(ord(c) < 32 for c in model):
+            raise ValueError("本地模型名称无效")
+        return model
+
+    @field_validator("enabled_sections")
+    @classmethod
+    def unique_sections(cls, value: list[ConcreteSection]) -> list[ConcreteSection]:
+        return list(dict.fromkeys(value))
+
+    @field_validator("obsidian_vault_path")
+    @classmethod
+    def vault_path(cls, value: str) -> str:
+        if value and (not Path(value).is_absolute() or any(ord(c) < 32 for c in value) or len(value) > 4096):
+            raise ValueError("Obsidian 知识库须使用本地绝对路径")
+        return value
+
+    @field_validator("obsidian_subfolder")
+    @classmethod
+    def subfolder(cls, value: str) -> str:
+        return safe_subfolder(value)
+
+
+class SettingsPatch(GenerationOptions):
     github_token: str | None = None
     ai_provider_mode: AiProviderMode | None = None
     deepseek_base_url: str | None = None
@@ -156,6 +250,7 @@ class SettingsPatch(WireModel):
     github_update_repo: str = ""
     auto_update_check: bool = False
     auto_update_download: bool = False
+    local_llm_api_key: str | None = None
 
     @field_validator("github_update_repo")
     @classmethod
@@ -168,7 +263,7 @@ class SettingsPatch(WireModel):
         if value is not None and type(value) is not int:
             raise ValueError("自动刷新分钟数须为整数")
         return value
-    @field_validator("github_token", "llm_api_key", "deepseek_api_key", "google_api_key")
+    @field_validator("github_token", "llm_api_key", "deepseek_api_key", "google_api_key", "local_llm_api_key")
     @classmethod
     def clean_key(cls, value: str | None) -> str | None:
         if value is None:
@@ -179,7 +274,7 @@ class SettingsPatch(WireModel):
         return value
 
 
-class SettingsView(WireModel):
+class SettingsView(GenerationOptions):
     github_token_masked: str
     has_github_token: bool
     ai_provider_mode: AiProviderMode
@@ -203,6 +298,8 @@ class SettingsView(WireModel):
     github_update_repo: str = DEFAULT_GITHUB_UPDATE_REPO
     auto_update_check: bool = False
     auto_update_download: bool = False
+    local_llm_api_key_masked: str = ""
+    has_local_llm_api_key: bool = False
 
 
 class HealthResponse(WireModel):
@@ -256,9 +353,12 @@ class SchedulesResponse(WireModel):
 
 class CollectJobCreate(WireModel):
     mode: CollectionMode
-    region: RegionScope
+    region: RegionScope = "all"
     query: str = ""
     max_items: int = Field(default=8, ge=1, le=2**63 - 1)
+    section: ContentSection = "all"
+    sections: list[ConcreteSection] | None = Field(default=None, min_length=1, max_length=3)
+    language: OutputLanguage | None = None
 
 
 class JobIdResponse(WireModel):

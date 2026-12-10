@@ -23,12 +23,14 @@ from app.connectors.global_sources.devpost_community_connector import (
     devpost_article, discover_arxiv, discover_devpost, discover_hn, is_devpost_project,
 )
 from app.connectors.global_sources.github_connector import RepoDetails, discover_github, enrich_repo
+from app.connectors.papers import discover_papers
 from app.db.entity_merge import metric_key, project_name_key, project_repo_key
 from app.db.repository import Repository
+from app.editorial import record_section
 from app.extractor.refinement import refine_record
 from app.fetching import FetchError, FetchedDocument, PublicFetcher, open_fetcher
 from app.provenance_gate import ProvenanceError, metric_occurs, normalize_text, repo_identity
-from app.schemas import CollectJobCreate, GithubTelemetry, IntelligenceRecord, JobEvent, JobStage, MetricItem, Region
+from app.schemas import DEFAULT_SECTIONS, CollectJobCreate, ConcreteSection, GithubTelemetry, IntelligenceRecord, JobEvent, JobStage, MetricItem, Region
 
 LOGGER = logging.getLogger(__name__)
 TECH_CONTEXT = re.compile(
@@ -213,27 +215,31 @@ def stage_budget(timeout: int, ceiling: int) -> int:
 
 def discover(
     fetcher: PublicFetcher, scopes: list[Region], query: str, limit: int, settings: Settings,
-    *, radar: bool, target: bool,
+    *, radar: bool, target: bool, channels: tuple[ConcreteSection, ...] | None = None,
 ) -> list[tuple[Region, Candidate]]:
     work: list[tuple[Region, Callable[[], list[Candidate]]]] = []
+    awards = channels is None or "awards" in channels
+    github = channels is None or "github" in channels
     if "cn" in scopes:
-        if radar:
+        if github and (radar or channels is not None):
             work.append(("cn", partial(discover_gitee, fetcher, limit)))
-        year_suffix = str(datetime.now(UTC).year) if radar else ""
-        cn_query = normalize_text(f"{query} {year_suffix}")
-        work.append(("cn", partial(discover_domestic, fetcher, cn_query, limit, radar=radar)))
+        if awards:
+            year_suffix = str(datetime.now(UTC).year) if radar else ""
+            cn_query = normalize_text(f"{query} {year_suffix}")
+            work.append(("cn", partial(discover_domestic, fetcher, cn_query, limit, radar=radar)))
     if "global" in scopes:
-        token = settings.github_token.get_secret_value()
-        work.extend([
-            ("global", partial(discover_github, fetcher, query, limit, token, radar=radar)),
-            ("global", partial(discover_devpost, fetcher, query, limit, winners_only=radar)),
-        ])
-        if query:
+        if github:
+            token = settings.github_token.get_secret_value()
+            work.append(("global", partial(discover_github, fetcher, query, limit, token, radar=radar)))
+        if awards:
+            work.append(("global", partial(discover_devpost, fetcher, query, limit,
+                                           winners_only=radar or channels is not None)))
+        if query and channels is None:
             work.extend([
                 ("global", partial(discover_hn, fetcher, query, limit)),
                 ("global", partial(discover_arxiv, fetcher, query, limit)),
             ])
-        if target:
+        if target and awards:
             work.append(("global", partial(search_public_web, fetcher, f"{query} open source award", min(4, limit))))
     batches: list[list[tuple[Region, Candidate]]] = []
     with ThreadPoolExecutor(max_workers=6) as workers:
@@ -280,25 +286,61 @@ class CollectionRunner:
                 region for region, enabled in (("cn", settings.enable_cn_sources), ("global", settings.enable_global_sources))
                 if enabled and payload.region in {"all", region}
             ]
+            planned = payload.mode == "radar" or bool(payload.model_fields_set & {"section", "sections", "language"}) or (
+                set(settings.enabled_sections) != set(DEFAULT_SECTIONS)
+            )
+            selected = list(dict.fromkeys(
+                [payload.section] if payload.section != "all" else payload.sections or settings.enabled_sections
+            ))
+            channels = tuple(section for section in selected if section != "papers") if planned else None
+            paper_records = []
             with open_fetcher(settings, self.transport) as fetcher:
-                groups, topic = self.prepare(job_id, payload, scopes, settings, fetcher, recorder)
+                query = payload.query if payload.mode != "radar" or payload.sections is None else ""
+                if planned and "papers" in selected and "global" in scopes:
+                    paper_fetcher = recorder.fetcher(fetcher, "discover").limited(
+                        stage_budget(settings.request_timeout_sec, 45)
+                    )
+                    papers = discover_papers(paper_fetcher, query, min(16, max(4, payload.max_items)))
+                    for paper in papers:
+                        recorder.found([entry.source.url for entry in paper.evidence])
+                        paper_records.append(paper.record(query or "论文迭代"))
+                if channels == ():
+                    self.stage(job_id, 2, "extract", 25, f"已提取 {len(paper_records)} 篇论文的公开元数据")
+                    self.stage(job_id, 3, "github_telemetry", 60, "正在整理论文版本和原始链接")
+                    groups, topic = [], query
+                else:
+                    groups, topic = self.prepare(job_id, payload, scopes, settings, fetcher, recorder, channels=channels)
             self.stage(job_id, 4, "verify_persist", 80, "正在执行原文锚点核验与模型精炼入库")
+            records = []
             for group in groups:
-                if len(added) + len(updated) >= payload.max_items:
-                    break
                 result = make_record(group, topic)
                 if result is None:
                     continue
                 record, captures = result
+                if channels:
+                    section = channels[0] if len(channels) == 1 else record_section(record)
+                    if section not in channels:
+                        continue
+                    record = record.model_copy(update={"section": section, "id": f"{record.id}-{section}"})
+                records.append((record, captures))
+            if planned:
+                buckets = [[item for item in [*paper_records, *records] if item[0].section == section]
+                           for section in selected]
+                records = [item for row in zip_longest(*buckets) for item in row if item is not None]
+            for record, captures in records:
+                if len(added) + len(updated) >= payload.max_items:
+                    break
                 audit = AiAudit(project_id=record.id, project_name=record.name)
                 try:
                     refined = refine_record(
-                        record, captures, settings, self.repository.snapshots, self.model_transport, audit=audit,
+                        record, captures, settings, self.repository.snapshots, self.model_transport,
+                        audit=audit, language=payload.language,
                     )
                     refreshed = {field for field in ("summary", "subtitle")
                                  if getattr(refined, field) != getattr(record, field)}
                     saved, inserted = self.repository.merge_project(
                         refined, captures=captures, refresh_prose=refreshed, run=recorder.with_project(audit),
+                        separate_section=planned,
                     )
                 except ProvenanceError as error:
                     recorder.rejected_project(audit, str(error))
@@ -319,6 +361,7 @@ class CollectionRunner:
     def prepare(
         self, job_id: str, payload: CollectJobCreate, scopes: list[Region],
         settings: Settings, fetcher: PublicFetcher, recorder: RunRecorder,
+        *, channels: tuple[ConcreteSection, ...] | None = None,
     ) -> tuple[list[Group], str]:
         query = normalize_text(payload.query)
         target = payload.mode == "target"
@@ -331,6 +374,8 @@ class CollectionRunner:
         direct = valid_link(query) if url_like else ""
         region = scopes[0] if len(scopes) == 1 else region_for_url(direct) if direct else "global"
         seed = query
+        if radar and channels is not None and payload.sections is not None:
+            seed = ""
         linked_repo = ""
         if direct and scopes:
             recorder.found([direct])
@@ -343,7 +388,7 @@ class CollectionRunner:
             else:
                 seed = ""
         candidates = (
-            discover(discover_fetcher, scopes, seed, limit, settings, radar=radar, target=target)
+            discover(discover_fetcher, scopes, seed, limit, settings, radar=radar, target=target, channels=channels)
             if scopes and (radar or seed) and (not url_like or direct) else []
         )
         recorder.found([candidate.url for _, candidate in candidates])
@@ -411,4 +456,4 @@ class CollectionRunner:
             job_id=job_id, step=4, stage="verify_persist", status="done" if success else "failed",
             progress=100, message=message, added_count=len(added), added_ids=added,
         ))
-        self.repository.archives.dirty(job_id)
+        self.repository.finish_archives(job_id, success=success)

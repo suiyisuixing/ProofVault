@@ -8,12 +8,12 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from fastapi import APIRouter
 
 from app.archives.rendering import render_csv, render_markdown
-from app.archives.service import ArchiveBatch, nested_markdown, render_audit_summary, render_day
+from app.archives.service import ArchiveBatch, latest_projects, nested_markdown, render_day
 from app.audit.models import AuditDetail
 from app.audit.store import Redactor
 from app.db.repository import Repository
 from app.routers.dependencies import Repo
-from app.schemas import ExportRequest, ExportResponse, IntelligenceRecord
+from app.schemas import ExportRequest, ExportResponse, IntelligenceRecord, OutputLanguage
 
 router = APIRouter()
 
@@ -28,18 +28,16 @@ class DayExport:
     batches: list[ArchiveBatch]
     remaining: list[IntelligenceRecord]
     audits: list[AuditDetail]
+    language: OutputLanguage
+    expanded: bool
 
     def projects(self) -> list[IntelligenceRecord]:
-        versions = {
-            record.id: record for batch in self.batches for record in batch.records
-        }
-        return [*versions.values(), *self.remaining]
+        return [*latest_projects(self.batches), *self.remaining]
 
     def markdown(self, with_audit: bool) -> str:
-        content = render_day(self.date, self.batches, self.remaining)
-        if with_audit:
-            content += "\n" + render_audit_summary(self.audits) + "\n"
-        return content
+        return render_day(self.date, self.projects(), self.audits if with_audit else [],
+                          language=self.language, opened=self.expanded,
+                          evidence_records=[record for batch in self.batches for record in batch.records] + self.remaining)
 
     def audit_json(self) -> list[dict]:
         return [audit.model_dump(mode="json", by_alias=True) for audit in self.audits]
@@ -66,18 +64,19 @@ def build_sections(payload: ExportRequest, repository: Repository) -> list[DayEx
         days = [repository.clock().date().isoformat()]
 
     sections = []
+    settings = repository.settings.read()
     for day in days:
         batches = []
         seen = set()
         for batch in repository.archives.batches(day):
             records = [record for record in batch.records if not selected or record.id in selected]
             if records:
-                batches.append(ArchiveBatch(batch.summary, records))
+                batches.append(ArchiveBatch(batch.summary, records, batch.positions))
                 seen.update(record.id for record in records)
         remaining = [record for record in repository.list_projects(dates=[day]).items
                      if record.id not in seen and (not selected or record.id in selected)]
         audits = repository.audit.details_for_day(day) if payload.include_audit_trail or payload.format == "zip" else []
-        sections.append(DayExport(day, batches, remaining, audits))
+        sections.append(DayExport(day, batches, remaining, audits, settings.output_language, settings.audit_default_expanded))
     return sections
 
 
@@ -109,7 +108,8 @@ def zip_for_days(sections: list[DayExport], include_summary: bool, redactor: Red
 
 @router.post("/export", response_model_exclude_unset=True)
 def export_projects(payload: ExportRequest, repository: Repo) -> ExportResponse:
-    redactor = Redactor(repository.settings.read())
+    settings = repository.settings.read()
+    redactor = Redactor(settings)
     today = repository.clock().date().isoformat()
     by_date = bool(payload.dates or payload.group_by_date or payload.include_audit_trail)
     if payload.format == "zip":
@@ -140,7 +140,9 @@ def export_projects(payload: ExportRequest, repository: Repo) -> ExportResponse:
     else:
         records = repository.projects_for_export(payload.project_ids)
         if payload.format == "markdown":
-            extension, mime_type, content = "md", "text/markdown", render_markdown(records)
+            extension, mime_type, content = "md", "text/markdown", render_markdown(
+                records, language=settings.output_language, opened=settings.audit_default_expanded,
+            )
         elif payload.format == "csv":
             extension, mime_type, content = "csv", "text/csv", render_csv(records)
         else:

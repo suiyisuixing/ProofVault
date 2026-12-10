@@ -2,14 +2,17 @@ import csv
 import html
 import re
 from io import StringIO
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
-from app.schemas import IntelligenceRecord
+from app.archives.models import DailyArticleCard, DailyArticleLink
+from app.audit.models import AuditDetail
+from app.editorial import SECTION_NAMES, article_language, article_paragraphs, plain, record_section, rule_article, valid_article_url, wording_language
+from app.schemas import IntelligenceRecord, OutputLanguage
 
 
 def markdown_text(text: str) -> str:
     escaped = html.escape(" ".join(text.split()), quote=False)
-    return re.sub(r"([\\*_\[\]|`])", r"\\\1", escaped)
+    return re.sub(r"([\\*_\[\]|\x60])", r"\\\1", escaped)
 
 
 def markdown_link(label: str, url: str) -> str:
@@ -17,65 +20,129 @@ def markdown_link(label: str, url: str) -> str:
     return f"[{markdown_text(label)}]({destination})"
 
 
-def render_markdown(records: list[IntelligenceRecord]) -> str:
-    lines = [
-        "# ProofVault 科技情报核验简报",
-        "",
-        f"共 {len(records)} 项。",
-        "",
-        "| 项目 | 赛区 | 赛事奖项 | Stars（增速） | 赛后活跃 | 开源协议 | 技术栈 |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
-    ]
+def make_article(record: IntelligenceRecord, default_language: OutputLanguage = "zh") -> DailyArticleCard:
+    language = record.output_language or default_language
+    english = article_language(record, language) == "en"
+    section = record_section(record)
+    paper, award, repo = record.paper, record.award, record.github
+    title, body = (record.editorial_title, record.editorial_body) if record.editorial_title and record.editorial_body else rule_article(record, language)
+    highlights: list[str] = []
+    links: dict[str, DailyArticleLink] = {}
+
+    def link(label: str, url: str) -> None:
+        if valid_article_url(url) and url not in links:
+            links[url] = DailyArticleLink(label=plain(label), url=url, domain=urlsplit(url).hostname or "")
+
+    badge = ""
+    if paper:
+        if paper.version:
+            version = f"{paper.previous_version} → {paper.version}" if paper.is_updated and paper.previous_version else paper.version
+            stamp = f" ({paper.updated_at})" if paper.updated_at else ""
+            badge = f"{version}{stamp}" if paper.is_updated else ""
+            highlights.append((f"Version {version}" if english else f"版本 {version}") + stamp)
+        link(("Abstract" if english else "论文主页") + (f" ({paper.version})" if paper.version else ""), paper.abs_url)
+        link("Full text PDF" if english else "PDF 全文", paper.pdf_url)
+        link("Source repository" if english else "开源代码库", paper.code_url)
+    if award.event or award.tier:
+        event = " ".join(filter(None, (award.short_event or award.event, award.tier, award.year)))
+        highlights.append(plain(event))
+    if repo.url:
+        if repo.stars or any(item.domain == "api.github.com" for item in record.sources):
+            highlights.append(f"Stars {repo.stars}" + (f" ({plain(repo.stars_delta)})" if repo.stars_delta else ""))
+        if repo.license:
+            highlights.append(plain(repo.license))
+        if repo.post_award_active:
+            highlights.append("Recent verified activity" if english else "近期仍有已核验提交")
+        if section == "github":
+            link("Repository" if english else "开源仓库", repo.url)
+    for metric in record.metrics:
+        if len(highlights) >= 6:
+            break
+        text = plain(metric.label)
+        if language != "original" and wording_language(text) != ("en" if english else "zh"):
+            text = "Verified result" if english else "核验指标"
+        highlights.append(f"{text} {plain(metric.value)}")
+    for source in record.sources:
+        link(source.title or source.domain, source.url)
+    if repo.url:
+        link("Repository" if english else "开源仓库", repo.url)
+    return DailyArticleCard(
+        id=record.id, section=section, section_label=SECTION_NAMES[section][int(english)], region=record.region,
+        region_label=("China" if english else "国内") if record.region == "cn" else ("Global" if english else "海外"),
+        title=plain(title) or record.name, primary_url=next(iter(links), ""),
+        paragraphs=article_paragraphs(body), highlights=list(dict.fromkeys(highlights))[:6],
+        links=list(links.values()), updated_badge=badge, timestamp=record.updated_at or record.created_at,
+    )
+
+
+def render_articles(articles: list[DailyArticleCard]) -> list[str]:
+    lines = []
+    for i, item in enumerate(articles, 1):
+        title = markdown_link(item.title, item.primary_url) if item.primary_url else markdown_text(item.title)
+        english = item.section_label == SECTION_NAMES[item.section][1]
+        lines.extend((f"## {i}. {title}", ""))
+        for paragraph in item.paragraphs:
+            lines.extend((markdown_text(paragraph), ""))
+        if item.highlights:
+            label = "Highlights: " if english else "重点数据："
+            lines.extend((label + " · ".join(map(markdown_text, item.highlights)), ""))
+        if item.links:
+            label = "Links: " if english else "相关链接："
+            lines.extend((label + " · ".join(markdown_link(link.label, link.url) for link in item.links), ""))
+    return lines
+
+
+def html_link(label: str, url: str) -> str:
+    if not valid_article_url(url):
+        return html.escape(label)
+    return f'<a href="{html.escape(url, quote=True)}">{html.escape(label)}</a>'
+
+
+def render_audit(records: list[IntelligenceRecord], audits: list[AuditDetail], *, opened: bool = False,
+                 english: bool = False) -> list[str]:
+    heading = "Collection and verification history" if english else "运行与爬取记录"
+    lines = ["<details open>" if opened else "<details>", f"<summary>{heading}</summary>", ""]
+    for entry in reversed(audits):
+        run = entry.summary
+        query = " · ".join(dict.fromkeys(filter(None, (run.query, *entry.queries_executed))))
+        counts = (f"Found {run.discovered_urls_count} URLs · Fetched {run.fetched_ok_count}" if english else
+                  f"发现 URL {run.discovered_urls_count} · 抓取成功 {run.fetched_ok_count}")
+        stats = (f"Rejected {run.rejected_count}, saved {run.added_count}, refreshed {run.updated_count}"
+                 if english else f"拒收 {run.rejected_count} · 新增 {run.added_count} · 更新 {run.updated_count}")
+        lines.append(f"<p>{html.escape(f'{run.started_at} · {run.mode} · {run.status} · {counts} · {stats}')}</p>")
+        if query:
+            lines.append(f"<p>{html.escape(('Search: ' if english else '检索词：') + query)}</p>")
+        providers = list(dict.fromkeys(model for audit in entry.ai_audits for model in audit.attempted_providers))
+        lines.append(f"<p>{html.escape(('Models: ' if english else '模型：') + (' → '.join(providers) or run.ai_provider_used))}</p>")
+        if entry.url_logs:
+            lines.append("<ul>")
+            for item in entry.url_logs:
+                description = html.escape(f"HTTP {item.http_code or '—'} · {item.outcome} · {item.reason}")
+                lines.append(f"<li>{html_link(item.url, item.url)} · {description}</li>")
+            lines.append("</ul>")
+        rejected = sum(len(audit.rejected_hallucinations) for audit in entry.ai_audits)
+        if rejected:
+            lines.append(f"<p>{'Rejected model suggestions: ' if english else '拦截模型候选：'}{rejected}</p>")
+    seen = set()
+    lines.append("<ul>")
     for record in records:
-        award, repo = record.award, record.github
-        cells = [
-            record.name, record.region_label,
-            " ".join(filter(None, (award.short_event or award.event, award.tier, award.year))) or "待核验",
-            (f"{repo.stars}（{repo.stars_delta}）" if repo.stars_delta else str(repo.stars)) if repo.url else "—",
-            ("是" if repo.post_award_active else "否") if repo.url else "—", repo.license, "、".join(repo.stack),
-        ]
-        lines.append("| " + " | ".join(map(markdown_text, cells)) + " |")
-    lines.extend(("", "## 项目档案与原文证据", ""))
-    for record in records:
-        award, repo = record.award, record.github
-        lines.append(f"### {markdown_text(record.name)}")
-        lines.append("")
-        lines.append(markdown_text(record.summary))
-        lines.append("")
-        lines.append("- 获奖明细")
-        for label, value in (
-            ("赛事", award.event or award.short_event), ("赛道", award.track),
-            ("等级", award.tier), ("年份", award.year), ("组织", award.org),
-        ):
-            lines.append(f"  - {label} · {markdown_text(value) if value else '待核验'}")
-        repo_label = markdown_link(repo.repo, repo.url) if repo.url else markdown_text(repo.repo)
-        lines.append(f"- 代码仓库 · {repo_label}")
-        if repo.url:
-            lines.extend([
-                f"  - Stars {repo.stars} · Forks {repo.forks} · Issues {repo.issues}",
-                f"  - 开源协议 · {markdown_text(repo.license) or '待核验'}",
-                f"  - 最近提交 · {markdown_text(repo.last_commit_iso or repo.last_commit) or '待核验'}",
-                f"  - 活跃度 · {markdown_text(repo.vitality_note)}",
-            ])
-        if record.metrics:
-            lines.append("- 已核验量化指标")
-            for metric in record.metrics:
-                lines.append(
-                    f"  - {markdown_text(metric.label)} · {markdown_text(metric.value)}"
-                    f" · 对应出处 {metric.ref_idx + 1}"
-                )
-        lines.extend(("", "原文证据", ""))
-        for idx, source in enumerate(record.sources, start=1):
-            prefix = f"{idx}. "
-            indent = " " * len(prefix)
-            lines.extend((
-                f"{prefix}{markdown_link(source.title or f'出处 {idx}', source.url)}"
-                f" · {markdown_text(source.status)} · {markdown_text(source.fetched_at)}",
-                "",
-                f"{indent}> {markdown_text(source.quote)}",
-                "",
-            ))
-    return "\n".join(lines)
+        for source in record.sources:
+            identity = source.url, source.quote, source.fetched_at
+            if identity in seen:
+                continue
+            seen.add(identity)
+            cited = html_link(source.title or source.domain, source.url)
+            lines.append(f"<li>{cited} · {html.escape(source.status)} · {html.escape(source.fetched_at)}"
+                         f"<blockquote>{html.escape(source.quote)}</blockquote></li>")
+    lines.extend(("</ul>", "", "</details>"))
+    return lines
+
+
+def render_markdown(records: list[IntelligenceRecord], *, language: OutputLanguage = "zh", opened: bool = False) -> str:
+    title = "ProofVault Intelligence Brief" if language == "en" else "ProofVault 科技情报核验简报"
+    cards = [make_article(record, language) for record in records]
+    return "\n".join([f"# {title}", "", *render_articles(cards),
+                      *render_audit(records, [], opened=opened, english=language == "en")]).rstrip() + "\n"
 
 
 def csv_cell(value: str | int) -> str | int:

@@ -2,8 +2,12 @@ import {
   AutoRefreshMinutes,
   CollectJobProgress,
   CollectionMode,
+  ConcreteSection,
+  ContentSection,
   DailyArchiveDetail,
   DailyArchivesResponse,
+  DailyArticleCard,
+  DailyArticleLink,
   GithubLeaderboardResponse,
   HealthStatus,
   IntelligenceRecord,
@@ -11,6 +15,10 @@ import {
   LeaderboardSource,
   LeaderboardWindow,
   LinkVerifyReport,
+  LocalModelsProbeResponse,
+  ObsidianStatusResponse,
+  ObsidianSyncResponse,
+  OutputLanguage,
   ProjectAuditResponse,
   ProjectsListResponse,
   RawSnapshotView,
@@ -28,6 +36,8 @@ declare global {
   interface Window {
     __PROOFVAULT_MACOS__?: boolean;
     __PROOFVAULT_API_BASE__?: string;
+    __PROOFVAULT_APP_READY__?: boolean;
+    __onProofVaultDirectoryChosen?: (selectedPath: string) => void;
     webkit?: {
       messageHandlers?: {
         saveFile?: {
@@ -36,10 +46,15 @@ declare global {
         quitForUpdate?: {
           postMessage: (payload: Record<string, never>) => void;
         };
+        chooseDirectory?: {
+          postMessage: (payload: { currentPath?: string }) => void;
+        };
       };
     };
   }
 }
+
+export const DEFAULT_GITHUB_UPDATE_REPO = "suiyisuixing/ProofVault";
 
 export function resolveApiBase(): string {
   if (typeof window !== "undefined") {
@@ -79,6 +94,27 @@ export function isNativeMacShell(): boolean {
   );
 }
 
+export function canNativePickDirectory(): boolean {
+  return Boolean(typeof window !== "undefined" && window.webkit?.messageHandlers?.chooseDirectory);
+}
+
+export function requestNativeChooseDirectory(currentPath?: string): Promise<string | null> {
+  return new Promise(resolve => {
+    if (typeof window === "undefined" || !window.webkit?.messageHandlers?.chooseDirectory) {
+      resolve(null);
+      return;
+    }
+    const timeout = setTimeout(() => {
+      resolve(null);
+    }, 60000);
+    window.__onProofVaultDirectoryChosen = (selectedPath: string) => {
+      clearTimeout(timeout);
+      resolve(selectedPath || null);
+    };
+    window.webkit.messageHandlers.chooseDirectory.postMessage({ currentPath: currentPath || "" });
+  });
+}
+
 export async function checkBackendHealth(): Promise<HealthStatus> {
   try {
     const ctrl = new AbortController();
@@ -113,6 +149,7 @@ export async function fetchProjects(params: {
   q: string;
   onlyActive: boolean;
   sort: "updated" | "stars" | "year";
+  section?: ContentSection;
   date?: string;
   dates?: string[];
 }): Promise<ProjectsListResponse> {
@@ -122,6 +159,7 @@ export async function fetchProjects(params: {
   if (params.q.trim()) sp.set("q", params.q.trim());
   if (params.onlyActive) sp.set("onlyActive", "true");
   sp.set("sort", params.sort);
+  if (params.section && params.section !== "all") sp.set("section", params.section);
   if (params.date) sp.set("date", params.date);
   if (params.dates && params.dates.length > 0) sp.set("dates", params.dates.join(","));
 
@@ -175,14 +213,39 @@ export async function startCollectJob(
     region: RegionScope;
     query: string;
     maxItems?: number;
+    section?: ContentSection;
+    sections?: ConcreteSection[];
+    language?: OutputLanguage;
   },
   onProgress: (ev: CollectJobProgress) => void
 ): Promise<string> {
-  const res = await fetch(`${resolveApiBase()}/collect/jobs`, {
+  const fullBody = {
+    mode: payload.mode,
+    region: payload.region,
+    query: payload.query,
+    maxItems: payload.maxItems ?? 8,
+    ...(payload.section ? { section: payload.section } : {}),
+    ...(payload.sections ? { sections: payload.sections } : {}),
+    ...(payload.language ? { language: payload.language } : {})
+  };
+  let res = await fetch(`${resolveApiBase()}/collect/jobs`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...payload, maxItems: payload.maxItems ?? 8 })
+    body: JSON.stringify(fullBody)
   });
+  if (res.status === 422) {
+    // Graceful compatibility if talking to pre-v2.0 engine
+    res = await fetch(`${resolveApiBase()}/collect/jobs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: payload.mode,
+        region: payload.region,
+        query: payload.query,
+        maxItems: payload.maxItems ?? 8
+      })
+    });
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const job = await res.json();
   const jobId: string = job.jobId;
@@ -241,34 +304,110 @@ export async function createScheduleRule(payload: {
   return res.json();
 }
 
-export const DEFAULT_GITHUB_UPDATE_REPO = "suiyisuixing/ProofVault";
+export function createDefaultSettings(): SystemSettingsView {
+  return {
+    githubTokenMasked: "",
+    hasGithubToken: false,
+    aiProviderMode: "deepseek_primary",
+    autoTryModelVersions: true,
+    deepseekBaseUrl: "https://api.deepseek.com/v1",
+    deepseekModel: "deepseek-flash",
+    deepseekCandidateModels: ["deepseek-flash", "deepseek-v4-pro", "deepseek-reasoner"],
+    hasDeepseekApiKey: false,
+    deepseekApiKeyMasked: "",
+    googleBaseUrl: "https://generativelanguage.googleapis.com",
+    googleModel: "gemini-3.5-flash-lite",
+    googleCandidateModels: [
+      "gemini-3.5-flash-lite",
+      "gemini-3.8-flash",
+      "gemini-4-hydrogen",
+      "gemini-3.1-pro",
+      "gemini-4-neon",
+      "gemini-4-carbon"
+    ],
+    hasGoogleApiKey: false,
+    googleApiKeyMasked: "",
+    localLlmBaseUrl: "http://127.0.0.1:11434/v1",
+    localLlmModel: "qwen3:8b",
+    hasLocalLlmApiKey: false,
+    localLlmApiKeyMasked: "",
+    outboundProxy: "",
+    githubLeaderboardAutoMinutes: 0,
+    githubUpdateRepo: DEFAULT_GITHUB_UPDATE_REPO,
+    autoUpdateCheck: false,
+    autoUpdateDownload: false,
+    defaultRegionScope: "all",
+    outputLanguage: "zh",
+    enabledSections: ["papers", "awards", "github"],
+    confirmBeforeUpdate: true,
+    auditDefaultExpanded: false,
+    obsidianEnabled: false,
+    obsidianVaultPath: "",
+    obsidianSubfolder: "ProofVault",
+    llmBaseUrl: "https://api.deepseek.com/v1",
+    llmModel: "deepseek-flash",
+    hasLlmApiKey: false,
+    llmApiKeyMasked: "",
+    enableCnSources: true,
+    enableGlobalSources: true,
+    requestTimeoutSec: 20
+  };
+}
 
 function normalizeSettingsView(raw: Partial<SystemSettingsView>): SystemSettingsView {
+  const defaults = createDefaultSettings();
   const hasDs = raw.hasDeepseekApiKey ?? raw.hasLlmApiKey ?? false;
   const dsMasked = raw.deepseekApiKeyMasked ?? raw.llmApiKeyMasked ?? "";
   const validIntervals: AutoRefreshMinutes[] = [0, 15, 60, 360, 1440];
   const autoMin = validIntervals.includes(raw.githubLeaderboardAutoMinutes as AutoRefreshMinutes)
     ? (raw.githubLeaderboardAutoMinutes as AutoRefreshMinutes)
     : 0;
+  const validSections = (raw.enabledSections ?? defaults.enabledSections).filter(
+    (s): s is ConcreteSection => s === "papers" || s === "awards" || s === "github"
+  );
+
   return {
     githubTokenMasked: raw.githubTokenMasked ?? "",
     hasGithubToken: Boolean(raw.hasGithubToken),
-    aiProviderMode: raw.aiProviderMode ?? "deepseek_primary",
-    deepseekBaseUrl: raw.deepseekBaseUrl ?? raw.llmBaseUrl ?? "https://api.deepseek.com/v1",
-    deepseekModel: raw.deepseekModel ?? raw.llmModel ?? "deepseek-flash",
+    aiProviderMode: raw.aiProviderMode ?? defaults.aiProviderMode,
+    autoTryModelVersions: raw.autoTryModelVersions ?? true,
+    deepseekBaseUrl: raw.deepseekBaseUrl ?? raw.llmBaseUrl ?? defaults.deepseekBaseUrl,
+    deepseekModel: raw.deepseekModel ?? raw.llmModel ?? defaults.deepseekModel,
+    deepseekCandidateModels:
+      raw.deepseekCandidateModels && raw.deepseekCandidateModels.length > 0
+        ? raw.deepseekCandidateModels
+        : defaults.deepseekCandidateModels,
     hasDeepseekApiKey: Boolean(hasDs),
     deepseekApiKeyMasked: dsMasked,
-    googleBaseUrl: raw.googleBaseUrl ?? "https://generativelanguage.googleapis.com",
-    googleModel: raw.googleModel ?? "gemini-3.5-flash-lite",
+    googleBaseUrl: raw.googleBaseUrl ?? defaults.googleBaseUrl,
+    googleModel: raw.googleModel ?? defaults.googleModel,
+    googleCandidateModels:
+      raw.googleCandidateModels && raw.googleCandidateModels.length > 0
+        ? raw.googleCandidateModels
+        : defaults.googleCandidateModels,
     hasGoogleApiKey: Boolean(raw.hasGoogleApiKey),
     googleApiKeyMasked: raw.googleApiKeyMasked ?? "",
+    localLlmBaseUrl: raw.localLlmBaseUrl ?? defaults.localLlmBaseUrl,
+    localLlmModel: raw.localLlmModel ?? defaults.localLlmModel,
+    hasLocalLlmApiKey: Boolean(raw.hasLocalLlmApiKey),
+    localLlmApiKeyMasked: raw.localLlmApiKeyMasked ?? "",
     outboundProxy: raw.outboundProxy ?? "",
     githubLeaderboardAutoMinutes: autoMin,
     githubUpdateRepo: raw.githubUpdateRepo !== undefined ? raw.githubUpdateRepo : DEFAULT_GITHUB_UPDATE_REPO,
     autoUpdateCheck: Boolean(raw.autoUpdateCheck),
     autoUpdateDownload: Boolean(raw.autoUpdateDownload),
-    llmBaseUrl: raw.llmBaseUrl ?? "https://api.deepseek.com/v1",
-    llmModel: raw.llmModel ?? "deepseek-flash",
+    defaultRegionScope:
+      raw.defaultRegionScope === "cn" || raw.defaultRegionScope === "global" ? raw.defaultRegionScope : "all",
+    outputLanguage:
+      raw.outputLanguage === "en" || raw.outputLanguage === "original" ? raw.outputLanguage : "zh",
+    enabledSections: validSections.length > 0 ? validSections : defaults.enabledSections,
+    confirmBeforeUpdate: raw.confirmBeforeUpdate ?? true,
+    auditDefaultExpanded: Boolean(raw.auditDefaultExpanded),
+    obsidianEnabled: Boolean(raw.obsidianEnabled),
+    obsidianVaultPath: raw.obsidianVaultPath ?? "",
+    obsidianSubfolder: raw.obsidianSubfolder ?? "ProofVault",
+    llmBaseUrl: raw.llmBaseUrl ?? defaults.llmBaseUrl,
+    llmModel: raw.llmModel ?? defaults.llmModel,
     hasLlmApiKey: Boolean(raw.hasLlmApiKey ?? hasDs),
     llmApiKeyMasked: raw.llmApiKeyMasked ?? dsMasked,
     enableCnSources: raw.enableCnSources ?? true,
@@ -294,20 +433,36 @@ export async function updateSettings(payload: SettingsUpdatePayload): Promise<Sy
   }
   if (res.status === 422) {
     const {
-      githubLeaderboardAutoMinutes: _ignored1,
-      githubUpdateRepo: _ignored2,
-      autoUpdateCheck: _ignored3,
-      autoUpdateDownload: _ignored4,
-      ...fallbackPayload
+      autoTryModelVersions: _v1,
+      deepseekCandidateModels: _v2,
+      googleCandidateModels: _v3,
+      localLlmBaseUrl: _v4,
+      localLlmModel: _v5,
+      localLlmApiKey: _v6,
+      defaultRegionScope: _v7,
+      outputLanguage: _v8,
+      enabledSections: _v9,
+      confirmBeforeUpdate: _v10,
+      auditDefaultExpanded: _v11,
+      obsidianEnabled: _v12,
+      obsidianVaultPath: _v13,
+      obsidianSubfolder: _v14,
+      ...legacyPayload
     } = payload;
-    if (Object.keys(fallbackPayload).length > 0) {
+    const safeMode =
+      legacyPayload.aiProviderMode === "local_only" || legacyPayload.aiProviderMode === "local_primary"
+        ? "rules_only"
+        : legacyPayload.aiProviderMode;
+    const cleaned = { ...legacyPayload, ...(safeMode ? { aiProviderMode: safeMode } : {}) };
+    if (Object.keys(cleaned).length > 0) {
       const retry = await fetch(`${resolveApiBase()}/settings`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(fallbackPayload)
+        body: JSON.stringify(cleaned)
       });
       if (retry.ok) {
-        return normalizeSettingsView(await retry.json());
+        const view = normalizeSettingsView(await retry.json());
+        return { ...view, ...payload } as SystemSettingsView;
       }
     }
     const err = await res.json().catch(() => ({ detail: "设置参数无效（HTTP 422）" }));
@@ -318,7 +473,67 @@ export async function updateSettings(payload: SettingsUpdatePayload): Promise<Sy
 }
 
 // ============================================================================
-// v1.1 APIs: Daily .md Archives, Transparent Crawl/AI Audit, GitHub Leaderboard
+// v2.0 Local LLM Probing & Obsidian Vault Sync APIs
+// ============================================================================
+
+export async function probeLocalLlmModels(baseUrl: string): Promise<LocalModelsProbeResponse> {
+  try {
+    const sp = new URLSearchParams({ baseUrl: baseUrl.trim() });
+    const res = await fetch(`${resolveApiBase()}/llm/local-models?${sp.toString()}`);
+    if (res.ok) {
+      return res.json();
+    }
+  } catch {
+    // fallback direct local probe if backend is pre-v2.0
+  }
+  try {
+    const clean = baseUrl.trim().replace(/\/+$/, "");
+    const res = await fetch(`${clean}/models`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const list: string[] = Array.isArray(data?.data)
+      ? data.data.map((m: { id?: string }) => m.id).filter(Boolean)
+      : [];
+    return { online: true, baseUrl: clean, models: list };
+  } catch {
+    return {
+      online: false,
+      baseUrl: baseUrl.trim(),
+      models: [],
+      detail: "未检测到运行中的本地模型服务（请先启动 Ollama 或 LM Studio）"
+    };
+  }
+}
+
+export async function fetchObsidianStatus(): Promise<ObsidianStatusResponse | null> {
+  try {
+    const res = await fetch(`${resolveApiBase()}/obsidian/status`);
+    if (!res.ok) return null;
+    return res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function syncObsidianVault(payload?: {
+  vaultPath?: string;
+  subfolder?: string;
+  dates?: string[];
+}): Promise<ObsidianSyncResponse> {
+  const res = await fetch(`${resolveApiBase()}/obsidian/sync`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload ?? {})
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `同步 Obsidian 失败（HTTP ${res.status}）` }));
+    throw new Error(typeof err.detail === "string" ? err.detail : `同步 Obsidian 失败（HTTP ${res.status}）`);
+  }
+  return res.json();
+}
+
+// ============================================================================
+// Daily Archives, Audit Trail & GitHub Leaderboard APIs
 // ============================================================================
 
 export async function fetchDailyArchives(): Promise<DailyArchivesResponse> {
@@ -327,8 +542,12 @@ export async function fetchDailyArchives(): Promise<DailyArchivesResponse> {
   return res.json();
 }
 
-export async function fetchDailyArchiveDetail(date: string): Promise<DailyArchiveDetail> {
-  const res = await fetch(`${resolveApiBase()}/archives/daily/${encodeURIComponent(date)}`);
+export async function fetchDailyArchiveDetail(
+  date: string,
+  section: ContentSection = "all"
+): Promise<DailyArchiveDetail> {
+  const qs = section !== "all" ? `?section=${encodeURIComponent(section)}` : "";
+  const res = await fetch(`${resolveApiBase()}/archives/daily/${encodeURIComponent(date)}${qs}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -390,7 +609,7 @@ export async function refreshGithubLeaderboard(params: {
 }
 
 // ============================================================================
-// v1.2 APIs: GitHub Releases Auto-Updater & One-Click Self-Upgrade
+// GitHub Releases Auto-Updater APIs
 // ============================================================================
 
 export function createDefaultUpdaterStatus(settings?: SystemSettingsView, currentVersion = "1.0.0"): UpdaterStatus {
@@ -508,7 +727,302 @@ export function requestNativeQuitForUpdate(): void {
 }
 
 // ============================================================================
-// Save & Multi-Date Export Helpers (UTF-8 Text & Base64 ZIP Binary)
+// Editorial Mini-Article Builder & Clean Prose Markdown Generator
+// ============================================================================
+
+export function inferRecordSection(r: IntelligenceRecord): ConcreteSection {
+  if (r.section === "papers" || r.section === "awards" || r.section === "github") {
+    return r.section;
+  }
+  if (
+    r.paper?.arxivId ||
+    r.sources.some(s => s.url.includes("arxiv.org") || s.url.includes("huggingface.co/papers"))
+  ) {
+    return "papers";
+  }
+  const tier = (r.award.tier || "").trim();
+  const event = (r.award.event || r.award.shortEvent || "").trim();
+  if ((event && event !== "通用技术情报") || (tier && tier !== "通用技术情报")) {
+    return "awards";
+  }
+  return "github";
+}
+
+export function sectionDisplayLabel(sec: ConcreteSection, lang: OutputLanguage = "zh"): string {
+  if (lang === "en") {
+    return sec === "papers" ? "Paper Iteration" : sec === "awards" ? "Competition Award" : "GitHub Open Source";
+  }
+  return sec === "papers" ? "论文更新迭代" : sec === "awards" ? "比赛获奖精选" : "GitHub 开源项目";
+}
+
+function cleanPlainText(text: string): string {
+  return text
+    .replace(/`+/g, "")
+    .replace(/\*\*/g, "")
+    .replace(/^#+\s*/gm, "")
+    .replace(/^>\s*/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function recordToArticleCard(
+  r: IntelligenceRecord,
+  lang: OutputLanguage = "zh"
+): DailyArticleCard {
+  const sec = inferRecordSection(r);
+  const primaryUrl =
+    r.paper?.absUrl || r.github.url || r.sources[0]?.url || "https://github.com";
+  const title = cleanPlainText(
+    r.editorialTitle || (r.subtitle ? `${r.name}：${r.subtitle}` : r.name)
+  );
+
+  const paragraphs: string[] = [];
+  if (r.editorialBody) {
+    r.editorialBody
+      .split(/\n{2,}/)
+      .map(cleanPlainText)
+      .filter(Boolean)
+      .forEach(p => paragraphs.push(p));
+  } else {
+    const intro = cleanPlainText(r.summary);
+    if (intro) paragraphs.push(intro);
+
+    if (r.paper?.revisionNote) {
+      paragraphs.push(cleanPlainText(r.paper.revisionNote));
+    } else if (sec === "awards" && (r.award.event || r.award.tier)) {
+      const awardLine = [r.award.event || r.award.shortEvent, r.award.track, r.award.tier]
+        .filter(Boolean)
+        .join(" · ");
+      if (awardLine) {
+        paragraphs.push(
+          lang === "en"
+            ? `Recognized in ${awardLine}${r.github.vitalityNote ? `. ${cleanPlainText(r.github.vitalityNote)}` : "."}`
+            : `该项目入选 ${awardLine}${r.github.vitalityNote ? `，${cleanPlainText(r.github.vitalityNote)}` : ""}。`
+        );
+      }
+    } else if (r.github.vitalityNote && r.github.url) {
+      const stackNote = r.github.stack.length > 0 ? r.github.stack.slice(0, 3).join("、") : "";
+      paragraphs.push(
+        lang === "en"
+          ? `Active repository (${r.github.repo})${stackNote ? ` built with ${stackNote}` : ""}. ${cleanPlainText(r.github.vitalityNote)}.`
+          : `代码仓库 ${r.github.repo}${stackNote ? ` 主要采用 ${stackNote} 构建` : ""}，${cleanPlainText(r.github.vitalityNote)}。`
+      );
+    }
+  }
+
+  const highlights: string[] = [];
+  if (r.paper) {
+    const ver =
+      r.paper.previousVersion && r.paper.previousVersion !== r.paper.version
+        ? `${r.paper.previousVersion} → ${r.paper.version}`
+        : r.paper.version;
+    highlights.push(`arXiv ${r.paper.arxivId} (${ver})`);
+    if (r.paper.updatedAt) highlights.push(`修订于 ${r.paper.updatedAt}`);
+  }
+  if (r.award.event || r.award.tier) {
+    const badge = [r.award.shortEvent || r.award.event, r.award.tier, r.award.year]
+      .filter(Boolean)
+      .join(" ");
+    if (badge && badge !== "通用技术情报") highlights.push(badge);
+  }
+  if (r.github.url && r.github.stars > 0) {
+    highlights.push(
+      `Stars ${r.github.stars.toLocaleString()}${
+        r.github.starsDelta && !r.github.starsDelta.includes("待累计") ? ` (${r.github.starsDelta})` : ""
+      }`
+    );
+  }
+  if (r.github.license && r.github.license !== "—") {
+    highlights.push(`协议 ${r.github.license}`);
+  }
+  for (const m of r.metrics.slice(0, 3)) {
+    highlights.push(`${cleanPlainText(m.label)} ${cleanPlainText(m.value)}`);
+  }
+
+  const seenUrls = new Set<string>();
+  const links: DailyArticleLink[] = [];
+  const pushLink = (label: string, url?: string) => {
+    if (!url || !/^https?:\/\//i.test(url) || seenUrls.has(url)) return;
+    seenUrls.add(url);
+    let domain = "";
+    try {
+      domain = new URL(url).hostname.replace(/^www\./, "");
+    } catch {
+      domain = "";
+    }
+    links.push({ label: cleanPlainText(label), url, domain });
+  };
+
+  if (r.paper) {
+    pushLink(lang === "en" ? `Paper (${r.paper.version})` : `论文主页 (${r.paper.version})`, r.paper.absUrl);
+    pushLink(lang === "en" ? "PDF Full Text" : "论文 PDF 全文", r.paper.pdfUrl);
+    if (r.paper.codeUrl) pushLink(lang === "en" ? "Code Repository" : "配套开源代码", r.paper.codeUrl);
+  }
+  if (r.github.url) {
+    pushLink(lang === "en" ? `GitHub (${r.github.repo})` : `GitHub 仓库 (${r.github.repo})`, r.github.url);
+  }
+  r.sources.forEach((s, idx) => {
+    pushLink(s.title || `原始出处 ${idx + 1}`, s.url);
+  });
+
+  const updatedBadge =
+    r.paper?.isUpdated
+      ? r.paper.previousVersion
+        ? `版本更新 ${r.paper.previousVersion} → ${r.paper.version}`
+        : `最新修订 ${r.paper.version}`
+      : undefined;
+
+  return {
+    id: r.id,
+    section: sec,
+    sectionLabel: sectionDisplayLabel(sec, lang),
+    region: r.region,
+    regionLabel: r.region === "cn" ? (lang === "en" ? "China" : "国内") : lang === "en" ? "Global" : "海外",
+    title,
+    primaryUrl,
+    paragraphs: paragraphs.length > 0 ? paragraphs : [title],
+    highlights,
+    links,
+    updatedBadge,
+    timestamp: (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || "").slice(0, 16)
+  };
+}
+
+export function parseMarkdownToArticleCards(
+  markdown: string,
+  lang: OutputLanguage = "zh"
+): DailyArticleCard[] {
+  // Strip trailing <details>...</details> audit block before parsing article cards
+  const mainPart = markdown.replace(/<details[\s\S]*?<\/details>/gi, "").trim();
+  if (!mainPart) return [];
+
+  const blocks = mainPart.split(/\n(?=##+\s+)/).filter(b => /^##+\s+/.test(b.trim()));
+  const cards: DailyArticleCard[] = [];
+
+  blocks.forEach((block, idx) => {
+    const lines = block.trim().split("\n");
+    const headingRaw = lines[0].replace(/^##+\s*/, "").replace(/^\d+\.\s*/, "").trim();
+    if (!headingRaw || headingRaw.includes("日期分册") || headingRaw.includes("运行批次")) {
+      return;
+    }
+
+    let title = headingRaw;
+    let primaryUrl = "";
+    const headingLink = headingRaw.match(/^\[([^\]]+)\]\((https?:\/\/[^)]+)\)/);
+    if (headingLink) {
+      title = cleanPlainText(headingLink[1]);
+      primaryUrl = headingLink[2];
+    } else {
+      title = cleanPlainText(headingRaw);
+    }
+
+    const paragraphs: string[] = [];
+    const highlights: string[] = [];
+    const links: DailyArticleLink[] = [];
+    const seenUrls = new Set<string>();
+
+    const addLink = (label: string, url: string) => {
+      const cleanedUrl = url.replace(/[.,;)]+$/, "");
+      if (!/^https?:\/\//i.test(cleanedUrl) || seenUrls.has(cleanedUrl)) return;
+      seenUrls.add(cleanedUrl);
+      let domain = "";
+      try {
+        domain = new URL(cleanedUrl).hostname.replace(/^www\./, "");
+      } catch {
+        domain = "";
+      }
+      links.push({ label: cleanPlainText(label) || domain || "查看来源", url: cleanedUrl, domain });
+      if (!primaryUrl) primaryUrl = cleanedUrl;
+    };
+
+    if (primaryUrl) addLink("主来源页面", primaryUrl);
+
+    for (const rawLine of lines.slice(1)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith("|")) continue;
+
+      // Extract any [label](url) links on this line
+      const mdLinkRegex = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g;
+      let match: RegExpExecArray | null;
+      while ((match = mdLinkRegex.exec(trimmed)) !== null) {
+        addLink(match[1], match[2]);
+      }
+      // Extract bare URLs if no markdown links matched
+      const bareUrls = trimmed.match(/https?:\/\/[^\s)>`"]+/g) || [];
+      bareUrls.forEach(u => addLink("来源直达链接", u));
+
+      // Remove markdown syntax to inspect clean readable sentence
+      const readable = trimmed
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, "$1")
+        .replace(/^[-*•]\s*/, "")
+        .replace(/^>\s*/, "")
+        .replace(/\*\*/g, "")
+        .replace(/`+/g, "")
+        .trim();
+
+      if (!readable) continue;
+      if (
+        readable.startsWith("重点数据：") ||
+        readable.startsWith("重点数据:") ||
+        readable.startsWith("Key Data:")
+      ) {
+        readable
+          .replace(/^(重点数据[:：]|Key Data:)\s*/, "")
+          .split(/\s*·\s*|\s*\|\s*/)
+          .map(s => s.trim())
+          .filter(Boolean)
+          .forEach(h => highlights.push(h));
+      } else if (
+        readable.startsWith("相关链接：") ||
+        readable.startsWith("相关链接:") ||
+        readable.startsWith("Links:") ||
+        readable.startsWith("可核验来源链接")
+      ) {
+        // already extracted into clickable links array
+      } else if (readable.startsWith("核心介绍：") || readable.startsWith("核心介绍:")) {
+        paragraphs.push(readable.replace(/^核心介绍[:：]\s*/, ""));
+      } else if (
+        readable.startsWith("赛事荣誉：") ||
+        readable.startsWith("代码遥测：") ||
+        readable.startsWith("所属课题：")
+      ) {
+        highlights.push(readable);
+      } else if (!/^https?:\/\//i.test(readable) && readable.length > 14) {
+        paragraphs.push(readable);
+      }
+    }
+
+    const joined = `${title} ${paragraphs.join(" ")} ${links.map(l => l.url).join(" ")}`;
+    const sec: ConcreteSection =
+      joined.includes("arxiv.org") || joined.includes("论文") || joined.includes("arXiv")
+        ? "papers"
+        : joined.includes("奖") || joined.includes("大赛") || joined.includes("devpost") || joined.includes("kaggle")
+        ? "awards"
+        : "github";
+    const region: "cn" | "global" =
+      joined.includes("国内") || joined.includes(".cn") || joined.includes("挑战杯") || joined.includes("gitee")
+        ? "cn"
+        : "global";
+
+    cards.push({
+      id: `md-card-${idx}-${title.slice(0, 16)}`,
+      section: sec,
+      sectionLabel: sectionDisplayLabel(sec, lang),
+      region,
+      regionLabel: region === "cn" ? (lang === "en" ? "China" : "国内") : lang === "en" ? "Global" : "海外",
+      title,
+      primaryUrl: primaryUrl || links[0]?.url || "https://github.com",
+      paragraphs: paragraphs.length > 0 ? paragraphs.slice(0, 3) : [title],
+      highlights: highlights.slice(0, 5),
+      links
+    });
+  });
+
+  return cards;
+}
+
+// ============================================================================
+// Save & Clean Editorial Markdown Export Helpers
 // ============================================================================
 
 export function saveClientFile(
@@ -544,53 +1058,43 @@ export function saveClientFile(
 
 export function generateLocalMarkdownBriefing(
   records: IntelligenceRecord[],
-  groupByDate = false
+  groupByDate = false,
+  options?: { language?: OutputLanguage; auditDefaultExpanded?: boolean; runs?: RunAuditSummary[] }
 ): { filename: string; content: string } {
   const dateStr = new Date().toISOString().slice(0, 10);
+  const lang = options?.language ?? "zh";
   const lines: string[] = [
-    `# ProofVault（证源库）科技情报核验简报 (${dateStr})`,
+    lang === "en"
+      ? `# ${dateStr} ProofVault Daily Intelligence Briefing`
+      : `# ${dateStr} 每日精选科技与学术内容`,
     "",
-    `> 共收录 **${records.length}** 项跨源核验情报（每项奖项与硬指标均绑定原始可点击出处链接，拒绝伪造）。`,
+    lang === "en"
+      ? `Curated ${records.length} source-verified entries across research paper updates, competition winners, and open-source repositories.`
+      : `本篇共收录 ${records.length} 篇经过真实来源核验的精选内容，重点数据与原文链接均可直接点击查阅。`,
     ""
   ];
 
-  const renderGroup = (list: IntelligenceRecord[], heading?: string) => {
-    if (heading) {
-      lines.push(`## 日期分册：${heading}（共 ${list.length} 项）`, "");
+  const renderArticleList = (list: IntelligenceRecord[], dateHeading?: string) => {
+    if (dateHeading) {
+      lines.push(`# ${dateHeading} 每日内容（共 ${list.length} 篇）`, "");
     }
-    lines.push(
-      "| 项目名称 | 赛区 | 赛事获奖背书 | GitHub Stars (增速) | 赛后维护状态 | 开源协议 | 核心技术栈 |",
-      "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |"
-    );
-    for (const r of list) {
-      lines.push(
-        `| **${r.name}** | ${r.region === "cn" ? "国内 CN" : "海外 Global"} | ${[r.award.shortEvent || r.award.event, r.award.tier, r.award.year].filter(Boolean).join(" ") || "通用技术情报"} | ${r.github.url ? `${r.github.stars.toLocaleString()} (${r.github.starsDelta || "已核验"})` : "未关联仓库"} | ${r.github.url ? (r.github.postAwardActive ? "持续活跃" : "赛后休眠") : "—"} | \`${r.github.license || "—"}\` | ${r.github.stack.slice(0, 3).join(", ") || "—"} |`
-      );
-    }
-    lines.push("");
-    for (const r of list) {
-      lines.push(`### ${r.name}${r.subtitle ? ` — ${r.subtitle}` : ""}`);
-      lines.push(`- **所属课题**：${r.topic} · **信源分区**：${r.regionLabel}`);
-      if (r.award.event || r.award.tier) {
-        lines.push(`- **赛事荣誉**：${[r.award.event, r.award.year, r.award.track, r.award.tier].filter(Boolean).join(" · ")}`);
-      }
-      if (r.github.url) {
-        lines.push(`- **代码遥测**：[${r.github.repo}](${r.github.url}) · Stars: \`${r.github.stars}\` · Forks: \`${r.github.forks}\` · ${r.github.vitalityNote}`);
-      }
-      lines.push(`- **核心介绍**：${r.summary}`);
-      if (r.metrics.length > 0) {
-        lines.push("- **核心量化硬数据**：");
-        for (const m of r.metrics) {
-          lines.push(`  - **${m.label}**：\`${m.value}\` *(对应出处 #${m.refIdx + 1})*`);
-        }
-      }
-      lines.push("- **可核验来源链接与原文快照**：");
-      r.sources.forEach((s, idx) => {
-        lines.push(`  ${idx + 1}. [${s.title}](${s.url}) — \`${s.status}\` *(抓取于 ${s.fetchedAt})*`);
-        lines.push(`     > ${s.quote}`);
+    list.forEach((r, index) => {
+      const card = recordToArticleCard(r, lang);
+      lines.push(`## ${index + 1}. [${card.title}](${card.primaryUrl})`, "");
+      card.paragraphs.forEach(p => {
+        lines.push(p, "");
       });
-      lines.push("");
-    }
+      if (card.highlights.length > 0) {
+        lines.push(
+          `${lang === "en" ? "Key Data: " : "重点数据："}${card.highlights.join(" · ")}`,
+          ""
+        );
+      }
+      if (card.links.length > 0) {
+        const formattedLinks = card.links.map(l => `[${l.label}](${l.url})`).join(" · ");
+        lines.push(`${lang === "en" ? "Links: " : "相关链接："}${formattedLinks}`, "");
+      }
+    });
   };
 
   if (groupByDate) {
@@ -603,13 +1107,35 @@ export function generateLocalMarkdownBriefing(
     }
     Array.from(map.entries())
       .sort((a, b) => b[0].localeCompare(a[0]))
-      .forEach(([d, list]) => renderGroup(list, d));
+      .forEach(([d, list]) => renderArticleList(list, d));
   } else {
-    renderGroup(records);
+    renderArticleList(records);
   }
 
+  // Collapsible Run & Crawl Audit Footer inside the .md file itself
+  const openAttr = options?.auditDefaultExpanded ? " open" : "";
+  lines.push(
+    `<details${openAttr}>`,
+    `<summary>本日运行与爬取核验记录（共核验 ${records.reduce((acc, r) => acc + r.sources.length, 0)} 条真实网页快照，点击展开）</summary>`,
+    ""
+  );
+  if (options?.runs && options.runs.length > 0) {
+    for (const run of options.runs) {
+      lines.push(
+        `- ${run.startedAt} · 模式 ${run.mode}（范围 ${run.region}） · 抓取成功 ${run.fetchedOkCount} 条 / 拦截无效 ${run.rejectedCount} 条 · 引擎 ${run.aiProviderUsed}`
+      );
+    }
+  } else {
+    records.forEach(r => {
+      r.sources.forEach(s => {
+        lines.push(`- [${s.title}](${s.url}) — ${s.status}（抓取时刻 ${s.fetchedAt}）`);
+      });
+    });
+  }
+  lines.push("", "</details>", "");
+
   return {
-    filename: `ProofVault_情报核验简报_${dateStr}.md`,
+    filename: `ProofVault_每日内容_${dateStr}.md`,
     content: lines.join("\n")
   };
 }
@@ -618,9 +1144,15 @@ export async function exportRecordsFile(
   records: IntelligenceRecord[],
   format: "markdown" | "csv" | "json" | "zip",
   backendOnline: boolean,
-  options?: { dates?: string[]; groupByDate?: boolean; includeAuditTrail?: boolean }
+  options?: {
+    dates?: string[];
+    groupByDate?: boolean;
+    includeAuditTrail?: boolean;
+    language?: OutputLanguage;
+    auditDefaultExpanded?: boolean;
+  }
 ): Promise<void> {
-  if (backendOnline) {
+  if (backendOnline && (format === "zip" || format === "csv" || format === "json")) {
     try {
       const res = await fetch(`${resolveApiBase()}/export`, {
         method: "POST",
@@ -644,13 +1176,16 @@ export async function exportRecordsFile(
         return;
       }
     } catch {
-      // fall back to deterministic local export
+      // fall back below
     }
   }
 
   const dateStr = new Date().toISOString().slice(0, 10);
   if (format === "markdown" || format === "zip") {
-    const md = generateLocalMarkdownBriefing(records, options?.groupByDate ?? true);
+    const md = generateLocalMarkdownBriefing(records, options?.groupByDate ?? false, {
+      language: options?.language,
+      auditDefaultExpanded: options?.auditDefaultExpanded
+    });
     saveClientFile(md.filename, md.content, "text/markdown;charset=utf-8", "utf-8");
   } else if (format === "json") {
     saveClientFile(
@@ -660,22 +1195,23 @@ export async function exportRecordsFile(
       "utf-8"
     );
   } else {
-    const header = "日期,项目名称,赛区,课题,赛事全称,奖项等级,年份,GitHub仓库,仓库链接,Stars,赛后活跃,主溯源链接";
+    const header = "日期,板块,项目或论文标题,赛区,课题,奖项或论文版本,GitHub仓库,主链接,Stars";
     const rows = records.map(r => {
       const d = (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || dateStr).slice(0, 10);
+      const sec = inferRecordSection(r);
+      const badge = r.paper
+        ? `arXiv ${r.paper.arxivId} ${r.paper.version}`
+        : [r.award.event, r.award.tier].filter(Boolean).join(" ");
       return [
         d,
+        sec,
         r.name,
         r.region,
         r.topic,
-        r.award.event,
-        r.award.tier,
-        r.award.year,
+        badge,
         r.github.repo,
-        r.github.url,
-        String(r.github.stars),
-        r.github.postAwardActive ? "是" : "否",
-        r.sources[0]?.url ?? ""
+        r.paper?.absUrl || r.github.url || r.sources[0]?.url || "",
+        String(r.github.stars)
       ]
         .map(cell => `"${String(cell).replace(/"/g, '""')}"`)
         .join(",");

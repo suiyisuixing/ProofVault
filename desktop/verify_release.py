@@ -139,6 +139,7 @@ def verify_relocation(work):
                 print(f'{rule["id"]}: {rule["cronExpr"]}, enabled={rule["enabled"]}')
             verify_phase_05(work, request)
             verify_phase_06(request)
+            verify_phase_08(work, request)
         finally:
             if engine.poll() is None:
                 engine.terminate()
@@ -217,6 +218,29 @@ def verify_phase_06(request):
     assert status["repo"] == "suiyisuixing/ProofVault"
     assert not (status["autoUpdateCheck"] or status["autoUpdateDownload"])
     print(f"Relocated updater reports {VERSION}, default repo {status['repo']} and self-replacement available")
+
+
+def verify_phase_08(work, request):
+    _, body = request("/api/v1/settings")
+    config = json.loads(body)
+    assert config["enabledSections"] == ["papers", "awards", "github"]
+    assert config["outputLanguage"] == "zh" and config["defaultRegionScope"] == "all"
+    assert config["confirmBeforeUpdate"] and not config["auditDefaultExpanded"]
+    _, body = request("/api/v1/llm/catalog")
+    catalog = json.loads(body)
+    assert {"gemini-4-carbon", "gemini-3.5-flash-lite"} <= {model["id"] for model in catalog["google"]}
+    assert {provider["id"] for provider in catalog["local"]} == {"ollama", "lmstudio", "vllm"}
+    _, body = request("/api/v1/obsidian/status")
+    status = json.loads(body)
+    assert not status["enabled"] and not status["vaultExists"]
+    vault = work / "isolated Obsidian vault"
+    vault.mkdir()
+    _, body = request("/api/v1/obsidian/sync", {"vaultPath": str(vault), "dates": []})
+    result = json.loads(body)
+    assert result["ok"] and result["syncedFilesCount"] == 1
+    index = (vault / "ProofVault" / "00_ProofVault知识库总索引.md").read_text()
+    assert index.startswith("---\ngenerated_by: ProofVault\n")
+    print("Phase 08 model catalog, preference defaults and isolated Obsidian index verified")
 
 
 def isolated_check_environment(work):

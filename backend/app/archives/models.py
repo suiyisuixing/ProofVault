@@ -1,4 +1,28 @@
-from app.schemas import WireModel
+from pydantic import Field
+
+from app.audit.models import RunSummary
+from app.schemas import ConcreteSection, OutputLanguage, Region, WireModel
+
+
+class DailyArticleLink(WireModel):
+    label: str
+    url: str
+    domain: str = ""
+
+
+class DailyArticleCard(WireModel):
+    id: str
+    section: ConcreteSection
+    section_label: str
+    region: Region
+    region_label: str
+    title: str
+    primary_url: str
+    paragraphs: list[str]
+    highlights: list[str]
+    links: list[DailyArticleLink]
+    updated_badge: str = ""
+    timestamp: str = ""
 
 
 class DailySummary(WireModel):
@@ -26,3 +50,6 @@ class DailyDetail(WireModel):
     run_count: int
     markdown: str
     project_ids: list[str]
+    articles: list[DailyArticleCard]
+    runs: list[RunSummary]
+    archive_language: OutputLanguage = Field(default="zh", exclude=True)

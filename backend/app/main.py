@@ -17,7 +17,7 @@ from app.desktop_web import API_PREFIX, DesktopWebMount
 from app.leaderboard.service import GithubLeaderboard
 from app.orchestrator.collection import CollectionRunner
 from app.provenance_gate import SnapshotStore
-from app.routers import archives, audit, collect, export, health, leaderboard, projects, schedules, settings, updater
+from app.routers import archives, audit, collect, export, health, leaderboard, llm, obsidian, projects, schedules, settings, updater
 from app.scheduler.radar import DEFAULT_RULES, RadarScheduler
 from app.updater.service import Updater
 from app.version import current_version
@@ -86,7 +86,8 @@ def create_app(
 
     api = APIRouter(prefix=API_PREFIX)
     for router in (health.router, projects.router, settings.router, schedules.router, collect.router,
-                   export.router, archives.router, audit.router, leaderboard.router, updater.router):
+                   export.router, archives.router, audit.router, leaderboard.router, updater.router,
+                   llm.router, obsidian.router):
         api.include_router(router)
     application.include_router(api)
     if web_dir is not None:

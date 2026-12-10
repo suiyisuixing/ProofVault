@@ -6,7 +6,7 @@ from app.schemas import JobStatus, RegionScope, SourceEvidence, WireModel
 
 type RunMode = Literal["radar", "topic", "target", "manual"]
 type AuditPhase = Literal["discover", "extract", "github_telemetry"]
-type ActiveProvider = Literal["deepseek", "google", "rules_fallback", "rules_only"]
+type ActiveProvider = Literal["deepseek", "google", "local", "rules_fallback", "rules_only"]
 
 
 class RunSummary(WireModel):

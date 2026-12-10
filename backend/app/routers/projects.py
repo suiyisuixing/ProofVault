@@ -1,7 +1,7 @@
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.audit.models import AiAudit
 from app.audit.recording import RunRecorder
@@ -12,7 +12,9 @@ from app.local_time import validate_day
 from app.manual_ingest import build_manual_record
 from app.provenance_gate import ProvenanceError
 from app.routers.dependencies import Repo, SettingsDep
+from app.routers.updater import require_local_update_origin
 from app.schemas import (
+    ContentSection,
     CurationPatch,
     DeletedResponse,
     IntelligenceRecord,
@@ -36,6 +38,7 @@ def list_projects(
     sort: ProjectSort = "updated",
     date: str | None = None,
     dates: str | None = None,
+    section: ContentSection = "all",
 ) -> ProjectsResponse:
     try:
         days = sorted({validate_day(value.strip()) for value in (
@@ -44,11 +47,11 @@ def list_projects(
     except ValueError:
         raise HTTPException(422, detail="日期须为有效的 YYYY-MM-DD") from None
     return repository.list_projects(
-        region=region, topic=topic, q=q, only_active=only_active == "true", sort=sort, dates=days,
+        region=region, topic=topic, q=q, only_active=only_active == "true", sort=sort, dates=days, section=section,
     )
 
 
-@router.post("/manual")
+@router.post("/manual", dependencies=[Depends(require_local_update_origin)])
 def create_manual_project(
     payload: ManualProject, request: Request, repository: Repo, settings: SettingsDep
 ) -> IntelligenceRecord:
@@ -76,7 +79,7 @@ def create_manual_project(
     finally:
         with repository.db.transaction(write=True) as db:
             repository.audit.finish(db, job_id, "done" if saved else "failed")
-        repository.archives.dirty(job_id)
+        repository.finish_archives(job_id, success=saved is not None)
 
 
 @router.get("/{project_id}")

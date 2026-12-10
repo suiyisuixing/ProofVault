@@ -69,7 +69,7 @@ def test_daily_md_snapshots_filters_and_all_date_formats(data_dir):
         assert md == (data_dir / dec8["mdPath"]).read_text()
         assert md.index("23:51:07") < md.index("23:59:48")
         assert all(s in md for s in ("真实版本甲", "真实版本乙", "发现 URL 1", "抓取成功 1", "更新 1", MAIN))
-        assert "Stars 0" not in md and "暂未关联开源仓库" in md
+        assert "Stars 0" not in md and md.count("<details>") == 1 and md.rstrip().endswith("</details>")
         assert [p["id"] for p in client.get(f"{API}/projects", params={"date": "2026-12-08"}).json()["items"]] == [first["id"]]
         both = client.get(f"{API}/projects", params={"dates": "2026-12-09,2026-12-08"}).json()
         assert both["counts"] == {"all": 2, "cn": 1, "global": 1}
@@ -89,7 +89,7 @@ def test_daily_md_snapshots_filters_and_all_date_formats(data_dir):
         summary = client.post(f"{API}/export", json=export | {"format": "markdown"}).json()
         assert summary["encoding"] == "utf-8"
         assert summary["content"].index("## 2026-12-09") < summary["content"].index("## 2026-12-08")
-        assert summary["content"].count("当日运行与防幻觉审计摘要") == 2
+        assert summary["content"].count("<summary>运行与爬取记录</summary>") == 2
         data = client.post(f"{API}/export", json=export | {"format": "json"}).json()
         chapters = json.loads(data["content"])
         assert [c["date"] for c in chapters] == ["2026-12-09", "2026-12-08"]
@@ -160,7 +160,10 @@ def test_audit_model_fallback_and_gate_rejections_are_persisted_and_redacted(dat
         runs = client.get(f"{API}/audit/runs").json()["items"]
         detail = client.get(f"{API}/audit/runs/{runs[0]['jobId']}").json()
         entry = detail["aiAudits"][0]
-        assert entry["attemptedProviders"] == ["deepseek", "google"] and entry["status"] == "refined"
+        assert entry["attemptedProviders"] == [
+            "deepseek:deepseek-chat", "deepseek:deepseek-flash", "deepseek:deepseek-v4-pro",
+            "deepseek:deepseek-reasoner", "google:gemini-2.5-flash",
+        ] and entry["status"] == "refined"
         assert entry["activeProvider"] == detail["summary"]["aiProviderUsed"] == "google"
         assert any("94.2%" in x for x in entry["acceptedFields"])
         assert any("99.9%" in x for x in entry["rejectedHallucinations"])
@@ -264,7 +267,7 @@ def test_concurrent_additions_to_one_archive_never_drop_batches(data_dir):
         assert all(result.status_code == 200 for result in jobs)
         day = client.get(f"{API}/archives/daily/2026-12-10").json()
         assert day["runCount"] == day["projectCount"] == 8
-        assert day["markdown"].count("## 2026-12-10 08:20:05 · manual") == 8
+        assert day["markdown"].count("<p>2026-12-10 08:20:05 · manual") == 8
         assert set(day["projectIds"]) == {result.json()["id"] for result in jobs}
         assert not list((data_dir / "daily_archives" / "2026-12").glob(".*.md.*"))
 

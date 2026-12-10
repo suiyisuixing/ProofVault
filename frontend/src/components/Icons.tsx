@@ -220,3 +220,34 @@ export const IconRefresh: React.FC<IconProps> = ({ className = "w-3.5 h-3.5 shri
   </svg>
 );
 
+export const IconBook: React.FC<IconProps> = ({ className = "w-4 h-4 shrink-0" }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
+    <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5v-13z" strokeLinejoin="round" />
+    <path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20" strokeLinecap="round" />
+    <path d="M8.5 8h7.5M8.5 11.5h5.5" strokeLinecap="round" />
+  </svg>
+);
+
+export const IconFolder: React.FC<IconProps> = ({ className = "w-4 h-4 shrink-0" }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
+    <path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H10l2 2.5h6.5A2.5 2.5 0 0 1 21 9v9.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-12z" strokeLinejoin="round" />
+  </svg>
+);
+
+export const IconCpu: React.FC<IconProps> = ({ className = "w-4 h-4 shrink-0" }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
+    <rect x="6" y="6" width="12" height="12" rx="2" />
+    <rect x="9.5" y="9.5" width="5" height="5" rx="1" />
+    <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" strokeLinecap="round" />
+  </svg>
+);
+
+export const IconGlobe: React.FC<IconProps> = ({ className = "w-3.5 h-3.5 shrink-0" }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
+    <circle cx="12" cy="12" r="9" />
+    <path d="M3.6 9h16.8M3.6 15h16.8" strokeLinecap="round" />
+    <path d="M12 3a14.5 14.5 0 0 1 0 18M12 3a14.5 14.5 0 0 0 0 18" strokeLinecap="round" />
+  </svg>
+);
+
+
