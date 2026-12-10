@@ -152,8 +152,8 @@ CREATE TABLE IF NOT EXISTS collect_job_options (
 CREATE TABLE IF NOT EXISTS archive_format (version INTEGER PRIMARY KEY);
 INSERT OR IGNORE INTO archive_dirty(local_date)
     SELECT DISTINCT local_date FROM archive_run_projects
-    WHERE NOT EXISTS(SELECT 1 FROM archive_format WHERE version = 2);
-INSERT OR IGNORE INTO archive_format(version) VALUES (2);
+    WHERE NOT EXISTS(SELECT 1 FROM archive_format WHERE version = 4);
+INSERT OR IGNORE INTO archive_format(version) VALUES (4);
 COMMIT;
 """
 

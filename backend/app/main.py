@@ -46,7 +46,7 @@ def create_app(
         application.state.settings_store = SettingsStore(data_dir)
         repository = Repository(db, SnapshotStore(data_dir), clock=schedule_clock, settings=application.state.settings_store)
         repository.fail_interrupted_jobs()
-        repository.archives.dirty()
+        repository.obsidian.auto_sync(repository.archives.dirty())
         application.state.repository = repository
         application.state.outbound_transport = outbound_transport
         application.state.model_transport = model_transport

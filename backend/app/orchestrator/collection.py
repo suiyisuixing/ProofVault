@@ -26,7 +26,7 @@ from app.connectors.global_sources.github_connector import RepoDetails, discover
 from app.connectors.papers import discover_papers
 from app.db.entity_merge import metric_key, project_name_key, project_repo_key
 from app.db.repository import Repository
-from app.editorial import record_section
+from app.editorial import classified_record
 from app.extractor.refinement import refine_record
 from app.fetching import FetchError, FetchedDocument, PublicFetcher, open_fetcher
 from app.provenance_gate import ProvenanceError, metric_occurs, normalize_text, repo_identity
@@ -88,8 +88,6 @@ def extract_candidate(
     for article in articles:
         if candidate.support:
             article.evidence.append(candidate.support)
-            if candidate.winner and not article.award.tier:
-                article.award = article.award.model_copy(update={"tier": "Winner"})
         if root:
             article.repo_url = document.url if document else candidate.url
             article.name = root[-1]
@@ -318,10 +316,15 @@ class CollectionRunner:
                     continue
                 record, captures = result
                 if channels:
-                    section = channels[0] if len(channels) == 1 else record_section(record)
+                    if channels == ("github",):
+                        record = record.model_copy(update={"section": "github"})
+                    record = classified_record(record, self.repository.snapshots, captures)
+                    section = record.section
                     if section not in channels:
+                        if channels == ("awards",):
+                            recorder.reject("extract", record.sources[0].url, "缺少与该项目对应的可核验获奖结果")
                         continue
-                    record = record.model_copy(update={"section": section, "id": f"{record.id}-{section}"})
+                    record = record.model_copy(update={"id": f"{record.id}-{section}"})
                 records.append((record, captures))
             if planned:
                 buckets = [[item for item in [*paper_records, *records] if item[0].section == section]

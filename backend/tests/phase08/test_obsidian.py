@@ -14,7 +14,7 @@ NOTE_DAY = "2026-12-10"
 
 
 def content(_):
-    return httpx.Response(200, html="<title>原创项目现场验证</title><main>原始赛事文件给出了公开评测背景，准确率 94.2%，"
+    return httpx.Response(200, html="<title>原创项目现场验证</title><main>原创项目现场验证获一等奖。原始赛事文件给出了公开评测背景，准确率 94.2%，"
                                      "核验页面可直接查验，公开记录包含完整的项目说明。</main>")
 
 

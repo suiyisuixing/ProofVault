@@ -1,29 +1,39 @@
 import csv
-import html
 import re
 from io import StringIO
 from urllib.parse import quote, urlsplit
 
 from app.archives.models import DailyArticleCard, DailyArticleLink
 from app.audit.models import AuditDetail
-from app.editorial import SECTION_NAMES, article_language, article_paragraphs, plain, record_section, rule_article, valid_article_url, wording_language
+from app.editorial import (
+    SECTION_NAMES, article_language, article_paragraphs, metric_name, plain, rule_article, valid_article_url,
+    wording_language,
+)
 from app.schemas import IntelligenceRecord, OutputLanguage
+
+SOURCE_LABELS = ("公开资料", "Public sources")
 
 
 def markdown_text(text: str) -> str:
-    escaped = html.escape(" ".join(text.split()), quote=False)
-    return re.sub(r"([\\*_\[\]|\x60])", r"\\\1", escaped)
+    cleaned = re.sub(r"\](?=[\[(]|:)", "] ", plain(text))
+    # Neutralize leftover tag openers, including fragments that span formatting boundaries.
+    return re.sub(r"<(?=[A-Za-z!/?])", "&lt;", cleaned)
 
 
 def markdown_link(label: str, url: str) -> str:
+    label = markdown_text(label)
+    if not valid_article_url(url):
+        return label
+    label = re.sub(r"\\+(?=[\[\]]|$)", "", label)
+    label = re.sub(r"([\[\]])", r"\\\1", label)
     destination = quote(url, safe=":/?#[]@!$&'*+,;=%-._~")
-    return f"[{markdown_text(label)}]({destination})"
+    return f"[{label}]({destination})"
 
 
 def make_article(record: IntelligenceRecord, default_language: OutputLanguage = "zh") -> DailyArticleCard:
     language = record.output_language or default_language
     english = article_language(record, language) == "en"
-    section = record_section(record)
+    section = record.section
     paper, award, repo = record.paper, record.award, record.github
     title, body = (record.editorial_title, record.editorial_body) if record.editorial_title and record.editorial_body else rule_article(record, language)
     highlights: list[str] = []
@@ -58,7 +68,7 @@ def make_article(record: IntelligenceRecord, default_language: OutputLanguage = 
     for metric in record.metrics:
         if len(highlights) >= 6:
             break
-        text = plain(metric.label)
+        text = plain(metric_name(metric.label, english) if language != "original" else metric.label)
         if language != "original" and wording_language(text) != ("en" if english else "zh"):
             text = "Verified result" if english else "核验指标"
         highlights.append(f"{text} {plain(metric.value)}")
@@ -67,7 +77,8 @@ def make_article(record: IntelligenceRecord, default_language: OutputLanguage = 
     if repo.url:
         link("Repository" if english else "开源仓库", repo.url)
     return DailyArticleCard(
-        id=record.id, section=section, section_label=SECTION_NAMES[section][int(english)], region=record.region,
+        id=record.id, section=section,
+        section_label=(SECTION_NAMES[section] if section else SOURCE_LABELS)[int(english)], region=record.region,
         region_label=("China" if english else "国内") if record.region == "cn" else ("Global" if english else "海外"),
         title=plain(title) or record.name, primary_url=next(iter(links), ""),
         paragraphs=article_paragraphs(body), highlights=list(dict.fromkeys(highlights))[:6],
@@ -79,7 +90,7 @@ def render_articles(articles: list[DailyArticleCard]) -> list[str]:
     lines = []
     for i, item in enumerate(articles, 1):
         title = markdown_link(item.title, item.primary_url) if item.primary_url else markdown_text(item.title)
-        english = item.section_label == SECTION_NAMES[item.section][1]
+        english = item.section_label == (SECTION_NAMES[item.section] if item.section else SOURCE_LABELS)[1]
         lines.extend((f"## {i}. {title}", ""))
         for paragraph in item.paragraphs:
             lines.extend((markdown_text(paragraph), ""))
@@ -90,12 +101,6 @@ def render_articles(articles: list[DailyArticleCard]) -> list[str]:
             label = "Links: " if english else "相关链接："
             lines.extend((label + " · ".join(markdown_link(link.label, link.url) for link in item.links), ""))
     return lines
-
-
-def html_link(label: str, url: str) -> str:
-    if not valid_article_url(url):
-        return html.escape(label)
-    return f'<a href="{html.escape(url, quote=True)}">{html.escape(label)}</a>'
 
 
 def render_audit(records: list[IntelligenceRecord], audits: list[AuditDetail], *, opened: bool = False,
@@ -109,32 +114,31 @@ def render_audit(records: list[IntelligenceRecord], audits: list[AuditDetail], *
                   f"发现 URL {run.discovered_urls_count} · 抓取成功 {run.fetched_ok_count}")
         stats = (f"Rejected {run.rejected_count}, saved {run.added_count}, refreshed {run.updated_count}"
                  if english else f"拒收 {run.rejected_count} · 新增 {run.added_count} · 更新 {run.updated_count}")
-        lines.append(f"<p>{html.escape(f'{run.started_at} · {run.mode} · {run.status} · {counts} · {stats}')}</p>")
+        lines.append(f"- {markdown_text(run.started_at)} · {run.mode} · {run.status} · {counts} · {stats}")
         if query:
-            lines.append(f"<p>{html.escape(('Search: ' if english else '检索词：') + query)}</p>")
+            lines.append("  - " + ("Search: " if english else "检索词：") + markdown_text(query))
         providers = list(dict.fromkeys(model for audit in entry.ai_audits for model in audit.attempted_providers))
-        lines.append(f"<p>{html.escape(('Models: ' if english else '模型：') + (' → '.join(providers) or run.ai_provider_used))}</p>")
-        if entry.url_logs:
-            lines.append("<ul>")
-            for item in entry.url_logs:
-                description = html.escape(f"HTTP {item.http_code or '—'} · {item.outcome} · {item.reason}")
-                lines.append(f"<li>{html_link(item.url, item.url)} · {description}</li>")
-            lines.append("</ul>")
+        lines.append("  - " + ("Models: " if english else "模型：") +
+                     markdown_text(" → ".join(providers) or run.ai_provider_used))
+        for item in entry.url_logs:
+            reason = markdown_text(item.reason)
+            lines.append(f"  - {markdown_link(item.url, item.url)} · HTTP {item.http_code or '—'} · {item.outcome} · {reason}")
         rejected = sum(len(audit.rejected_hallucinations) for audit in entry.ai_audits)
         if rejected:
-            lines.append(f"<p>{'Rejected model suggestions: ' if english else '拦截模型候选：'}{rejected}</p>")
+            lines.append(f"  - {'Rejected model suggestions: ' if english else '拦截模型候选：'}{rejected}")
     seen = set()
-    lines.append("<ul>")
+    if records:
+        lines.extend(("", "Source excerpts" if english else "来源原文", ""))
     for record in records:
         for source in record.sources:
             identity = source.url, source.quote, source.fetched_at
             if identity in seen:
                 continue
             seen.add(identity)
-            cited = html_link(source.title or source.domain, source.url)
-            lines.append(f"<li>{cited} · {html.escape(source.status)} · {html.escape(source.fetched_at)}"
-                         f"<blockquote>{html.escape(source.quote)}</blockquote></li>")
-    lines.extend(("</ul>", "", "</details>"))
+            cited = markdown_link(source.title or source.domain, source.url)
+            lines.append(f"- {cited} · {markdown_text(source.status)} · {markdown_text(source.fetched_at)}")
+            lines.append(f"  > {markdown_text(source.quote)}")
+    lines.extend(("", "</details>"))
     return lines
 
 

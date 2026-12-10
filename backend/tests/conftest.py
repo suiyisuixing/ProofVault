@@ -17,9 +17,10 @@ from app.schemas import AwardInfo, GithubTelemetry, IntelligenceRecord, MetricIt
 CN_URL = "https://www.tiaozhanbei.net/test-notice.pdf#page=14"
 REPO_URL = "https://github.com/encode/httpx"
 GLOBAL_URL = "https://www.python.org/test-project"
-CN_QUOTE = "挑战杯竞赛技术附录原文，复杂专利表格抽取 F1 为 94.2%，并列出实验条件。"
+CN_QUOTE = "2025年第十九届挑战杯科技竞赛授予 DocShield 全国特等奖。挑战杯竞赛技术附录原文，复杂专利表格抽取 F1 为 94.2%，并列出实验条件。"
 REPO_QUOTE = "The reference implementation uses FastAPI and publishes reproducible evaluation results."
-GLOBAL_QUOTE = "A crawler framework indexes OCR text，包含医院化验单结构化流程说明。"
+GLOBAL_QUOTE = ("In the 2026 Open Software Challenge, Crawler won first prize. "
+                "A crawler framework indexes OCR text，包含医院化验单结构化流程说明。")
 
 
 @pytest.fixture(autouse=True)

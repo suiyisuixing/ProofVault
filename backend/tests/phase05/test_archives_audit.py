@@ -267,7 +267,7 @@ def test_concurrent_additions_to_one_archive_never_drop_batches(data_dir):
         assert all(result.status_code == 200 for result in jobs)
         day = client.get(f"{API}/archives/daily/2026-12-10").json()
         assert day["runCount"] == day["projectCount"] == 8
-        assert day["markdown"].count("<p>2026-12-10 08:20:05 · manual") == 8
+        assert day["markdown"].count("- 2026-12-10 08:20:05 · manual") == 8
         assert set(day["projectIds"]) == {result.json()["id"] for result in jobs}
         assert not list((data_dir / "daily_archives" / "2026-12").glob(".*.md.*"))
 

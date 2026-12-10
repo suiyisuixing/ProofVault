@@ -13,7 +13,7 @@ from app.audit.models import AuditDetail
 from app.audit.store import Redactor
 from app.db.repository import Repository
 from app.routers.dependencies import Repo
-from app.schemas import ExportRequest, ExportResponse, IntelligenceRecord, OutputLanguage
+from app.schemas import ContentSection, ExportRequest, ExportResponse, IntelligenceRecord, OutputLanguage
 
 router = APIRouter()
 
@@ -30,17 +30,23 @@ class DayExport:
     audits: list[AuditDetail]
     language: OutputLanguage
     expanded: bool
+    section: ContentSection
 
     def projects(self) -> list[IntelligenceRecord]:
         return [*latest_projects(self.batches), *self.remaining]
 
     def markdown(self, with_audit: bool) -> str:
         return render_day(self.date, self.projects(), self.audits if with_audit else [],
-                          language=self.language, opened=self.expanded,
+                          language=self.language, opened=self.expanded, section=self.section,
                           evidence_records=[record for batch in self.batches for record in batch.records] + self.remaining)
 
     def audit_json(self) -> list[dict]:
         return [audit.model_dump(mode="json", by_alias=True) for audit in self.audits]
+
+
+def matches_export_scope(record: IntelligenceRecord, payload: ExportRequest) -> bool:
+    return ((payload.section == "all" or record.section == payload.section)
+            and (payload.region == "all" or record.region == payload.region))
 
 
 def build_sections(payload: ExportRequest, repository: Repository) -> list[DayExport]:
@@ -69,14 +75,19 @@ def build_sections(payload: ExportRequest, repository: Repository) -> list[DayEx
         batches = []
         seen = set()
         for batch in repository.archives.batches(day):
-            records = [record for record in batch.records if not selected or record.id in selected]
+            records = [record for record in batch.records
+                       if (not selected or record.id in selected) and matches_export_scope(record, payload)]
             if records:
                 batches.append(ArchiveBatch(batch.summary, records, batch.positions))
                 seen.update(record.id for record in records)
-        remaining = [record for record in repository.list_projects(dates=[day]).items
+        remaining = [record for record in repository.list_projects(
+            dates=[day], section=payload.section, region=payload.region,
+        ).items
                      if record.id not in seen and (not selected or record.id in selected)]
         audits = repository.audit.details_for_day(day) if payload.include_audit_trail or payload.format == "zip" else []
-        sections.append(DayExport(day, batches, remaining, audits, settings.output_language, settings.audit_default_expanded))
+        audits = repository.archives.relevant_audits(audits, batches, payload.section)
+        sections.append(DayExport(day, batches, remaining, audits, settings.output_language,
+                                  settings.audit_default_expanded, payload.section))
     return sections
 
 
@@ -138,7 +149,8 @@ def export_projects(payload: ExportRequest, repository: Repo) -> ExportResponse:
                 } for item in chapters
             ], ensure_ascii=False, indent=2)
     else:
-        records = repository.projects_for_export(payload.project_ids)
+        records = [record for record in repository.projects_for_export(payload.project_ids)
+                   if matches_export_scope(record, payload)]
         if payload.format == "markdown":
             extension, mime_type, content = "md", "text/markdown", render_markdown(
                 records, language=settings.output_language, opened=settings.audit_default_expanded,

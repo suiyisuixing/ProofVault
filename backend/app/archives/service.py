@@ -4,14 +4,16 @@ import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urldefrag
 
 from app.archives.models import DailyDetail, DailyIndex, DailySummary
 from app.archives.rendering import make_article, render_articles, render_audit
 from app.audit.models import AuditDetail, RunSummary
 from app.audit.store import AuditStore, Redactor
 from app.config import Settings, SettingsStore
-from app.editorial import SECTION_NAMES, record_section
+from app.editorial import SECTION_NAMES, classified_record
 from app.filesystem import write_text_atomically
+from app.provenance_gate import SnapshotStore
 from app.schemas import DEFAULT_SECTIONS, ContentSection, IntelligenceRecord, OutputLanguage
 
 LOGGER = logging.getLogger(__name__)
@@ -55,10 +57,11 @@ def render_day(
 
 
 class Archives:
-    def __init__(self, audit: AuditStore, settings: SettingsStore):
+    def __init__(self, audit: AuditStore, settings: SettingsStore, snapshots: SnapshotStore):
         self.audit = audit
         self.db = audit.db
         self.settings = settings
+        self.snapshots = snapshots
         self.data_dir = self.db.path.parent
 
     @staticmethod
@@ -86,7 +89,7 @@ class Archives:
             self.sync(day)
         return days
 
-    def sync(self, day: str, *, section: ContentSection = "all") -> None:
+    def sync(self, day: str, *, section: ContentSection = "all") -> bool:
         path = self.data_dir / self.relative_path(day, section)
         config = self.settings.read()
         redactor = Redactor(config)
@@ -94,34 +97,43 @@ class Archives:
             # Commit the dirty flag only after all generated files agree with the same SQLite snapshot.
             with self.db.transaction(write=True) as db:
                 dirty = db.execute("SELECT 1 FROM archive_dirty WHERE local_date = ?", (day,)).fetchone()
-                if not dirty and path.is_file():
-                    return
+                if not dirty and section != "awards" and path.is_file():
+                    return True
                 batches = self._batches(db, day)
                 if not batches:
-                    return
-                if not dirty and section != "all" and not self.select(batches, section)[1]:
-                    return
+                    return False
                 audits = [self.audit._detail(db, row) for row in self.audit.run_rows(db, day)]
-                for key in ("all", *DEFAULT_SECTIONS):
+                keys = ("all", *DEFAULT_SECTIONS) if dirty or section == "all" else (section,)
+                for key in keys:
                     chosen, records = self.select(batches, key)
-                    if not records:
-                        continue
                     document = self.data_dir / self.relative_path(day, key)
-                    document.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    if key == "awards" and any(folder.is_symlink() for folder in list(document.parents)[:3]):
+                        raise OSError("赛事分章目录包含符号链接")
+                    if not records:
+                        if key == "awards":
+                            document.unlink(missing_ok=True)
+                        continue
                     visible = self.relevant_audits(audits, chosen, key)
-                    write_text_atomically(document, redactor.text(render_day(
+                    markdown = redactor.text(render_day(
                         day, records, visible, language=config.output_language, opened=config.audit_default_expanded,
                         section=key, evidence_records=[record for batch in chosen for record in batch.records],
-                    )))
-                db.execute("DELETE FROM archive_dirty WHERE local_date = ?", (day,))
+                    ))
+                    existing = document.is_file() and not document.is_symlink()
+                    if dirty or not existing or document.read_bytes() != markdown.encode("utf-8"):
+                        document.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                        write_text_atomically(document, markdown)
+                if dirty:
+                    db.execute("DELETE FROM archive_dirty WHERE local_date = ?", (day,))
+                return path.is_file()
         except OSError as error:
             LOGGER.warning("每日归档 %s 暂未生成（%s）", day, type(error).__name__)
+            return False
 
     @staticmethod
     def select(batches: list[ArchiveBatch], section: ContentSection) -> tuple[list[ArchiveBatch], list[IntelligenceRecord]]:
         chosen = []
         for batch in batches:
-            rows = [record for record in batch.records if section == "all" or record_section(record) == section]
+            rows = [record for record in batch.records if section == "all" or record.section == section]
             if rows:
                 chosen.append(ArchiveBatch(batch.summary, rows, batch.positions))
         return chosen, latest_projects(chosen)
@@ -130,8 +142,21 @@ class Archives:
     def relevant_audits(audits: list[AuditDetail], batches: list[ArchiveBatch], section: ContentSection) -> list[AuditDetail]:
         if section == "all":
             return audits
-        job_ids = {batch.summary.job_id for batch in batches}
-        return [entry for entry in audits if entry.summary.job_id in job_ids]
+        records_by_job = {batch.summary.job_id: batch.records for batch in batches}
+        visible = []
+        for entry in audits:
+            records = records_by_job.get(entry.summary.job_id)
+            if not records:
+                continue
+            if section == "awards":
+                ids = {record.id for record in records}
+                urls = {urldefrag(source.url).url for record in records for source in record.sources}
+                entry = entry.model_copy(update={
+                    "ai_audits": [item for item in entry.ai_audits if item.project_id in ids],
+                    "url_logs": [item for item in entry.url_logs if urldefrag(item.url).url in urls],
+                })
+            visible.append(entry)
+        return visible
 
     def batches(self, day: str) -> list[ArchiveBatch]:
         with self.db.transaction() as db:
@@ -144,7 +169,8 @@ class Archives:
             """SELECT rowid, job_id, project_id, record_json, saved_at FROM archive_run_projects WHERE local_date = ?
                ORDER BY saved_at, rowid""", (day,),
         ):
-            records[item["job_id"]].append(IntelligenceRecord.model_validate_json(item["record_json"]))
+            record = IntelligenceRecord.model_validate_json(item["record_json"])
+            records[item["job_id"]].append(classified_record(record, self.snapshots))
             positions[item["job_id"]][item["project_id"]] = item["saved_at"], item["rowid"]
         rows = db.execute(
             """SELECT a.* FROM audit_runs a WHERE EXISTS (
@@ -198,7 +224,8 @@ class Archives:
         return DailyIndex(archive_dir=str(self.data_dir / "daily_archives"), items=items)
 
     def get(self, day: str, section: ContentSection = "all") -> DailyDetail | None:
-        self.sync(day, section=section)
+        if not self.sync(day, section=section):
+            return None
         relative = self.relative_path(day, section)
         config = self.settings.read()
         redactor = Redactor(config)
@@ -223,4 +250,5 @@ class Archives:
             project_count=len(records), run_count=len(batches), project_ids=sorted(record.id for record in records),
             markdown=markdown, articles=[type(card).model_validate(redactor.data(card.model_dump())) for card in articles],
             runs=runs, archive_language=next(iter(languages)) if len(languages) == 1 else "original",
+            archive_sections=[key for key in DEFAULT_SECTIONS if any(record.section == key for record in records)],
         )

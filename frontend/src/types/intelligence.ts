@@ -113,7 +113,7 @@ export interface CurationInfo {
 
 export interface IntelligenceRecord {
   id: string;
-  section?: ConcreteSection;
+  section?: ConcreteSection | null;
   outputLanguage?: OutputLanguage;
   editorialTitle?: string;
   editorialBody?: string;
@@ -143,7 +143,7 @@ export interface DailyArticleLink {
 
 export interface DailyArticleCard {
   id: string;
-  section: ConcreteSection;
+  section: ConcreteSection | null;
   sectionLabel: string;
   region: "cn" | "global";
   regionLabel: string;

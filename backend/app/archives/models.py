@@ -12,7 +12,7 @@ class DailyArticleLink(WireModel):
 
 class DailyArticleCard(WireModel):
     id: str
-    section: ConcreteSection
+    section: ConcreteSection | None
     section_label: str
     region: Region
     region_label: str
@@ -53,3 +53,4 @@ class DailyDetail(WireModel):
     articles: list[DailyArticleCard]
     runs: list[RunSummary]
     archive_language: OutputLanguage = Field(default="zh", exclude=True)
+    archive_sections: list[ConcreteSection] = Field(default_factory=list, exclude=True)

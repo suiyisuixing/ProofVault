@@ -394,6 +394,8 @@ class ExportRequest(WireModel):
     dates: list[str] = Field(default_factory=list)
     group_by_date: bool = False
     include_audit_trail: bool = False
+    section: ContentSection = "all"
+    region: RegionScope = "all"
 
     @field_validator("dates")
     @classmethod

@@ -16,6 +16,8 @@ from app.schemas import DEFAULT_SECTIONS, GenerationOptions, WireModel, safe_sub
 LOGGER = logging.getLogger(__name__)
 INDEX = "00_ProofVault知识库总索引.md"
 MARKER = "---\ngenerated_by: ProofVault\n"
+AWARD_NOTE_VERSION = "award_evidence_version: 1"
+MAX_SYNC_DAYS = 366
 FOLDERS = {"papers": "论文迭代", "awards": "比赛获奖", "github": "GitHub开源"}
 SUFFIXES = {"papers": "论文更新", "awards": "比赛获奖", "github": "GitHub开源"}
 
@@ -23,7 +25,7 @@ SUFFIXES = {"papers": "论文更新", "awards": "比赛获奖", "github": "GitHu
 class SyncRequest(WireModel):
     vault_path: str | None = None
     subfolder: str | None = None
-    dates: list[str] | None = Field(default=None, max_length=366)
+    dates: list[str] | None = Field(default=None, max_length=MAX_SYNC_DAYS)
 
     @field_validator("vault_path")
     @classmethod
@@ -106,14 +108,16 @@ def write_note(target: Path, text: str) -> None:
     write_text_atomically(target, text)
 
 
-def note_text(detail: DailyDetail) -> str:
-    sections = [section for section in DEFAULT_SECTIONS if any(item.section == section for item in detail.articles)]
+def note_text(detail: DailyDetail, section: str) -> str:
     regions = {item.region for item in detail.articles}
     region = next(iter(regions)) if len(regions) == 1 else "all"
     rows = [
         MARKER.rstrip(), f"date: {detail.date}", f"region: {region}", f"language: {detail.archive_language}",
-        "sections: " + json.dumps(sections), f"item_count: {detail.project_count}", "tags: [ProofVault]", "---", "",
+        "sections: " + json.dumps(detail.archive_sections), f"item_count: {detail.project_count}", "tags: [ProofVault]",
     ]
+    if section == "awards":
+        rows.append(AWARD_NOTE_VERSION)
+    rows.extend(("---", ""))
     return "\n".join(rows) + "\n" + detail.markdown
 
 
@@ -169,23 +173,43 @@ class Obsidian:
         with exclusive_file_lock(self.archives.data_dir / ".obsidian.lock"):
             target = directory(root, Path(subfolder), create=True)
             index = target / INDEX
-            pending = []
-            for day in days:
-                for section in ("all", *DEFAULT_SECTIONS):
-                    detail = self.archives.get(day, section)
-                    if detail is None:
+            selection = {day: ("all", *DEFAULT_SECTIONS) for day in days}
+            awards_folder = directory(target, Path(FOLDERS["awards"]))
+            for path in awards_folder.glob(f"????-??-??_{SUFFIXES['awards']}.md"):
+                day = path.name[:10]
+                if day in selection or path.is_symlink() or not (header := managed_header(path)):
+                    continue
+                if AWARD_NOTE_VERSION not in header.splitlines():
+                    try:
+                        selection[validate_day(day)] = ("awards",)
+                    except ValueError:
                         continue
+            pending = []
+            obsolete = []
+            for day, sections in selection.items():
+                for section in sections:
                     if section == "all":
                         parent, filename = Path("每日内容", day[:7]), f"{day}.md"
                     else:
                         parent, filename = Path(FOLDERS[section]), f"{day}_{SUFFIXES[section]}.md"
-                    folder = directory(target, parent, create=True)
-                    pending.append((folder / filename, detail))
+                    detail = self.archives.get(day, section)
+                    if detail is not None:
+                        folder = directory(target, parent, create=True)
+                        pending.append((folder / filename, note_text(detail, section)))
+                    elif section == "awards":
+                        path = awards_folder / filename
+                        if not path.is_symlink() and managed_header(path):
+                            batches = self.archives.batches(day)
+                            if batches and not self.archives.select(batches, "awards")[1]:
+                                obsolete.append(path)
             for path in [index, *(item[0] for item in pending)]:
                 if path.is_symlink() or (path.exists() and not managed_header(path)):
                     raise ValueError("同步目标与现有非 ProofVault 笔记冲突")
-            for path, detail in pending:
-                write_note(path, note_text(detail))
+            for path, text in pending:
+                write_note(path, text)
+            for path in obsolete:
+                if not path.is_symlink() and managed_header(path):
+                    path.unlink(missing_ok=True)
             now = local_stamp(self.archives.audit.clock())
             lines = [MARKER.rstrip(), "synced_at: " + json.dumps(now), "tags: [ProofVault]", "---", "",
                      "# ProofVault 知识库总索引", ""]
@@ -204,6 +228,6 @@ class Obsidian:
         config = self.archives.settings.read()
         if days and config.obsidian_enabled and config.obsidian_vault_path:
             try:
-                self.sync(SyncRequest(dates=days))
+                self.sync(SyncRequest(dates=days if len(days) <= MAX_SYNC_DAYS else None))
             except (ValueError, OSError, RuntimeError) as error:
                 LOGGER.warning("Obsidian 同步暂未完成（%s）", type(error).__name__)

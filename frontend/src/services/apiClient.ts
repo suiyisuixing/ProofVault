@@ -730,8 +730,8 @@ export function requestNativeQuitForUpdate(): void {
 // Editorial Mini-Article Builder & Clean Prose Markdown Generator
 // ============================================================================
 
-export function inferRecordSection(r: IntelligenceRecord): ConcreteSection {
-  if (r.section === "papers" || r.section === "awards" || r.section === "github") {
+export function inferRecordSection(r: IntelligenceRecord): ConcreteSection | null {
+  if (r.section !== undefined) {
     return r.section;
   }
   if (
@@ -740,15 +740,11 @@ export function inferRecordSection(r: IntelligenceRecord): ConcreteSection {
   ) {
     return "papers";
   }
-  const tier = (r.award.tier || "").trim();
-  const event = (r.award.event || r.award.shortEvent || "").trim();
-  if ((event && event !== "通用技术情报") || (tier && tier !== "通用技术情报")) {
-    return "awards";
-  }
-  return "github";
+  return r.github.url ? "github" : null;
 }
 
-export function sectionDisplayLabel(sec: ConcreteSection, lang: OutputLanguage = "zh"): string {
+export function sectionDisplayLabel(sec: ConcreteSection | null, lang: OutputLanguage = "zh"): string {
+  if (sec === null) return lang === "en" ? "Public sources" : "公开资料";
   if (lang === "en") {
     return sec === "papers" ? "Paper Iteration" : sec === "awards" ? "Competition Award" : "GitHub Open Source";
   }
@@ -993,12 +989,12 @@ export function parseMarkdownToArticleCards(
     }
 
     const joined = `${title} ${paragraphs.join(" ")} ${links.map(l => l.url).join(" ")}`;
-    const sec: ConcreteSection =
+    const sec: ConcreteSection | null =
       joined.includes("arxiv.org") || joined.includes("论文") || joined.includes("arXiv")
         ? "papers"
-        : joined.includes("奖") || joined.includes("大赛") || joined.includes("devpost") || joined.includes("kaggle")
-        ? "awards"
-        : "github";
+        : links.some(link => /^(?:github|gitee)\.com$/.test(link.domain ?? ""))
+        ? "github"
+        : null;
     const region: "cn" | "global" =
       joined.includes("国内") || joined.includes(".cn") || joined.includes("挑战杯") || joined.includes("gitee")
         ? "cn"
@@ -1146,13 +1142,15 @@ export async function exportRecordsFile(
   backendOnline: boolean,
   options?: {
     dates?: string[];
+    section?: ContentSection;
+    region?: RegionScope;
     groupByDate?: boolean;
     includeAuditTrail?: boolean;
     language?: OutputLanguage;
     auditDefaultExpanded?: boolean;
   }
 ): Promise<void> {
-  if (backendOnline && (format === "zip" || format === "csv" || format === "json")) {
+  if (backendOnline) {
     try {
       const res = await fetch(`${resolveApiBase()}/export`, {
         method: "POST",
@@ -1160,6 +1158,8 @@ export async function exportRecordsFile(
         body: JSON.stringify({
           projectIds: options?.dates?.length ? [] : records.map(r => r.id),
           dates: options?.dates ?? [],
+          section: options?.section,
+          region: options?.region,
           groupByDate: options?.groupByDate ?? Boolean(options?.dates?.length),
           includeAuditTrail: options?.includeAuditTrail ?? false,
           format
@@ -1181,6 +1181,10 @@ export async function exportRecordsFile(
   }
 
   const dateStr = new Date().toISOString().slice(0, 10);
+  if (options?.dates?.length) {
+    const dates = new Set(options.dates);
+    records = records.filter(r => dates.has((r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || dateStr).slice(0, 10)));
+  }
   if (format === "markdown" || format === "zip") {
     const md = generateLocalMarkdownBriefing(records, options?.groupByDate ?? false, {
       language: options?.language,
@@ -1204,7 +1208,7 @@ export async function exportRecordsFile(
         : [r.award.event, r.award.tier].filter(Boolean).join(" ");
       return [
         d,
-        sec,
+        sec ?? "",
         r.name,
         r.region,
         r.topic,

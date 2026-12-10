@@ -117,7 +117,7 @@ def test_export_multi_project_twelve_sources_preserves_anchors_unicode_and_order
     if file_format == "markdown":
         assert response.json()["filename"].endswith(".md")
         assert "| --- |" not in content and "<details>" in content
-        assert "中文 · 来源 10" in content and "<blockquote>" + refs[9].quote in content
+        assert "中文 · 来源 10" in content and "  > " + refs[9].quote in content
         assert "document%281%29.pdf#page=12)" in content
         assert refs[11].quote in content and domestic_record.sources[0].url in content
     elif file_format == "csv":

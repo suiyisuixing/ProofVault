@@ -85,7 +85,7 @@ export const DailyContentView: React.FC<Props> = ({
       }
       const sec = inferRecordSection(r);
       if (sectionFilter === "all") {
-        return settings.enabledSections.includes(sec);
+        return sec === null || settings.enabledSections.includes(sec);
       }
       return sec === sectionFilter;
     });
@@ -177,10 +177,9 @@ export const DailyContentView: React.FC<Props> = ({
           return;
         }
       }
-      const dayList = scopedRecords.filter(
+      const effective = scopedRecords.filter(
         r => (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || activeDate).slice(0, 10) === activeDate
       );
-      const effective = dayList.length > 0 ? dayList : scopedRecords;
       const generated = generateLocalMarkdownBriefing(effective, false, {
         language: settings.outputLanguage,
         auditDefaultExpanded: settings.auditDefaultExpanded
@@ -230,8 +229,6 @@ export const DailyContentView: React.FC<Props> = ({
         cards = dayRecords.map(r => recordToArticleCard(r, settings.outputLanguage));
       } else if (detail?.markdown) {
         cards = parseMarkdownToArticleCards(detail.markdown, settings.outputLanguage);
-      } else {
-        cards = scopedRecords.map(r => recordToArticleCard(r, settings.outputLanguage));
       }
     }
 
@@ -240,7 +237,7 @@ export const DailyContentView: React.FC<Props> = ({
         return false;
       }
       if (sectionFilter === "all") {
-        return settings.enabledSections.includes(c.section);
+        return c.section === null || settings.enabledSections.includes(c.section);
       }
       return c.section === sectionFilter;
     });
@@ -390,6 +387,8 @@ export const DailyContentView: React.FC<Props> = ({
                   onClick={() =>
                     exportRecordsFile(scopedRecords, "markdown", backendOnline, {
                       dates: checkedDates,
+                      section: sectionFilter,
+                      region: settings.defaultRegionScope,
                       groupByDate: true,
                       language: settings.outputLanguage,
                       auditDefaultExpanded: settings.auditDefaultExpanded
@@ -405,6 +404,8 @@ export const DailyContentView: React.FC<Props> = ({
                   onClick={() =>
                     exportRecordsFile(scopedRecords, "zip", backendOnline, {
                       dates: checkedDates,
+                      section: sectionFilter,
+                      region: settings.defaultRegionScope,
                       groupByDate: true,
                       includeAuditTrail: true
                     })
@@ -567,9 +568,9 @@ export const DailyContentView: React.FC<Props> = ({
                           <IconBook className="w-3.5 h-3.5" />
                         ) : card.section === "awards" ? (
                           <IconAward className="w-3.5 h-3.5" />
-                        ) : (
+                        ) : card.section === "github" ? (
                           <IconGithub className="w-3.5 h-3.5" />
-                        )}
+                        ) : null}
                         {sectionDisplayLabel(card.section, settings.outputLanguage)}
                       </span>
 

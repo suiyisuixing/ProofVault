@@ -120,7 +120,8 @@ def test_curation_refresh_delete_and_fts_consistency(client, seeded, repository)
     assert response.json()["curation"]["notes"] == ""
     domestic = seeded[0]
     domestic.name = "Proof index"
-    record = repository.upsert_project(domestic)
+    domestic.sources[0].quote = CN_QUOTE.replace("DocShield", domestic.name)
+    record = repository.upsert_project(domestic, captures={CN_URL: domestic.sources[0].quote})
     assert record.curation.rating == 5
     assert client.get(f"{API}/projects", params={"q": "DocShield"}).json()["total"] == 0
     assert client.get(f"{API}/projects", params={"q": "Proof index"}).json()["total"] == 1
@@ -183,7 +184,7 @@ def test_export_all_formats_keep_each_source_and_quote(client, seeded, format, s
         assert url in content
         assert quote in content
     if format == "markdown":
-        assert "| --- |" not in content and "<blockquote>" + CN_QUOTE in content
+        assert "| --- |" not in content and "  > " + CN_QUOTE in content
         assert f"]({CN_URL})" in content and "全国特等奖" in content and "Stars 3000" in content
     elif format == "csv":
         assert content.startswith("\ufeff")

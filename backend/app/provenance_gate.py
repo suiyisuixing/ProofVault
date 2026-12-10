@@ -10,7 +10,7 @@ from urllib.parse import SplitResult, urlsplit
 
 from app.config import get_data_dir
 from app.filesystem import exclusive_file_lock, write_json_atomically
-from app.schemas import IntelligenceRecord
+from app.schemas import IntelligenceRecord, SourceEvidence
 
 HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.I | re.ASCII)
 REPO_PART = re.compile(r"[a-z0-9_][a-z0-9._-]*", re.I | re.ASCII)
@@ -175,6 +175,31 @@ def metric_occurs(value: str, text: str) -> bool:
     return re.search(pattern, text) is not None
 
 
+def matching_source_texts(
+    source: SourceEvidence, snapshots: SnapshotStore, captures: Mapping[str, str] | None = None,
+    *, label: str = "source",
+) -> list[str]:
+    try:
+        validate_source_url(source.url)
+        parse_timestamp(source.fetched_at)
+    except (ValueError, OverflowError) as error:
+        raise ProvenanceError(f"{label} 的 URL 或 fetchedAt 无效（{error}）") from None
+    if not 200 <= source.http_code < 300 or not re.match(rf"^{source.http_code}\s+\S", source.status):
+        raise ProvenanceError(f"{label} 缺少与 HTTP 状态码一致的成功抓取状态")
+    if not 10 <= len(source.quote.strip()) <= 600:
+        raise ProvenanceError(f"{label}.quote 须为 10 至 600 字符的原文")
+    if source.snapshot_path != snapshots.path_for(source.url):
+        raise ProvenanceError(f"{label}.snapshotPath 与 URL 的 SHA-256 不符")
+    texts = [captures[source.url]] if captures is not None and source.url in captures else (
+        snapshots.read_captures(source.url)
+    )
+    quote = normalize_text(source.quote)
+    matching = [text for text in texts if quote in normalize_text(text)]
+    if not matching:
+        raise ProvenanceError(f"{label}.quote 在本地快照中未找到")
+    return matching
+
+
 def validate_record(
     record: IntelligenceRecord,
     snapshots: SnapshotStore,
@@ -192,28 +217,7 @@ def validate_record(
     verified_repos = set()
     for idx, source in enumerate(record.sources):
         label = f"sources[{idx}]"
-        try:
-            validate_source_url(source.url)
-            parse_timestamp(source.fetched_at)
-        except (ValueError, OverflowError) as error:
-            raise ProvenanceError(f"{label} 的 URL 或 fetchedAt 无效（{error}）") from None
-        if not 200 <= source.http_code < 300 or not re.match(
-            rf"^{source.http_code}\s+\S", source.status
-        ):
-            raise ProvenanceError(f"{label} 缺少与 HTTP 状态码一致的成功抓取状态")
-        if not 10 <= len(source.quote.strip()) <= 600:
-            raise ProvenanceError(f"{label}.quote 须为 10 至 600 字符的原文")
-        if source.snapshot_path != snapshots.path_for(source.url):
-            raise ProvenanceError(f"{label}.snapshotPath 与 URL 的 SHA-256 不符")
-
-        texts = [captures[source.url]] if captures is not None and source.url in captures else (
-            snapshots.read_captures(source.url)
-        )
-        quote = normalize_text(source.quote)
-        normalized = map(normalize_text, texts)
-        matching = [text for text in normalized if quote in text]
-        if not matching:
-            raise ProvenanceError(f"{label}.quote 在本地快照中未找到")
+        matching = list(map(normalize_text, matching_source_texts(source, snapshots, captures, label=label)))
         for metric_idx, value in metrics_by_source[idx]:
             matching = [text for text in matching if metric_occurs(value, text)]
             if not matching:

@@ -1,28 +1,33 @@
+from __future__ import annotations
+
 import json
 import re
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING
 
 import httpx
 
 from app.audit.models import AiAudit
 from app.audit.store import Redactor
 from app.config import Settings
-from app.editorial import editorial_record, supported_editorial
+from app.editorial import classified_record, editorial_record, numeric_values, source_assertions, supported_editorial
 from app.schemas import OutputLanguage
 from app.connectors.common import raw_metrics
 from app.extractor.providers import request_refinement
 from app.provenance_gate import (
-    ProvenanceError, SnapshotStore, compute_post_award_vitality, metric_occurs, normalize_text,
+    ProvenanceError, SnapshotStore, compute_post_award_vitality, matching_source_texts, metric_occurs, normalize_text,
     validate_record,
 )
 from app.schemas import AwardInfo, IntelligenceRecord, MetricItem, SourceEvidence
+
+if TYPE_CHECKING:
+    from app.extractor.providers import ProviderResponse
 
 AWARD_FIELDS = {
     "shortEvent": "short_event", "event": "event", "track": "track",
     "tier": "tier", "year": "year", "org": "org",
 }
-NUMBERS = re.compile(r"\d+(?:[.,]\d+)*(?:\s*[%％])?")
 SUMMARY_AWARD_WORDS = re.compile(r"特等奖|一等奖|二等奖|三等奖|金奖|银奖|铜奖|冠军|\bgrand prize\b|\bwinner\b", re.I)
 
 
@@ -30,7 +35,7 @@ def record_with_rule_metrics(record: IntelligenceRecord, captures: Mapping[str, 
     metrics = list(record.metrics)
     seen = {(item.label.casefold(), item.value) for item in metrics}
     for idx, source in enumerate(record.sources):
-        for label, value in raw_metrics(captures.get(source.url, "")):
+        for label, value in raw_metrics(source_assertions(captures.get(source.url, ""))):
             key = label.casefold(), value
             if key not in seen:
                 metrics.append(MetricItem(label=label, value=value, ref_idx=idx))
@@ -77,7 +82,7 @@ def bounded_context(record: IntelligenceRecord, texts: list[str]) -> str:
 
 
 def refine_metrics_and_quotes(
-    record: IntelligenceRecord, model: dict, texts: list[str],
+    record: IntelligenceRecord, model: dict, texts: list[str], assertions: list[str],
     audit: AiAudit | None = None,
 ) -> tuple[list[MetricItem], list[SourceEvidence]]:
     metrics = list(record.metrics)
@@ -98,7 +103,7 @@ def refine_metrics_and_quotes(
         idx = source_index(entry.get("refIdx"), len(texts))
         label = proposed_text(entry.get("label"), 120)
         value = proposed_text(entry.get("value"), 100)
-        if idx is None or not label or not value or not metric_occurs(value, texts[idx]):
+        if idx is None or not label or not value or not metric_occurs(value, assertions[idx]):
             if audit:
                 audit.rejected_hallucinations.append(
                     f"metrics[{number}]: {str(entry.get('value', ''))[:100]}（数值或出处未在快照原文命中）"
@@ -135,17 +140,18 @@ def refine_metrics_and_quotes(
     return metrics, sources
 
 
-def refine_prose(model: dict, field: str, texts: list[str], previous: str, limit: int) -> str:
+def refine_prose(model: dict, field: str, texts: list[str], assertions: list[str], previous: str, limit: int) -> str:
     text = proposed_text(model.get(field), limit)
     if not text:
         return previous
-    if any(text in original for original in texts):
+    if any(text in source for source in assertions):
         return text
     reference = checked_reference(model.get(f"{field}Evidence"), texts)
     if reference is None:
         return previous
-    anchor = reference[1]
-    if any(not metric_occurs(number[0], anchor) for number in NUMBERS.finditer(text)):
+    idx, original = reference
+    anchor = source_assertions(original)
+    if not anchor or numeric_values(text) - (numeric_values(anchor) & numeric_values(assertions[idx])):
         return previous
     if any(word[0].casefold() not in anchor.casefold() for word in SUMMARY_AWARD_WORDS.finditer(text)):
         return previous
@@ -196,22 +202,25 @@ def refine_record(
     snapshots: SnapshotStore,
     transport: httpx.BaseTransport | None = None,
     *, audit: AiAudit | None = None, language: OutputLanguage | None = None,
+    on_response: Callable[[ProviderResponse], None] | None = None,
 ) -> IntelligenceRecord:
     language = language or settings.output_language
-    record = editorial_record(record, language)
+    record = editorial_record(classified_record(record, snapshots, captures), language)
     if not settings.llm_configured:
         if audit:
             audit.note = "未调用模型，使用本地确定性规则和已核验原文。"
         return record
     # Only already verified source captures can enter the model context.
     validate_record(record, snapshots, captures)
-    texts = [normalize_text(captures.get(source.url, "")) for source in record.sources]
-    if not any(texts):
-        return record
-    context = Redactor(settings).text(bounded_context(record, texts))
+    source_texts = [captures[source.url] if source.url in captures else matching_source_texts(source, snapshots)[-1]
+                    for source in record.sources]
+    texts = list(map(normalize_text, source_texts))
+    assertions = list(map(source_assertions, source_texts))
+    redactor = Redactor(settings)
+    context = redactor.text(bounded_context(record, texts))
     result = request_refinement(
         settings, context, transport, on_attempt=audit.attempted_providers.append if audit else None,
-        language=language,
+        language=language, on_response=on_response,
     )
     if result is None:
         if audit and audit.attempted_providers:
@@ -219,8 +228,8 @@ def refine_record(
             audit.status = "fallback_rules"
             audit.note = "模型未返回可用 JSON，沿用原文规则。\n模型输入\n" + context
         return record
-    metrics, sources = refine_metrics_and_quotes(record, result, texts, audit)
-    award = refine_award(record.award, result.get("award"), texts)
+    metrics, sources = refine_metrics_and_quotes(record, result, texts, assertions, audit)
+    award = refine_award(record.award, result.get("award"), assertions) if record.award.tier else record.award
     github = record.github
     if github.url and award.year != record.award.year:
         active = compute_post_award_vitality(award.year, github.last_commit_iso)
@@ -228,8 +237,8 @@ def refine_record(
         if github.last_commit_iso:
             note = "最近提交符合赛后活跃口径" if active else "最近提交未达到赛后活跃阈值"
         github = github.model_copy(update={"post_award_active": active, "vitality_note": note})
-    summary = refine_prose(result, "summary", texts, record.summary, 220)
-    subtitle = refine_prose(result, "subtitle", texts, record.subtitle, 120)
+    summary = refine_prose(result, "summary", texts, assertions, record.summary, 220)
+    subtitle = refine_prose(result, "subtitle", texts, assertions, record.subtitle, 120)
     if audit:
         for name, retained in (("summary", summary), ("subtitle", subtitle)):
             proposed = result.get(name)
@@ -248,16 +257,13 @@ def refine_record(
                         audit.rejected_hallucinations.append(
                             f"award.{alias}: {proposed}（未命中对应快照或与已核验奖项不一致）"
                         )
-        audit.note = ("模型输入\n" + context + "\n模型输出\n" + json.dumps(result, ensure_ascii=False))
+        audit.note = "模型输入\n" + context + "\n模型输出\n" + redactor.text(json.dumps(result, ensure_ascii=False))
     refined = record.model_copy(update={
         "summary": summary, "subtitle": subtitle, "award": award, "github": github,
         "sources": sources, "metrics": metrics,
     })
-    proposed = result.get("editorialEvidence")
-    evidence = [match[1] for item in proposed[:8] if (match := checked_reference(item, texts))] if isinstance(proposed, list) else []
-    if editorial := supported_editorial(record, result, evidence, language):
+    if editorial := supported_editorial(record, result, source_texts, language):
         title, body = editorial
-        redactor = Redactor(settings)
         refined = refined.model_copy(update={"editorial_title": redactor.text(title), "editorial_body": redactor.text(body)})
         if audit:
             audit.accepted_fields.extend(("editorialTitle", "editorialBody"))

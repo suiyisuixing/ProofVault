@@ -127,8 +127,8 @@ def test_section_routes_only_to_requested_sources_and_region(monkeypatch, data_d
 
     def network(request):
         assert str(request.url) == url
-        return httpx.Response(200, html="<title>Proof workflow</title><main>Proof workflow 是可核验的技术作品，"
-                                         "在官方赛事公示中获一等奖，原文记录了项目公开成果。</main>")
+        return httpx.Response(200, html="<title>Proof workflow</title><main>Proof workflow 在官方赛事公示中获一等奖，"
+                                         "原文记录了项目公开成果。</main>")
 
     app = create_app(enable_scheduler=False, outbound_transport=httpx.MockTransport(network), schedule_clock=today)
     with TestClient(app) as client:
@@ -183,8 +183,8 @@ def test_default_radar_includes_new_papers_and_existing_boards(monkeypatch):
 
 
 @pytest.mark.parametrize(("language", "summary", "phrase", "heading"), [
-    ("zh", FACTS, "核验信息", "## 1. ["),
-    ("en", "原始赛事公示记录了项目名称和已验证的技术结论。", "linked competition source", "## 1. ["),
+    ("zh", FACTS, "准确率 94.2%", "## 1. ["),
+    ("en", "原始赛事公示记录了项目名称和已验证的技术结论。", "The original source states", "## 1. ["),
     ("original", FACTS, "open evaluation", "## 1. ["),
     ("original", "原始赛事公示记录了项目名称和已验证的技术结论。", "原始赛事公示", "## 1. ["),
 ])
@@ -203,7 +203,7 @@ def test_editorial_language_keeps_evidence_and_single_fold(language, summary, ph
         assert heading in md and f"]({url})" in md
         assert "<details>" in md and md.count("<details") == 1 and md.rstrip().endswith("</details>")
         assert "| --- |" not in md and summary in md.split("<details>", 1)[1]
-        assert detail["articles"][0]["paragraphs"][0] == record["editorialBody"]
+        assert "\n\n".join(detail["articles"][0]["paragraphs"]) == record["editorialBody"]
         assert client.put(f"{API}/settings", json={"auditDefaultExpanded": True}).status_code == 200
         changed = (data_dir / detail["mdPath"]).read_text()
         assert changed.count("<details open>") == 1

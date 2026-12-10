@@ -152,7 +152,7 @@ def test_dedicated_model_client_proxy_routing_and_no_environment(monkeypatch, ur
     def spy(**params):
         assert params["proxy"] == ("http://127.0.0.1:7890" if expects_proxy else None)
         assert params["follow_redirects"] is False and params["trust_env"] is False
-        assert params["timeout"] == 20
+        assert params["timeout"] == 60
         return original(transport=httpx.MockTransport(handler), follow_redirects=False)
 
     monkeypatch.setattr("app.extractor.providers.httpx.Client", spy)
@@ -231,7 +231,7 @@ def test_quote_must_still_cover_existing_metrics_and_awards_require_evidence(evi
     }
     transport = httpx.MockTransport(lambda req: responses(req, result))
     refined = refine_record(record, captures, credentials(), snapshots, transport)
-    assert refined.award == AwardInfo()
+    assert refined.award == AwardInfo(tier="全国一等奖")
     assert len(refined.metrics) == 2 and refined.sources[0].quote == ORIGINAL_QUOTE
     validate_record(refined, snapshots, captures)
 
@@ -355,4 +355,4 @@ def test_configured_model_ids_and_legacy_model_rejection_use_the_same_failover()
     assert request_refinement(
         credentials("deepseek_only", deepseekModel="deepseek-flash"), '{"sources":[]}', transport,
     ) == {"metrics": []}
-    assert seen == ["deepseek-chat", "gemini-3.5-flash-lite", "deepseek-flash"]
+    assert seen == ["deepseek-chat", "deepseek-chat", "gemini-3.5-flash-lite", "deepseek-flash"]

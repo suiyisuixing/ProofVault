@@ -114,14 +114,15 @@ def devpost_article(document: FetchedDocument) -> Article:
             article.name = name[:160]
     prize_text = badge.get_text(" ", strip=True) if badge else ""
     event_text = event.get_text(" ", strip=True) if event else ""
-    if (prize_text and WINNER.search(prize_text)) or event_text:
-        award_text = "\n".join(filter(None, (article.name, event_text, prize_text)))
+    tier = normalize_text(prize_text)[:180] if WINNER.search(prize_text) else ""
+    if tier:
+        award_text = "\n".join((article.name, event_text, prize_text))
         current = article.evidence[0]
         text = current.text + "\n\n" + award_text
         article.evidence[0] = capture(
             document, current.source.title, text, quote=award_text if len(normalize_text(award_text)) >= 10 else current.source.quote, metrics=current.metrics
         )
-        tier = normalize_text(prize_text)[:180] if WINNER.search(prize_text) else ""
+    if tier or event_text:
         article.award = AwardInfo(short_event=event_text, event=event_text, tier=tier)
     article.links = list(dict.fromkeys([*article.links, *project_links(document, article.summary)]))
     return article

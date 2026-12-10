@@ -11,7 +11,7 @@ from app.config import SettingsStore
 from app.connectors.papers import version_number
 from app.db.database import Database
 from app.db.entity_merge import combine_project, project_name_key, project_repo_key
-from app.editorial import record_section
+from app.editorial import classified_record
 from app.leaderboard.store import observe_project
 from app.local_time import system_zone
 from app.obsidian.service import Obsidian
@@ -67,7 +67,7 @@ class Repository:
         self.clock = clock or (lambda: datetime.now(zone))
         self.settings = settings or SettingsStore(db.path.parent)
         self.audit = AuditStore(db, self.clock)
-        self.archives = Archives(self.audit, self.settings)
+        self.archives = Archives(self.audit, self.settings, self.snapshots)
         self.obsidian = Obsidian(self.archives)
 
     def finish_archives(self, job_id: str, *, success: bool) -> None:
@@ -148,8 +148,10 @@ class Repository:
                 (record.id, incoming_repo, incoming_repo, incoming_name, incoming_name),
             ).fetchall()
             if separate_section:
+                record = classified_record(record, self.snapshots, captures)
                 rows = [row for row in rows if row["id"] == record.id or
-                        record_section(IntelligenceRecord.model_validate_json(row["record_json"])) == record.section]
+                        classified_record(IntelligenceRecord.model_validate_json(row["record_json"]),
+                                          self.snapshots).section == record.section]
             known = {row["repo_key"] for row in rows if row["repo_key"]}
             matches = [
                 row for row in rows
@@ -229,6 +231,7 @@ class Repository:
     def _write_project(
         self, db: sqlite3.Connection, record: IntelligenceRecord, exact_award_date: str | None,
     ) -> IntelligenceRecord:
+        record = classified_record(record, self.snapshots)
         now = self.clock().astimezone(UTC)
         stamp = iso_utc(now)
         github = self._verified_telemetry(record.github, exact_award_date or record.award.year, now)
@@ -314,9 +317,6 @@ class Repository:
         params: list[str] = []
         where_dates = ""
         date_args: tuple[str, ...] = ()
-        if section != "all":
-            conditions.append("pv_section(record_json) = ?")
-            params.append(section)
         if dates:
             where_dates = """(pv_local_date(updated_at) IN (SELECT value FROM json_each(?))
                 OR pv_local_date(json_extract(record_json, '$.createdAt')) IN (SELECT value FROM json_each(?))
@@ -344,10 +344,6 @@ class Repository:
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
 
         with self.db.transaction() as db:
-            if section != "all":
-                db.create_function("pv_section", 1,
-                                   lambda data: record_section(IntelligenceRecord.model_validate_json(data)),
-                                   deterministic=True)
             if dates:
                 db.create_function("pv_local_date", 1, self.local_day)
             rows = db.execute(
@@ -365,7 +361,9 @@ class Repository:
                 """,
                 (ALL_TOPICS, *date_args),
             ).fetchall()
-        items = [IntelligenceRecord.model_validate_json(row[0]) for row in rows]
+        items = [classified_record(IntelligenceRecord.model_validate_json(row[0]), self.snapshots) for row in rows]
+        if section != "all":
+            items = [item for item in items if item.section == section]
         return ProjectsResponse(
             items=items,
             total=len(items),
@@ -379,7 +377,7 @@ class Repository:
             row = db.execute(
                 "SELECT record_json FROM projects WHERE id = ?", (project_id,)
             ).fetchone()
-        return IntelligenceRecord.model_validate_json(row[0]) if row else None
+        return classified_record(IntelligenceRecord.model_validate_json(row[0]), self.snapshots) if row else None
 
     def patch_curation(self, project_id: str, patch: CurationPatch) -> IntelligenceRecord | None:
         changes = patch.model_dump(exclude_unset=True, exclude_none=True)
@@ -398,7 +396,7 @@ class Repository:
                     "UPDATE projects SET record_json = ?, updated_at = ? WHERE id = ?",
                     (record.model_dump_json(by_alias=True), record.updated_at, project_id),
                 )
-            return record
+            return classified_record(record, self.snapshots)
 
     def delete_project(self, project_id: str) -> bool:
         with self.db.transaction(write=True) as db:
@@ -418,7 +416,7 @@ class Repository:
                 ).fetchall()
             else:
                 rows = db.execute("SELECT record_json FROM projects ORDER BY updated_at DESC, id").fetchall()
-        return [IntelligenceRecord.model_validate_json(row[0]) for row in rows]
+        return [classified_record(IntelligenceRecord.model_validate_json(row[0]), self.snapshots) for row in rows]
 
     def list_schedules(self) -> list[ScheduleRule]:
         with self.db.transaction() as db:
