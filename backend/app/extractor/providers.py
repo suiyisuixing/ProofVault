@@ -282,8 +282,9 @@ def completion_text(provider: str, document: dict) -> tuple[str | None, str]:
 def complete_with_compatibility(
     *, provider: str, model: str, url: str, headers: dict[str, str], payload: dict, fallback: dict,
     settings: Settings, transport: httpx.BaseTransport | None, on_response: Callable[[ProviderResponse], None] | None,
+    timeout_floor: int = 0,
 ) -> str | None:
-    timeout = max(settings.request_timeout_sec, 90 if REASONING_MODEL.search(model) else 60)
+    timeout = max(settings.request_timeout_sec, timeout_floor, 90 if REASONING_MODEL.search(model) else 60)
     for index, body in enumerate((payload, fallback)):
         reply = read_model_json(
             url=url, headers=headers, payload=body, settings=settings, transport=transport,
@@ -325,12 +326,18 @@ def openai_completion(
         "temperature": 0.1,
         "max_tokens": maximum,
     }
+    endpoint = urlsplit(base)
+    official_pro = (provider == "deepseek" and model == "deepseek-v4-pro"
+                    and endpoint.scheme == "https" and endpoint.hostname == "api.deepseek.com")
+    if official_pro:
+        # A live request exhausted all 8192 tokens on reasoning before emitting the JSON.
+        body.update(reasoning_effort="low", max_tokens=12288)
     return complete_with_compatibility(
         provider=provider, model=model,
         url=base.rstrip("/") + "/chat/completions",
         headers={"Authorization": f"Bearer {key}"} if key else {},
         payload={**body, "response_format": {"type": "json_object"}}, fallback=body,
-        settings=settings, transport=transport, on_response=on_response,
+        settings=settings, transport=transport, on_response=on_response, timeout_floor=150 if official_pro else 0,
     )
 
 

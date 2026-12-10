@@ -133,11 +133,16 @@ def test_gemini_schema_retry_keeps_json_mode_and_accounts_for_thought_tokens():
 
 
 @pytest.mark.parametrize(("name", "configured_timeout", "expected"), [
-    ("deepseek-flash", 20, 60), ("deepseek-v4-pro", 20, 90), ("deepseek-reasoner", 110, 110),
+    ("deepseek-flash", 20, 60), ("deepseek-v4-pro", 20, 150), ("deepseek-reasoner", 110, 110),
 ])
 def test_model_deadlines_respect_provider_floor_and_higher_saved_timeout(name, configured_timeout, expected):
     def handle(request):
         assert request.extensions["timeout"]["read"] == expected
+        payload = json.loads(request.content)
+        if name == "deepseek-v4-pro":
+            assert payload["max_tokens"] == 12288 and payload["reasoning_effort"] == "low"
+        else:
+            assert "reasoning_effort" not in payload
         return httpx.Response(200, json=completion())
 
     assert providers.request_refinement(
