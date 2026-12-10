@@ -3,7 +3,11 @@ from collections.abc import Mapping
 from html import unescape
 
 from app.award_evidence import verified_award
-from app.provenance_gate import ProvenanceError, SnapshotStore, metric_occurs, normalize_text, repo_identity, validate_source_url
+from app.connectors.common import ENGLISH_METRIC_LABEL, embedded_metric_only
+from app.provenance_gate import (
+    ProvenanceError, SnapshotStore, matching_source_texts, metric_occurs, normalize_text, repo_identity,
+    validate_source_url,
+)
 from app.schemas import AwardInfo, IntelligenceRecord, OutputLanguage
 
 SECTION_NAMES = {
@@ -76,11 +80,25 @@ def classified_record(
             valid_article_url(source.url) and repo_identity(source.url) for source in record.sources
         )
         section = "github" if repository else None
-    if (section, award) == (record.section, record.award):
+    texts_by_source: dict[int, list[str]] = {}
+    metrics = []
+    for metric in record.metrics:
+        index = metric.ref_idx
+        if ENGLISH_METRIC_LABEL.fullmatch(metric.label) and 0 <= index < len(record.sources):
+            if index not in texts_by_source:
+                try:
+                    originals = matching_source_texts(record.sources[index], snapshots, captures)
+                except ProvenanceError:
+                    originals = []
+                texts_by_source[index] = list(map(normalize_text, originals))
+            if embedded_metric_only(metric.label, metric.value, texts_by_source[index]):
+                continue
+        metrics.append(metric)
+    if (section, award, metrics) == (record.section, record.award, record.metrics):
         return record
-    classified = record.model_copy(update={"section": section, "award": award})
+    classified = record.model_copy(update={"section": section, "award": award, "metrics": metrics})
     changes_award = award != record.award or (record.section == "awards" and section != "awards")
-    if changes_award and (record.editorial_title or record.editorial_body):
+    if (changes_award or metrics != record.metrics) and (record.editorial_title or record.editorial_body):
         return editorial_record(classified, record.output_language or "zh")
     return classified
 

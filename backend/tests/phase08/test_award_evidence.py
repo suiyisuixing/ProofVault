@@ -12,6 +12,7 @@ from app.audit.store import Redactor, RunProject, url_key
 from app.award_evidence import verified_award
 from app.connectors.common import Candidate, capture
 from app.connectors.global_sources.devpost_community_connector import devpost_article
+from app.db.database import ARCHIVE_FORMAT_VERSION
 from app.fetching import open_fetcher
 from app.main import create_app
 from app.obsidian.service import INDEX, MARKER
@@ -253,7 +254,7 @@ def test_legacy_classification_rebuilds_award_chapters_and_vault_without_deletin
         with repository.db.transaction() as db:
             assert db.execute("SELECT id, record_json FROM projects ORDER BY id").fetchall() == original_projects
             assert db.execute("SELECT * FROM archive_run_projects ORDER BY project_id").fetchall() == original_history
-            assert db.execute("SELECT 1 FROM archive_format WHERE version = 4").fetchone()
+            assert db.execute("SELECT 1 FROM archive_format WHERE version = ?", (ARCHIVE_FORMAT_VERSION,)).fetchone()
             assert not db.execute("SELECT 1 FROM archive_dirty").fetchone()
         assert {path: path.read_bytes() for path in original_snapshots} == original_snapshots
 

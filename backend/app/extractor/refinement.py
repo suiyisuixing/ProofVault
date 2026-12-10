@@ -13,7 +13,7 @@ from app.audit.store import Redactor
 from app.config import Settings
 from app.editorial import classified_record, editorial_record, numeric_values, source_assertions, supported_editorial
 from app.schemas import OutputLanguage
-from app.connectors.common import raw_metrics
+from app.connectors.common import embedded_metric_only, raw_metrics
 from app.extractor.providers import request_refinement
 from app.provenance_gate import (
     ProvenanceError, SnapshotStore, compute_post_award_vitality, matching_source_texts, metric_occurs, normalize_text,
@@ -103,7 +103,8 @@ def refine_metrics_and_quotes(
         idx = source_index(entry.get("refIdx"), len(texts))
         label = proposed_text(entry.get("label"), 120)
         value = proposed_text(entry.get("value"), 100)
-        if idx is None or not label or not value or not metric_occurs(value, assertions[idx]):
+        if (idx is None or not label or not value or not metric_occurs(value, assertions[idx])
+                or embedded_metric_only(label, value, [assertions[idx]])):
             if audit:
                 audit.rejected_hallucinations.append(
                     f"metrics[{number}]: {str(entry.get('value', ''))[:100]}（数值或出处未在快照原文命中）"

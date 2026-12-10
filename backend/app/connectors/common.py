@@ -10,12 +10,17 @@ from app.manual_ingest import make_evidence
 from app.provenance_gate import metric_occurs, normalize_text
 from app.schemas import AwardInfo, SourceEvidence
 
+ENGLISH_METRIC = r"F1(?:[- ]score)?|accuracy|precision|recall|latency|throughput"
+CHINESE_METRIC = r"准确率|召回率|精确率|延迟|吞吐量"
+METRIC_SEPARATOR = r"\s*(?:score\s*)?(?:[:：=]|为|达到|of\b|is\b|was\b)?\s*"
+WORD_BEFORE = r"(?<![A-Za-z0-9_])"
+WORD_AFTER = r"(?![A-Za-z0-9_])"
 METRIC_PATTERN = re.compile(
-    r"(?P<label>F1(?:[- ]score)?|accuracy|precision|recall|latency|throughput|准确率|召回率|精确率|延迟|吞吐量)"
-    r"\s*(?:score\s*)?(?:[:：=]|为|达到|of\b|is\b|was\b)?\s*"
-    r"(?P<value>\d+(?:\.\d+)?(?:\s*(?:%|％|ms\b|s\b|秒|毫秒|x\b|倍))?)(?!\d|\.\d)",
+    rf"(?P<label>{WORD_BEFORE}(?:{ENGLISH_METRIC}){WORD_AFTER}|{CHINESE_METRIC}){METRIC_SEPARATOR}"
+    r"(?P<value>\d+(?:\.\d+)?(?:\s*(?:%|％|ms|s|秒|毫秒|x|倍))?)(?![A-Za-z0-9_%％]|[.,]\d)",
     re.I,
 )
+ENGLISH_METRIC_LABEL = re.compile(ENGLISH_METRIC, re.I)
 
 
 @dataclass(frozen=True)
@@ -75,6 +80,16 @@ def raw_metrics(text: str) -> tuple[tuple[str, str], ...]:
         if len(found) == 12:
             break
     return tuple(found)
+
+
+def embedded_metric_only(label: str, value: str, texts: list[str]) -> bool:
+    """Identify an apparent English metric assembled by the former, unbounded pattern."""
+    if not ENGLISH_METRIC_LABEL.fullmatch(label):
+        return False
+    literal_label = re.escape(label)
+    standalone = re.compile(rf"{WORD_BEFORE}{literal_label}{WORD_AFTER}", re.I)
+    alleged_pair = re.compile(rf"{literal_label}{METRIC_SEPARATOR}{re.escape(value)}(?!\d|[.,]\d)", re.I)
+    return not any(standalone.search(text) for text in texts) and any(alleged_pair.search(text) for text in texts)
 
 
 def capture(

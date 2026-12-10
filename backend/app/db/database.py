@@ -143,7 +143,8 @@ CREATE TABLE IF NOT EXISTS github_leaderboard_cache (
 COMMIT;
 """
 
-CONTENT_SCHEMA = """
+ARCHIVE_FORMAT_VERSION = 5
+CONTENT_SCHEMA = f"""
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS collect_job_options (
     job_id TEXT PRIMARY KEY NOT NULL REFERENCES collect_jobs(job_id) ON DELETE CASCADE,
@@ -152,8 +153,8 @@ CREATE TABLE IF NOT EXISTS collect_job_options (
 CREATE TABLE IF NOT EXISTS archive_format (version INTEGER PRIMARY KEY);
 INSERT OR IGNORE INTO archive_dirty(local_date)
     SELECT DISTINCT local_date FROM archive_run_projects
-    WHERE NOT EXISTS(SELECT 1 FROM archive_format WHERE version = 4);
-INSERT OR IGNORE INTO archive_format(version) VALUES (4);
+    WHERE NOT EXISTS(SELECT 1 FROM archive_format WHERE version = {ARCHIVE_FORMAT_VERSION});
+INSERT OR IGNORE INTO archive_format(version) VALUES ({ARCHIVE_FORMAT_VERSION});
 COMMIT;
 """
 
