@@ -8,6 +8,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -340,6 +341,8 @@ def test_cached_verified_file_survives_restart_and_install_rechecks(monkeypatch,
     from app.updater import install
 
     commands = []
+    # Exercise the macOS installer boundary without changing the test process's platform.
+    monkeypatch.setattr(install, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(install, "checked_command", lambda args, *_, **__: commands.append(args))
     network = ReleaseServer()
     with TestClient(app_with(network)) as client:
@@ -354,7 +357,9 @@ def test_cached_verified_file_survives_restart_and_install_rechecks(monkeypatch,
         assert cached["state"] == "downloaded" and cached["sha256Verified"]
         assert len(network.calls) == count + 2
         assert cached["downloadedPath"] == original["downloadedPath"]
-        result = client.post(f"{UPDATE}/install").json()
+        response = client.post(f"{UPDATE}/install")
+        assert response.status_code == 200
+        result = response.json()
         assert result["mode"] == "pkg_installer" and result["ok"] and not result["shouldQuitApp"]
         assert commands == [["/usr/bin/open", Path(cached["downloadedPath"])]]
         Path(cached["downloadedPath"]).write_bytes(b"not the release")

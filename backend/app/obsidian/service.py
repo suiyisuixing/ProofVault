@@ -98,7 +98,7 @@ def managed_header(path: Path) -> str:
     except FileNotFoundError:
         return ""
     with os.fdopen(fd, "rb") as stream:
-        content = stream.read(512).decode("utf-8", errors="replace")
+        content = stream.read(512).decode("utf-8", errors="replace").replace("\r\n", "\n")
     return content if content.startswith(MARKER) else ""
 
 

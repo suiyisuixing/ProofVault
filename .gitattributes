@@ -1,0 +1,2 @@
+# Frozen evidence filenames are SHA-256 digests of the exact file bytes.
+backend/app/workspace/example_evidence/*.bin -text

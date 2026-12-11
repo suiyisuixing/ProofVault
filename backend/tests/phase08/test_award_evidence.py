@@ -235,7 +235,8 @@ def test_legacy_classification_rebuilds_award_chapters_and_vault_without_deletin
     obsolete_note = award_dir / f"{empty_day}_比赛获奖.md"
     user_note = award_dir / f"{personal_day}_比赛获奖.md"
     for path in (mixed_note, obsolete_note):
-        path.write_text(MARKER + "---\n\n旧版误归类 百度AI开放平台\n", encoding="utf-8")
+        # Exercise notes written by Windows editors even on macOS and Linux.
+        path.write_text(MARKER + "---\n\n旧版误归类 百度AI开放平台\n", encoding="utf-8", newline="\r\n")
     user_note.write_text("# 用户自己创建的笔记\n", encoding="utf-8")
     original_snapshots = {path: path.read_bytes() for folder in ("snapshots", "audit_snapshots")
                           for path in (data_dir / folder).glob("*.json")}

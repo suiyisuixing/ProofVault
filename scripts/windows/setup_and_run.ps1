@@ -107,8 +107,8 @@ $values = @{
     PROOFVAULT_PORT = [string] $Port
     PROOFVAULT_WEB_DIR = Join-Path $frontend 'dist'
     PROOFVAULT_LAUNCH_ID = $launch
-    PROOFVAULT_VERSION = '0.1'
-    PROOFVAULT_RELEASE_CHANNEL = 'trial'
+    PROOFVAULT_VERSION = $null
+    PROOFVAULT_RELEASE_CHANNEL = 'stable'
     PYTHONUTF8 = '1'
 }
 $previous = @{}
@@ -163,6 +163,11 @@ try {
         throw 'The ProofVault engine did not become ready. See the engine output above.'
     }
     if ($SmokeTest) {
+        $health = $http.GetStringAsync("$base/api/v1/health").GetAwaiter().GetResult() | ConvertFrom-Json
+        $releaseChannel = $health.PSObject.Properties['releaseChannel']
+        if ($health.version -notmatch '^\d+\.\d+\.\d+$' -or ($releaseChannel -and $releaseChannel.Value -ne 'stable')) {
+            throw 'Smoke test did not start the stable ProofVault version.'
+        }
         $html = $http.GetStringAsync("$base/").GetAwaiter().GetResult()
         if ($html -notmatch 'id="root"') {
             throw 'Smoke test could not load the built frontend.'
@@ -177,7 +182,7 @@ try {
         if ($null -eq $watchlist.PSObject.Properties['items']) {
             throw 'Smoke test did not receive the diligence watchlist.'
         }
-        Write-Host "Smoke test passed at $base (Crawl4AI $($research.sources.crawl4ai.status), WeWe-RSS $($research.sources.weweRss.status))."
+        Write-Host "ProofVault v$($health.version) smoke test passed at $base (Crawl4AI $($research.sources.crawl4ai.status), WeWe-RSS $($research.sources.weweRss.status))."
         return
     }
     $setupUrl = "$base/?settings=api"

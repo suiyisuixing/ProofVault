@@ -86,6 +86,7 @@ def test_cli_web_dir_override_and_parent_loss(web, tmp_path):
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     state = tmp_path / "child.pid"
+    log_path = state.with_suffix(".log")
     launcher = """
 import os, subprocess, sys
 from pathlib import Path
@@ -96,24 +97,28 @@ with open(Path(state).with_suffix(".log"), "w") as log:
     Path(state).write_text(str(child.pid))
     child.wait()
 """
-    env = os.environ | {"PROOFVAULT_WEB_DIR": str(tmp_path / "invalid-env-path"), "PROOFVAULT_PORT": "12"}
+    env = os.environ | {
+        "PROOFVAULT_WEB_DIR": str(tmp_path / "invalid-env-path"),
+        "PROOFVAULT_PORT": "12",
+        "PYTHONIOENCODING": "utf-8",
+    }
     owner = subprocess.Popen([sys.executable, "-c", launcher, str(ENTRY), str(port), str(web), str(state)],
                              cwd=tmp_path, env=env)
     child = None
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=0.25, trust_env=False) as client:
-            deadline = monotonic() + 6
-            while monotonic() < deadline:
+            deadline = monotonic() + 12
+            while owner.poll() is None and monotonic() < deadline:
                 try:
                     health = client.get("/api/v1/health")
                     break
-                except (httpx.ConnectError, httpx.ReadTimeout):
-                    if owner.poll() is not None:
-                        pytest.fail(state.with_suffix(".log").read_text())
+                except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout):
                     sleep(0.025)
             else:
-                pytest.fail("engine startup deadline exceeded")
+                output = log_path.read_text(encoding="utf-8") if log_path.is_file() else ""
+                pytest.fail(f"engine failed to start (launcher exit code {owner.poll()}):\n{output}")
             child = int(state.read_text())
+            assert health.status_code == 200
             assert health.json()["activeSchedulesCount"] == 1
             assert "<title>App live</title>" in client.get("/").text
             started = monotonic()
@@ -125,7 +130,7 @@ with open(Path(state).with_suffix(".log"), "w") as log:
                 sleep(0.015)
             else:
                 pytest.fail("orphan engine still exists after 3 seconds")
-            with pytest.raises(httpx.ConnectError):
+            with pytest.raises((httpx.ConnectError, httpx.ConnectTimeout)):
                 client.get("/api/v1/health")
     finally:
         if owner.poll() is None:

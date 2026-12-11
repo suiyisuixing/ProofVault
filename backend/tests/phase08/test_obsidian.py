@@ -1,4 +1,5 @@
 from datetime import datetime
+import os
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -23,7 +24,9 @@ def time_at(day):
 
 
 def test_manual_ingest_syncs_frontmatter_and_incrementally_indexes_multiple_days(tmp_path):
-    folder = tmp_path / '研究笔记 "Vault"'
+    # Windows forbids double quotes in names but accepts apostrophes and #,
+    # which still exercise special-character escaping in the Obsidian URI.
+    folder = tmp_path / ("研究笔记 # 'Vault'" if os.name == "nt" else '研究笔记 "Vault"')
     folder.mkdir()
     now = [time_at(NOTE_DAY)]
     app = create_app(enable_scheduler=False, outbound_transport=httpx.MockTransport(content), schedule_clock=lambda: now[0])
@@ -38,7 +41,7 @@ def test_manual_ingest_syncs_frontmatter_and_incrementally_indexes_multiple_days
         assert manual.status_code == 200
         target = folder / "知识库" / "ProofVault"
         doc = target / "每日内容" / "2026-12" / f"{NOTE_DAY}.md"
-        evidence = doc.read_text()
+        evidence = doc.read_text(encoding="utf-8")
         assert evidence.startswith("---\ngenerated_by: ProofVault\n")
         assert all(value in evidence for value in (
             f"date: {NOTE_DAY}", "region: cn", "language: original", 'sections: ["awards"]',
@@ -47,7 +50,7 @@ def test_manual_ingest_syncs_frontmatter_and_incrementally_indexes_multiple_days
         assert (target / "比赛获奖" / f"{NOTE_DAY}_比赛获奖.md").is_file()
         assert not (target / "论文迭代").exists()
         index = target / INDEX
-        assert f"[[知识库/ProofVault/每日内容/2026-12/{NOTE_DAY}|每日内容]]" in index.read_text()
+        assert f"[[知识库/ProofVault/每日内容/2026-12/{NOTE_DAY}|每日内容]]" in index.read_text(encoding="utf-8")
 
         now[0] = time_at("2026-12-11")
         manual = client.post(f"{API}/projects/manual", json={"url": "https://www.pku.edu.cn/paper-event/day-two"})
@@ -55,7 +58,8 @@ def test_manual_ingest_syncs_frontmatter_and_incrementally_indexes_multiple_days
         result = client.post(f"{API}/obsidian/sync", json={"dates": ["2026-12-11"]}).json()
         assert result["ok"] and result["syncedFilesCount"] == 3
         assert parse_qs(urlsplit(result["obsidianUri"]).query)["path"] == [str(index)]
-        assert NOTE_DAY in index.read_text() and "2026-12-11" in index.read_text()
+        index_text = index.read_text(encoding="utf-8")
+        assert NOTE_DAY in index_text and "2026-12-11" in index_text
         status = client.get(f"{API}/obsidian/status").json()
         assert status["vaultExists"] and status["enabled"] and status["syncedFilesCount"] == 5
         assert status["lastSyncedAt"] == result["syncedAt"] == "2026-12-11 20:30:45"

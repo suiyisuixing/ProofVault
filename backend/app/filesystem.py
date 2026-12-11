@@ -34,7 +34,7 @@ def open_regular_file(path: Path, flags: int, mode: int = 0o600) -> int:
 
 def protect_private_file(fd: int) -> None:
     # Windows data inherits the current user's profile directory ACL.
-    if hasattr(os, "fchmod"):
+    if os.name == "posix":
         os.fchmod(fd, 0o600)
 
 
