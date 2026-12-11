@@ -1,3 +1,6 @@
+import type { ResearchCategory } from "./workspace";
+import type { ProjectEvidenceFields } from "./research";
+
 export type RegionScope = "all" | "cn" | "global";
 export type CollectionMode = "radar" | "topic" | "target";
 export type ContentSection = "all" | "papers" | "awards" | "github";
@@ -5,6 +8,7 @@ export type ConcreteSection = "papers" | "awards" | "github";
 export type OutputLanguage = "zh" | "en" | "original";
 
 export type ViewLayout =
+  | "diligence"
   | "daily"
   | "ledger"
   | "leaderboard"
@@ -109,7 +113,8 @@ export interface CurationInfo {
   tags: string[];
 }
 
-export interface IntelligenceRecord {
+export interface IntelligenceRecord extends ProjectEvidenceFields {
+  researchCategory?: ResearchCategory;
   id: string;
   section?: ConcreteSection | null;
   outputLanguage?: OutputLanguage;
@@ -139,7 +144,8 @@ export interface DailyArticleLink {
   domain?: string;
 }
 
-export interface DailyArticleCard {
+export interface DailyArticleCard extends ProjectEvidenceFields {
+  researchCategory?: ResearchCategory;
   id: string;
   section: ConcreteSection | null;
   sectionLabel: string;
@@ -166,6 +172,7 @@ export interface ProjectsListResponse {
 }
 
 export interface LiveSearchItem {
+  researchCategory?: ResearchCategory;
   id: string;
   origin: "local_vault" | "live_web";
   inVaultProjectId: string;
@@ -198,6 +205,7 @@ export interface ScheduleRule {
   cronExpr: string;
   enabled: boolean;
   lastRunAt: string;
+  lastSuccessAt?: string;
   nextRunAt: string;
 }
 

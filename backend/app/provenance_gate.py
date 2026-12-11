@@ -4,12 +4,13 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Mapping
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
+from app.analytics.award_state import assess_vitality
 from app.config import get_data_dir
-from app.filesystem import exclusive_file_lock, write_json_atomically
+from app.filesystem import exclusive_file_lock, write_bytes_atomically, write_json_atomically
 from app.schemas import IntelligenceRecord, SourceEvidence
 
 HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.I | re.ASCII)
@@ -116,32 +117,13 @@ def compute_post_award_vitality(
     last_commit_iso: str,
     *,
     now: datetime | None = None,
+    repository_verified: bool = False,
 ) -> bool:
-    try:
-        commit = parse_timestamp(last_commit_iso)
-    except (ValueError, OverflowError):
-        return False
-    current = now or datetime.now(UTC)
-    current = current.replace(tzinfo=current.tzinfo or UTC)
-    age = current - commit
-    if age < timedelta(0):
-        return False
-    if age <= timedelta(days=90):
-        return True
-    try:
-        if isinstance(award_year_or_date, datetime):
-            award = award_year_or_date
-        elif isinstance(award_year_or_date, date):
-            award = datetime.combine(award_year_or_date, datetime.min.time())
-        elif str(award_year_or_date).isdigit() and len(str(award_year_or_date)) == 4:
-            # The latest possible award date gives a conservative result for a year alone.
-            award = datetime(int(award_year_or_date), 12, 31)
-        else:
-            award = datetime.fromisoformat(str(award_year_or_date))
-    except ValueError:
-        return False
-    award = award.replace(tzinfo=award.tzinfo or UTC)
-    return commit - award > timedelta(days=30)
+    return assess_vitality(
+        repository_found=repository_verified, repository_verified=repository_verified,
+        award_date=str(award_year_or_date or ""), last_activity_at=last_commit_iso,
+        observed_at=now or datetime.now(UTC),
+    ) == "confirmed_post_award_active"
 
 
 def sha256_text(text: str) -> str:
@@ -184,6 +166,39 @@ class SnapshotStore:
                 write_json_atomically(path, [*captures, raw_text])
         return relative_path
 
+    def save_blob(self, body: bytes) -> str:
+        if not body or len(body) > 20 * 1024 * 1024:
+            raise ProvenanceError("原始附件或网页为空，或超出 20 MiB 快照上限")
+        digest = hashlib.sha256(body).hexdigest()
+        path = self._blob_path(digest)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with exclusive_file_lock(path.parent / ".snapshots.lock"):
+            if self.read_blob(digest) is None:
+                write_bytes_atomically(path, body)
+        return digest
+
+    def _blob_path(self, digest: str) -> Path:
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ProvenanceError("原始快照 SHA-256 无效")
+        root = self.data_dir / "snapshots"
+        folder = root / "raw"
+        path = folder / f"{digest}.bin"
+        if any(candidate.is_symlink() for candidate in (root, folder, path)):
+            raise ProvenanceError("原始快照路径包含符号链接")
+        return path
+
+    def read_blob(self, digest: str) -> bytes | None:
+        path = self._blob_path(digest)
+        try:
+            if path.stat().st_size > 20 * 1024 * 1024:
+                raise ProvenanceError("原始快照超出有效大小")
+            body = path.read_bytes()
+        except FileNotFoundError:
+            return None
+        if hashlib.sha256(body).hexdigest() != digest:
+            raise ProvenanceError("原始快照的 SHA-256 不一致")
+        return body
+
 
 def save_snapshot(url: str, raw_text: str) -> str:
     return SnapshotStore(get_data_dir()).save_snapshot(url, raw_text)
@@ -216,6 +231,8 @@ def matching_source_texts(
         raise ProvenanceError(f"{label}.quote 须为 10 至 600 字符的原文")
     if source.snapshot_path != snapshots.path_for(source.url):
         raise ProvenanceError(f"{label}.snapshotPath 与 URL 的 SHA-256 不符")
+    if source.raw_sha256 and snapshots.read_blob(source.raw_sha256) is None:
+        raise ProvenanceError(f"{label} 的原始快照缺失")
     texts = [captures[source.url]] if captures is not None and source.url in captures else (
         snapshots.read_captures(source.url)
     )

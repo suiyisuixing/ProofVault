@@ -1,13 +1,13 @@
 import re
-from typing import Literal
+from typing import Literal, TypeAlias
 
 from pydantic import field_validator
 
 from app.schemas import AutoRefreshMinutes, WireModel
 
-type Board = Literal["total_stars", "star_growth"]
-type BoardSource = Literal["live", "tracked"]
-type Window = Literal["daily", "weekly", "monthly"]
+Board: TypeAlias = Literal["total_stars", "star_growth"]
+BoardSource: TypeAlias = Literal["live", "tracked"]
+Window: TypeAlias = Literal["daily", "weekly", "monthly"]
 
 WINDOW_DAYS: dict[Window, int] = {"daily": 1, "weekly": 7, "monthly": 30}
 

@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from urllib.parse import urljoin, urlsplit
 
 from app.provenance_gate import ProvenanceError, SnapshotStore, assertion_text, matching_source_texts, normalize_text
+from app.analytics.award_state import witnessed_day
 from app.schemas import AwardInfo, IntelligenceRecord
 
 CN_PRIZE = r"(?:全国|国家级|省级)?(?:特等奖|[一二三四五]等奖|[金银铜]奖|总冠军|冠军|亚军|季军|优秀奖|优胜奖|最佳[\w]{1,14}奖|第[一二三123]名)"
@@ -12,7 +13,7 @@ EN_PRIZE = (
     r"|(?:gold|silver|bronze)\s+(?:medal|award)|honou?rable mention|winner|champion)\b"
 )
 UNCONFIRMED = re.compile(
-    r"拟(?:获|授予|评为)|提名|入围|有望|有机会|未获|将(?:要)?(?:获|授予|评出)|奖项设置"
+    r"拟(?:获|授奖|授予|评为)|提名|入围|有望|有机会|未获|将(?:要)?(?:获|授予|评出)|奖项设置"
     r"|\b(?:nominated|nominee|shortlist(?:ed)?|eligible|hypothetical|could win|will win|would win|did not win)\b",
     re.I,
 )
@@ -21,12 +22,53 @@ CLAUSE = re.compile(r"[\r\n。；！？;!?]+|(?<=\.)\s+")
 COLUMNS = re.compile(r"\s{2,}|[|\t]+")
 DEVPOST_HOSTS = {"devpost.com", "www.devpost.com"}
 DEVPOST_GALLERIES = {"/software", "/software/search"}
+OFFICIAL_NAME_HEADERS = {
+    "作品名称", "项目名称", "创业项目名称", "参赛作品", "参赛项目", "作品名", "项目名", "获奖作品", "获奖项目",
+    "队伍名称", "团队名称",
+}
+OFFICIAL_PRIZE_HEADERS = {
+    "获奖等级", "获奖等次", "获奖情况", "奖项", "奖级", "奖项名称", "奖项等级", "获奖奖项", "获奖级别", "获奖结果",
+}
+OFFICIAL_ROW_ANCHOR = re.compile(r"(?:page=[1-9]\d*|table=[1-9]\d*|sheet=[^&]+)&row=[1-9]\d*")
 
 
 def award_columns(cells: list[str]) -> tuple[int, int] | None:
     name = next((i for i, cell in enumerate(cells) if cell in {"作品名称", "项目名称", "参赛作品", "作品名"}), None)
     prize = next((i for i, cell in enumerate(cells) if cell in {"获奖等级", "获奖等次", "获奖情况", "奖项", "奖级"}), None)
     return (name, prize) if name is not None and prize is not None else None
+
+
+def official_award_columns(cells: tuple[str, ...]) -> tuple[int, int | None] | None:
+    headers = [value.replace(" ", "").rstrip("：:") for value in cells]
+    name = next((idx for idx, header in enumerate(headers) if header in OFFICIAL_NAME_HEADERS), None)
+    prize = next((idx for idx, header in enumerate(headers) if header in OFFICIAL_PRIZE_HEADERS), None)
+    return (name, prize) if name is not None else None
+
+
+def official_prize(value: str) -> str:
+    value = normalize_text(value)
+    match = re.fullmatch(rf"(?:(?:拟授|拟获|拟评为)\s*)?({CN_PRIZE})(?:\s*[（(][^）)]{{1,30}}[）)])?", value)
+    return match[1] if match else ""
+
+
+def anchored_official_award(source_url: str, title: str, quote: str, text: str, project: str) -> str:
+    if not OFFICIAL_ROW_ANCHOR.fullmatch(urlsplit(source_url).fragment):
+        return ""
+    from app.connectors.cn_sources.official_awards import award_status, official_host
+
+    lines = text.splitlines()
+    if not official_host(source_url) or len(lines) != 4 or lines[0] != title or award_status(title) != "final":
+        return ""
+    if normalize_text(lines[3])[:600].rstrip() != normalize_text(quote):
+        return ""
+    if columns := official_award_columns(tuple(lines[2].split("\t"))):
+        name_idx, prize_idx = columns
+        cells = lines[3].split("\t")
+        if len(cells) > name_idx and cells[name_idx].casefold() == project:
+            prize = lines[1] if prize_idx is None else cells[prize_idx] if prize_idx < len(cells) else ""
+            if not UNCONFIRMED.search(prize) and not prize.startswith(("拟授", "拟获", "拟评")):
+                return official_prize(prize)
+    return ""
 
 
 def award_patterns(project: str) -> tuple[re.Pattern, ...]:
@@ -78,6 +120,10 @@ def devpost_award(source_url: str, quote: str, text: str, project: str) -> str:
         lines = text.splitlines()
         if len(lines) >= 4 and not lines[-4] and normalize_text(lines[-3]).casefold() == project:
             badge = normalize_text(lines[-1])
+            if badge.startswith("Winner ") and len(badge) <= 187:
+                # The submission's award list carries a winner marker and the
+                # organizer-assigned prize label in the same result row.
+                return badge.removeprefix("Winner ")
             if re.fullmatch(EN_PRIZE, badge, re.I):
                 return badge
     return ""
@@ -88,6 +134,8 @@ def award_tier_in_text(
 ) -> str:
     if UNCONFIRMED.search(title):
         return ""
+    if OFFICIAL_ROW_ANCHOR.fullmatch(urlsplit(source_url).fragment):
+        return anchored_official_award(source_url, title, quote, text, project)
     if tier := devpost_award(source_url, normalize_text(quote), text, project):
         return tier
     # HTML result tables are captured as their original headers and one tab-separated row.
@@ -140,6 +188,7 @@ def verified_award(
                 context = normalize_text(f"{source.title}\n{text}").casefold()
                 return AwardInfo(tier=tier, **{
                     field: value for field, value in record.award.model_dump(exclude={"tier"}).items()
-                    if value.strip() and normalize_text(value).casefold() in context
+                    if value.strip() and (witnessed_day(value, context) if field == "date" and OFFICIAL_ROW_ANCHOR.fullmatch(urlsplit(source.url).fragment)
+                                          else field != "date" and normalize_text(value).casefold() in context)
                 })
     return AwardInfo()

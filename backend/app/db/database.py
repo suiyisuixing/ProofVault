@@ -143,14 +143,63 @@ CREATE TABLE IF NOT EXISTS github_leaderboard_cache (
 COMMIT;
 """
 
-ARCHIVE_FORMAT_VERSION = 7
+ARCHIVE_FORMAT_VERSION = 8
 CONTENT_SCHEMA = f"""
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS collect_job_options (
     job_id TEXT PRIMARY KEY NOT NULL REFERENCES collect_jobs(job_id) ON DELETE CASCADE,
     options_json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS schedule_progress (
+    schedule_id TEXT PRIMARY KEY NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+    effective_at TEXT NOT NULL,
+    last_success_at TEXT NOT NULL DEFAULT '',
+    last_automatic_due_at TEXT NOT NULL DEFAULT '',
+    last_automatic_attempt_at TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS archive_format (version INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS research_items (
+    id TEXT PRIMARY KEY NOT NULL,
+    captured_at TEXT NOT NULL,
+    item_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS research_items_recent ON research_items(captured_at DESC, id);
+CREATE TABLE IF NOT EXISTS research_sources (
+    source TEXT PRIMARY KEY NOT NULL,
+    status_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS research_observations (
+    item_id TEXT NOT NULL REFERENCES research_items(id) ON DELETE CASCADE,
+    repo_url TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    observation_json TEXT NOT NULL,
+    PRIMARY KEY (item_id, repo_url, observed_at)
+);
+CREATE TABLE IF NOT EXISTS workspace_entries (
+    id TEXT PRIMARY KEY NOT NULL,
+    watched INTEGER NOT NULL CHECK (watched IN (0, 1)),
+    due_at TEXT,
+    entry_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS workspace_entries_due ON workspace_entries(watched, due_at);
+CREATE TABLE IF NOT EXISTS workspace_observations (
+    entry_id TEXT NOT NULL REFERENCES workspace_entries(id) ON DELETE CASCADE,
+    observed_at TEXT NOT NULL,
+    observation_json TEXT NOT NULL,
+    PRIMARY KEY (entry_id, observed_at)
+);
+CREATE TABLE IF NOT EXISTS workspace_batches (
+    id TEXT PRIMARY KEY NOT NULL,
+    finished INTEGER NOT NULL DEFAULT 0,
+    header_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workspace_batch_rows (
+    batch_id TEXT NOT NULL REFERENCES workspace_batches(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    pending INTEGER NOT NULL,
+    row_json TEXT NOT NULL,
+    PRIMARY KEY (batch_id, position)
+);
 INSERT OR IGNORE INTO archive_dirty(local_date)
     SELECT DISTINCT local_date FROM archive_run_projects
     WHERE NOT EXISTS(SELECT 1 FROM archive_format WHERE version = {ARCHIVE_FORMAT_VERSION});

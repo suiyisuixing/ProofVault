@@ -6,7 +6,7 @@ import httpx
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
-from app.filesystem import exclusive_file_lock, write_json_atomically
+from app.filesystem import exclusive_file_lock, open_regular_file, protect_private_file, write_json_atomically
 from app.local_endpoints import DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_URL
 from app.schemas import AiProviderMode, AutoRefreshMinutes, GenerationOptions, NetworkTimeout, SettingsPatch, SettingsView
 from app.updater.repo import DEFAULT_GITHUB_UPDATE_REPO, normalize_update_repo
@@ -17,7 +17,13 @@ SECRET_FIELDS = ("github_token", "llm_api_key", "deepseek_api_key", "google_api_
 
 def get_data_dir() -> Path:
     override = os.environ.get("PROOFVAULT_DATA_DIR")
-    return Path(override or "~/.proofvault").expanduser().resolve()
+    if override:
+        return Path(override).expanduser().resolve()
+    legacy = Path.home() / ".proofvault"
+    if os.name == "nt" and not legacy.exists():
+        profile = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        return (profile / "ProofVault").resolve()
+    return legacy.resolve()
 
 
 def validate_http_endpoint(value: str, *, proxy: bool = False) -> str:
@@ -171,11 +177,11 @@ class SettingsStore:
 
     def read(self) -> Settings:
         try:
-            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW)
+            fd = open_regular_file(self.path, os.O_RDONLY)
         except FileNotFoundError:
             return Settings()
         with os.fdopen(fd, encoding="utf-8") as stream:
-            os.fchmod(stream.fileno(), 0o600)
+            protect_private_file(stream.fileno())
             try:
                 return Settings.model_validate_json(stream.read())
             except ValidationError:

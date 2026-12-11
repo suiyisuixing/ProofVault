@@ -38,6 +38,7 @@ def list_projects(
     date: str | None = None,
     dates: str | None = None,
     section: ContentSection = "all",
+    early_research: bool = Query(False, alias="earlyResearch"),
 ) -> ProjectsResponse:
     try:
         days = sorted({validate_day(value.strip()) for value in (
@@ -47,6 +48,7 @@ def list_projects(
         raise HTTPException(422, detail="日期须为有效的 YYYY-MM-DD") from None
     return repository.list_projects(
         region=region, topic=topic, q=q, only_active=only_active == "true", sort=sort, dates=days, section=section,
+        early_research=early_research,
     )
 
 

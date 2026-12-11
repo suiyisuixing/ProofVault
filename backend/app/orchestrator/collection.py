@@ -33,6 +33,7 @@ from app.extractor.refinement import refine_record
 from app.fetching import FetchError, FetchedDocument, PublicFetcher, open_fetcher
 from app.manual_ingest import region_for_url
 from app.provenance_gate import ProvenanceError, metric_occurs, normalize_text, repo_identity
+from app.research.service import ResearchService
 from app.schemas import DEFAULT_SECTIONS, CollectJobCreate, ConcreteSection, GithubTelemetry, IntelligenceRecord, JobEvent, JobStage, MetricItem, Region
 from app.search.queries import expand_queries
 
@@ -292,12 +293,14 @@ class CollectionRunner:
         self, repository: Repository, settings: SettingsStore,
         transport: httpx.BaseTransport | None = None,
         model_transport: httpx.BaseTransport | None = None,
+        *, research: ResearchService | None = None,
     ):
         self.repository = repository
         self.settings = settings
         self.transport = transport
         self.model_transport = model_transport
         self.repo_pages = RepositoryPageCache()
+        self.research = research
 
     def run(self, job_id: str) -> None:
         payload = self.repository.job_request(job_id)
@@ -320,9 +323,13 @@ class CollectionRunner:
             ))
             channels = tuple(section for section in selected if section != "papers") if planned else None
             paper_records = []
-            with open_fetcher(settings, self.transport) as fetcher, ThreadPoolExecutor(max_workers=2) as workers:
+            with open_fetcher(settings, self.transport) as fetcher, ThreadPoolExecutor(max_workers=3) as workers:
                 query = payload.query if payload.mode != "radar" or payload.sections is None else ""
                 paper_tasks = []
+                official_task = None
+                if self.research and "cn" in scopes and "awards" in selected and payload.mode == "radar":
+                    limit = min(5, payload.max_items if selected == ["awards"] else max(1, payload.max_items // 3))
+                    official_task = workers.submit(self.research.collect_daily, fetcher, recorder, limit)
                 if planned and "papers" in selected:
                     paper_fetcher = recorder.fetcher(fetcher, "discover").fast_requests(connect=3.5, read=6.0).limited(
                         stage_budget(settings.request_timeout_sec, 20)
@@ -341,6 +348,9 @@ class CollectionRunner:
                 for paper in collected_papers.values():
                     recorder.found([entry.source.url for entry in paper.evidence])
                     paper_records.append(paper.record(query or "论文迭代"))
+                if official_task:
+                    for record_id, inserted in official_task.result():
+                        (added.append if inserted else updated.add)(record_id)
                 if channels == ():
                     self.stage(job_id, 2, "extract", 25, f"已提取 {len(paper_records)} 篇论文的公开元数据")
                     self.stage(job_id, 3, "github_telemetry", 60, "正在整理论文版本和原始链接")

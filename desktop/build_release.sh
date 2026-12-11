@@ -5,7 +5,7 @@ desktop="$(cd "$(dirname "$0")" && pwd)"
 project="$(cd "$desktop/.." && pwd)"
 assets="$project/assets"
 python="$project/backend/.venv/bin/python"
-version="${PROOFVAULT_VERSION:-0.1}"
+version="${PROOFVAULT_VERSION:-1.2.0}"
 app_name=ProofVault.app
 pkg_name="ProofVault-${version}-Installer.pkg"
 dmg_name="ProofVault-${version}-macOS-arm64.dmg"
@@ -13,7 +13,7 @@ artifacts=("$app_name" "$pkg_name" "$dmg_name" SHA256SUMS.txt)
 
 if [[ "$version" == "0.1" ]]; then
     channel=trial
-    release="${PROOFVAULT_RELEASE_DIR:-$project/release/local-preview}"
+    release="${PROOFVAULT_RELEASE_DIR:-$project/release/本地试用版-0.1}"
     artifacts=("$app_name")
 elif [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
     channel=stable
@@ -81,6 +81,8 @@ info = plistlib.loads((desktop / "Info.plist").read_bytes())
 old_version = info["CFBundleShortVersionString"]
 info["CFBundleShortVersionString"] = info["CFBundleVersion"] = version
 info["ProofVaultReleaseChannel"] = sys.argv[6]
+if sys.argv[6] == "trial":
+    info["ProofVaultCrawl4AIPython"] = str(desktop.parent / "backend" / ".venv" / "bin" / "python")
 info_path.write_bytes(plistlib.dumps(info))
 if sys.argv[6] == "trial":
     sys.exit(0)
@@ -124,7 +126,7 @@ publish_artifacts() {
 if [[ "$channel" == trial ]]; then
     mv "$app" "$stage/$app_name"
     publish_artifacts
-    printf 'Local preview built in %s\n' "$release"
+    printf 'Local 0.1 trial built in %s\n' "$release"
     exit 0
 fi
 

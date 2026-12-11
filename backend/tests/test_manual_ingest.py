@@ -120,7 +120,8 @@ def test_manual_verified_repository_metadata_and_commit(mock_client, data_dir, h
     github = record["github"]
     assert github["url"] == repo_url and github["hasRepo"] is True
     assert (github["stars"], github["forks"], github["issues"]) == (871, 43, 9)
-    assert github["lastCommitIso"] == commit_iso and github["postAwardActive"] is True
+    assert github["lastCommitIso"] == commit_iso and github["postAwardActive"] is False
+    assert record["vitality"] == "recent_activity_award_date_unknown"
     assert github["stack"] == ["Python"] and github["license"] == "Apache-2.0"
     assert len(record["sources"]) == 3 and record["sources"][1]["url"] == known_endpoint
     assert all((data_dir / source["snapshotPath"]).is_file() for source in record["sources"])

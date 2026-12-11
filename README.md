@@ -1,53 +1,50 @@
-# ProofVault · 证源库（0.1 试用版）
+# ProofVault · 证源库
 
-**当前版本为 0.1 试用版。** 正式版本及对外发版计划以项目作者明确确认后的公告为准。
+**v1.2.0** · 从获奖名单定位公开代码、核实归属和赛后迭代，输出可回查原文的技术尽调报告。
 
-ProofVault 是一个原生 macOS 科技情报工作台。它定时采集 GitHub、Devpost、arXiv 等公开科技、赛事和开源来源，原子保存原文快照并将指标关联到出处。每日生成可逐项对账的结构化日报，支持导出 Markdown 或 ZIP。
+[原生 Windows 快速启动（免 WSL2）](docs/WINDOWS_QUICKSTART.md) · [Windows AI 一键代装提示词](docs/WINDOWS_QUICKSTART.md#给-windows-用户的-ai-一键代装提示词) · [macOS 下载与校验](https://github.com/suiyisuixing/ProofVault/releases/tag/v1.2.0)
 
-## 实机界面
+## 快速启动
 
-以下截图使用公开版 v1.1.2 的源码和本机保存的公开来源快照，禁用自动调度。没有兼容 Mac 的评审可直接浏览。
+### Windows 10/11
 
-### 每日内容
+安装 Python 3.11–3.13 和 Node.js，然后在仓库根目录用 PowerShell 启动。脚本创建虚拟环境、构建前端并打开本机界面。
 
-日报展示历史日期、结构化指标和多条原始来源。联网时可刷新，已有日报可从本地打开并导出。
-
-![ProofVault 每日内容、开源项目指标和多条来源链接](docs/screenshots/daily-digest.png)
-
-### 深度对账台
-
-在「更多分类与工具 → 历史全库检索与对账台」搜索项目。对账单显示抓取时的 HTTP 状态，点「查看本地原始快照全文」可离线回查。
-
-![ProofVault 深度对账台显示 200 OK、本地快照已存及原文回查入口](docs/screenshots/source-ledger.png)
-
-## 试用与归档
-
-Apple Silicon Mac（macOS 13+）可按下方步骤自行构建 `0.1` 试用版。试用版暂停跟随 GitHub 公共更新通道。
-
-[GitHub 预发布记录](https://github.com/suiyisuixing/ProofVault/releases)保留历次构建标签、安装包和 SHA-256 校验清单，便于查阅与复核。归档中的安装包保留各自原构建编号。应用此前采用 ad-hoc 签名，安装包未经 Apple 公证。
-
-## 从源码核验
-
-在 macOS 或 Linux 的终端运行。Windows 请在 WSL2 的 Linux 发行版内克隆并运行，因为后端依赖 POSIX 文件锁。使用 Python 3.13，确保 `python3` 指向该版本；构建前端使用 Node.js 26 和 pnpm 11。测试使用本地夹具，无需配置模型凭据。
-
-```bash
-git clone https://github.com/suiyisuixing/ProofVault.git
-cd ProofVault
-python3 -m venv backend/.venv
-backend/.venv/bin/pip install -r backend/requirements.txt
-(cd backend && .venv/bin/python -m pytest -q)
-(cd frontend && pnpm install --frozen-lockfile && pnpm run build)
+```powershell
+.\scripts\windows\setup_and_run.ps1
 ```
 
-如需构建原生 macOS 试用版，请在 Apple Silicon Mac 上安装 Xcode 命令行工具，并在上面的步骤之后执行。
+核心功能直接运行于 Windows，无需 WSL2 或 Docker。可选的模型功能使用你在本机设置的 API Key。 [完整 Windows 指南](docs/WINDOWS_QUICKSTART.md)
 
-```bash
-backend/.venv/bin/pip install -r backend/requirements-build.txt
-PROOFVAULT_VERSION=0.1 ./desktop/build_release.sh
-PROOFVAULT_VERSION=0.1 backend/.venv/bin/python desktop/verify_release.py
-```
+### macOS Apple Silicon
 
-构建结果为 `release/local-preview/ProofVault.app`。
+macOS 13 或更新版本的 Apple Silicon Mac 可在 Release 页面下载安装包，并使用同页校验文件核对 SHA-256。 [v1.2.0 Release](https://github.com/suiyisuixing/ProofVault/releases/tag/v1.2.0)
+
+## 从名单到尽调
+
+1. 粘贴作品名单，或导入 Excel、CSV 和带文本的 PDF。结果保留作品对应的行号、页码和原始名单哈希。
+2. 逐项查看正式奖项、代码仓库归属、公开开发活动和缺失证据。结论区分已确认、仅赛前活动、缺少获奖日期以及待核验。
+3. 展开本地冻结证据，从出处核对原因。单项目和批量结果均可导出为独立 HTML，导出不携带私人笔记或 API Key。
+
+## 界面实拍
+
+![ProofVault 首页，展示项目与名单穿透尽调，以及 Project Blackbox 的真实获奖与代码证据](docs/screenshots/v1.2.0-workbench.png)
+
+**项目与名单穿透尽调。** 在隔离库展开 Project Blackbox 的公开证据，查看官方奖项、团队公开仓库、赛后提交和投研信号。
+
+![ProofVault 名单穿透核验总表，显示软件目标、仓库归属和赛后活动统计](docs/screenshots/v1.2.0-batch.png)
+
+**名单穿透核验总表。** 2026 年 12 月 11 日实测核验了第 14 届中国大学生计算机设计大赛的 18 个软件或 AI 获奖作品。本轮确认归属的公开仓库为 0 个，其中 13 个未找到公开仓库，5 个候选待核验。
+
+## 信源与数据
+
+- 官方名单及可直接读取的公开页面由本机抓取。只有需要脚本渲染的赛事网页才使用可选 Crawl4AI 浏览器。
+- [WeWe-RSS](deploy/wewe-rss/README.md) 是可选的公众号订阅通道。服务离线时，其他来源仍可独立运行。
+- 数据保存在本机，服务默认只监听 `127.0.0.1`。离线报告可阅读冻结摘要和 SHA-256。打开原始网页链接需要联网。
+
+## 开发与检查
+
+后端在 `backend/` 运行 `python -m pytest -q`。前端在 `frontend/` 运行 `pnpm test` 和 `pnpm run build`。 GitHub Actions 分别在原生 Windows 和 macOS 运行跨版本检查。 [CI 运行记录](https://github.com/suiyisuixing/ProofVault/actions/workflows/ci.yml)
 
 ## MCP Server & LangGraph Snapshot-Grounded Agent (`mcp_agent/`)
 
@@ -74,3 +71,7 @@ print(result["status"], result["briefing"])
 ```
 
 每次运行经过意图解析、工具调用、来源检查以及一个终点。所有显式声明都有同条目原文及匹配哈希时才输出引用。原句无法匹配、出现孤儿数字或基线不符时转 `NEEDS_HUMAN_REVIEW`。匹配采用字面文本和数值边界，语义仍需人工判断。需要模型辅助搜索时可传入 `build_graph(openai_search_model(base_url, api_key, model))`。该模型只改写搜索词，声明和引用由本地流程核验。
+
+## 发布版证据样本
+
+公开包附带 Project Blackbox 的可分享证据摘录。摘录保留官方来源、采集时间、关联链接与提交标识，原始响应和可分发摘录的 SHA-256 分别记账。 [公开证据清单](backend/app/workspace/example_evidence/PUBLIC_SOURCE_MANIFEST.json)

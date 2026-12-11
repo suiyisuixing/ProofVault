@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import sqlite3
+import os
 import stat
 
 from fastapi.testclient import TestClient
@@ -16,6 +17,8 @@ PROJECT_KEYS = {
     "id", "region", "regionLabel", "topic", "name", "subtitle", "summary", "demoUrl", "videoUrl",
     "award", "github", "metrics", "sources", "curation", "createdAt", "updatedAt",
     "section", "outputLanguage", "editorialTitle", "editorialBody", "paper",
+    "awardDate", "eventDate", "firstCapturedAt", "latestActivityAt", "vitality", "softwareTrack",
+    "verifiedRepositoryUrl",
 }
 SOURCE_KEYS = {"title", "domain", "url", "httpCode", "status", "fetchedAt", "quote", "snapshotPath"}
 GITHUB_KEYS = {
@@ -26,7 +29,7 @@ GITHUB_KEYS = {
 
 def test_health_cors_database_pragmas(client, repository, data_dir):
     assert client.get(f"{API}/health").json() == {
-        "status": "ok", "version": "1.0.0", "dbProjectsCount": 0,
+        "status": "ok", "version": "1.2.0", "dbProjectsCount": 0,
         "activeSchedulesCount": 0, "llmConfigured": False, "githubTokenConfigured": False,
     }
     headers = {
@@ -74,13 +77,14 @@ def test_contract_camelcase_and_lists(client, seeded):
     assert set(data["topics"][1:]) == {record.topic for record in seeded}
     for record in data["items"]:
         assert set(record) == PROJECT_KEYS
-        assert set(record["award"]) == {"shortEvent", "event", "track", "tier", "year", "org"}
+        assert set(record["award"]) == {"shortEvent", "event", "track", "tier", "year", "org", "date", "publishedAt"}
         assert set(record["github"]) == GITHUB_KEYS
         assert set(record["curation"]) == {"bookmarked", "rating", "notes", "tags"}
         assert set(record["sources"][0]) == SOURCE_KEYS
     domestic = client.get(f"{API}/projects/docshield").json()
     assert domestic["metrics"] == [{"label": "复杂专利表格抽取 F1", "value": "94.2%", "refIdx": 0}]
-    assert domestic["github"]["postAwardActive"] is True
+    assert domestic["github"]["postAwardActive"] is False
+    assert domestic["awardDate"] == "" and domestic["vitality"] == "insufficient_evidence"
     assert domestic["sources"][0]["url"] == CN_URL
 
 
@@ -88,7 +92,7 @@ def test_contract_camelcase_and_lists(client, seeded):
     ({"region": "all"}, ["crawl-global", "docshield"]),
     ({"region": "cn"}, ["docshield"]),
     ({"region": "global"}, ["crawl-global"]),
-    ({"onlyActive": "true"}, ["docshield"]),
+    ({"onlyActive": "true"}, []),
     ({"q": "挑战杯"}, ["docshield"]),
     ({"q": "专利"}, ["docshield"]),
     ({"q": "化验单"}, ["crawl-global"]),
@@ -102,7 +106,7 @@ def test_contract_camelcase_and_lists(client, seeded):
     ({"q": "%_"}, []),
     ({"topic": "全部课题", "sort": "stars"}, ["docshield", "crawl-global"]),
     ({"topic": "RAG / 证据核验", "region": "cn", "q": "专利",
-      "onlyActive": "true", "sort": "year"}, ["docshield"]),
+      "onlyActive": "true", "sort": "year"}, []),
     ({"region": "global", "q": "挑战杯"}, []),
     ({"region": "global", "onlyActive": "true"}, []),
     ({"sort": "year"}, ["crawl-global", "docshield"]),
@@ -169,7 +173,8 @@ def test_settings_masked_partial_updates_mode_and_persistence(client, data_dir):
     assert response.json()["githubTokenMasked"] == view["githubTokenMasked"]
     assert response.json()["llmApiKeyMasked"] == view["llmApiKeyMasked"]
     settings_file = data_dir / "settings.json"
-    assert stat.S_IMODE(settings_file.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(settings_file.stat().st_mode) == 0o600
     assert all(json.loads(settings_file.read_text())[key] == value for key, value in tokens.items())
 
     with TestClient(create_app()) as restarted:
@@ -248,7 +253,7 @@ def test_schedules_run_now_job_sse_and_persistence(client):
     response = client.post(path, json=payload)
     assert response.status_code == 201
     rule = response.json()
-    assert set(rule) == {"id", "name", "region", "topics", "cronExpr", "enabled", "lastRunAt", "nextRunAt"}
+    assert set(rule) == {"id", "name", "region", "topics", "cronExpr", "enabled", "lastRunAt", "lastSuccessAt", "nextRunAt"}
     assert rule["enabled"] is True and rule["nextRunAt"].endswith(" 08:30")
     schedule_id = rule["id"]
     assert client.get(f"{API}/health").json()["activeSchedulesCount"] == 1
@@ -265,6 +270,7 @@ def test_schedules_run_now_job_sse_and_persistence(client):
         [rule] = restarted.get(path).json()["items"]
         [job] = restarted.get(f"{API}/collect/jobs").json()["items"]
         assert rule["id"] == schedule_id and rule["lastRunAt"]
+        assert not rule["lastSuccessAt"]
         assert job["jobId"] == job_id and job["status"] == "failed"
         assert job["region"] == "global" and job["query"] == "专利" and job["mode"] == "radar"
     assert client.delete(f"{path}/{schedule_id}").json() == {"deleted": True, "id": schedule_id}

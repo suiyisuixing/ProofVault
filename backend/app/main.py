@@ -18,14 +18,16 @@ from app.desktop_web import API_PREFIX, DesktopWebMount
 from app.leaderboard.service import GithubLeaderboard
 from app.orchestrator.collection import CollectionRunner
 from app.provenance_gate import SnapshotStore
+from app.research.service import ResearchService
 from app.routers import (
-    archives, audit, collect, export, health, leaderboard, llm, obsidian, projects, schedules, search, settings, updater,
+    archives, audit, collect, export, health, leaderboard, llm, obsidian, projects, research, schedules, search, settings, updater, workspace,
 )
 from app.routers.dependencies import DEV_ORIGIN, require_local_origin
 from app.scheduler.radar import DEFAULT_RULES, RadarScheduler
 from app.search.service import LiveSearch
 from app.updater.service import Updater
 from app.version import current_release
+from app.workspace.service import Workspace
 
 
 LOCAL_HTTP_HOSTS = ("localhost", "127.0.0.1", "[::1]")
@@ -59,8 +61,11 @@ def create_app(
         application.state.live_search = live_search = LiveSearch(repository, outbound_transport)
         application.state.outbound_transport = outbound_transport
         application.state.model_transport = model_transport
+        application.state.research = research_service = ResearchService(repository, outbound_transport)
+        application.state.workspace = workspace_service = Workspace(repository, outbound_transport)
         application.state.collector = collector = CollectionRunner(
             repository, application.state.settings_store, outbound_transport, model_transport,
+            research=research_service,
         )
         application.state.leaderboard = board_service = GithubLeaderboard(repository, outbound_transport)
         application.state.updater = update_service = Updater(
@@ -71,13 +76,16 @@ def create_app(
             repository.seed_default_schedules(DEFAULT_RULES)
         application.state.scheduler = scheduler = RadarScheduler(
             repository, collector, clock=schedule_clock, leaderboard=board_service, updater=update_service,
+            research=research_service, workspace=workspace_service,
         )
         if enable_scheduler:
             await scheduler.start()
+            workspace_service.batches.resume_incomplete()
         try:
             yield
         finally:
             live_search.close()
+            workspace_service.batches.close()
             update_service.stopping.set()
             await scheduler.stop()
 
@@ -97,8 +105,8 @@ def create_app(
 
     api = APIRouter(prefix=API_PREFIX, dependencies=[Depends(require_local_origin)])
     for router in (health.router, projects.router, settings.router, schedules.router, collect.router,
-                   export.router, archives.router, audit.router, leaderboard.router, updater.router,
-                   llm.router, obsidian.router, search.router):
+                   export.router, archives.router, audit.router, leaderboard.router, updater.router, research.router,
+                   llm.router, obsidian.router, search.router, workspace.router):
         api.include_router(router)
     application.include_router(api)
     if web_dir is not None:

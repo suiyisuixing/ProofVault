@@ -106,6 +106,11 @@ def metric_name(label: str, english: bool) -> str:
     return METRIC_NAMES.get(label.casefold(), label)
 
 
+def award_headline(record: IntelligenceRecord) -> str:
+    award = record.award
+    return " · ".join(filter(None, (plain(award.event or award.short_event), plain(award.tier)))) if award.tier else ""
+
+
 def rule_facts(record: IntelligenceRecord, english: bool) -> list[str]:
     facts = []
     paper = record.paper

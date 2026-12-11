@@ -1,21 +1,26 @@
 import React, { useState } from "react";
 import { IntelligenceRecord } from "../types/intelligence";
 import { IconAward, IconCheck, IconExternal, IconGithub, IconShield, IconStar } from "./Icons";
+import { ProjectEvidenceDates, ProjectVitality } from "./ProjectEvidenceDates";
 
 interface Props {
   records: IntelligenceRecord[];
   onSelectToLedger: (id: string) => void;
   compareIds: string[];
   onToggleCompare: (id: string) => void;
+  onOpenResearch?: (record: IntelligenceRecord) => void;
+  onOpenDiligence?: (record: IntelligenceRecord) => void;
 }
 
 export const ArchivalFolioView: React.FC<Props> = ({
   records,
   onSelectToLedger,
   compareIds,
-  onToggleCompare
+  onToggleCompare,
+  onOpenResearch,
+  onOpenDiligence
 }) => {
-  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({ "docshield-rag": true });
+  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
 
   const toggleCitations = (id: string) => {
     setExpandedMap(prev => ({ ...prev, [id]: !prev[id] }));
@@ -58,7 +63,7 @@ export const ArchivalFolioView: React.FC<Props> = ({
                       {r.award.tier ? (
                         <span className="px-2 py-0.5 rounded bg-[var(--pv-award-bg)] border border-[var(--pv-award-border)] text-[var(--pv-award-fg)] text-xs font-semibold inline-flex items-center gap-1">
                           <IconAward />
-                          {r.award.tier}
+                          {[r.award.event || r.award.shortEvent, r.award.tier].filter(Boolean).join(" · ")}
                         </span>
                       ) : null}
                       <span className="px-2 py-0.5 rounded bg-[var(--pv-surface-subtle)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)] text-xs mono">
@@ -66,8 +71,7 @@ export const ArchivalFolioView: React.FC<Props> = ({
                       </span>
                     </div>
                     <div className="text-xs text-[var(--pv-text-muted)] mt-0.5">
-                      {[r.award.event || r.award.shortEvent, r.award.year, r.award.track].filter(Boolean).join(" · ") ||
-                        r.topic}
+                      {r.award.track || r.topic}
                     </div>
                   </div>
 
@@ -85,6 +89,7 @@ export const ArchivalFolioView: React.FC<Props> = ({
                   </button>
                 </div>
 
+                <ProjectEvidenceDates {...r} />
                 <p className="text-sm text-[var(--pv-text-secondary)] leading-relaxed">{r.summary}</p>
 
                 {/* Quantitative Metrics with Footnote Anchors */}
@@ -124,21 +129,27 @@ export const ArchivalFolioView: React.FC<Props> = ({
                           <IconStar />
                           {r.github.stars.toLocaleString()}
                         </span>
-                        <span
-                          className={
-                            r.github.postAwardActive ? "text-[var(--pv-verified-fg)]" : "text-[var(--pv-stale-fg)]"
-                          }
-                        >
-                          ·{" "}
-                          最近提交：{r.github.lastCommit || "未核验"}
-                        </span>
                       </>
                     ) : (
-                      <span className="text-[var(--pv-text-muted)]">{r.github.repo || "暂未关联开源仓库"}</span>
+                      null
                     )}
+                    <ProjectVitality value={r.vitality} />
                   </div>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {onOpenDiligence && (
+                      <button type="button" onClick={() => onOpenDiligence(r)}
+                        className="font-semibold text-[var(--pv-link)] hover:underline underline-offset-4">项目尽调与跟进</button>
+                    )}
+                    {r.section === "awards" && onOpenResearch && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenResearch(r)}
+                        className="font-semibold text-[var(--pv-link)] hover:underline underline-offset-4"
+                      >
+                        投研证据
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onSelectToLedger(r.id)}

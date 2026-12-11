@@ -1,0 +1,2 @@
+# Optional external renderer. The frozen ProofVault engine uses the workspace venv.
+crawl4ai==0.9.6

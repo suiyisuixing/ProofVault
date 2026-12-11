@@ -1,0 +1,103 @@
+import sqlite3
+from datetime import datetime, timedelta
+
+from app.analytics.snapshot_diff import Observation, compare
+from app.db.database import Database
+from app.provenance_gate import ProvenanceError, SnapshotStore, iso_utc
+from app.workspace.models import Entry, TrackingPatch
+
+
+def lookup(db: sqlite3.Connection, key: str) -> Entry | None:
+    row = db.execute("SELECT entry_json FROM workspace_entries WHERE id=?", (key,)).fetchone()
+    return Entry.model_validate_json(row[0]) if row else None
+
+
+def write(db: sqlite3.Connection, entry: Entry) -> None:
+    db.execute(
+        """
+        INSERT INTO workspace_entries(id, watched, due_at, entry_json) VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET watched=excluded.watched, due_at=excluded.due_at, entry_json=excluded.entry_json
+        """, (entry.id, int(entry.watching), entry.next_check_at or None, entry.model_dump_json(by_alias=True)),
+    )
+
+
+def next_check(entry: Entry, now: datetime) -> str:
+    return iso_utc(now + timedelta(hours=entry.interval_hours)) if entry.watching and entry.interval_hours else ""
+
+
+class WorkspaceStore:
+    def __init__(self, db: Database, snapshots: SnapshotStore):
+        self.db = db
+        self.snapshots = snapshots
+
+    def get(self, key: str) -> Entry | None:
+        with self.db.transaction() as db:
+            return lookup(db, key)
+
+    def patch(self, initial: Entry, patch: TrackingPatch, now: datetime) -> Entry:
+        with self.db.transaction(write=True) as db:
+            old = lookup(db, initial.id) or initial
+            entry = old.model_copy(update=patch.model_dump(exclude_none=True))
+            if entry.interval_hours != old.interval_hours or entry.watching != old.watching:
+                entry.next_check_at = next_check(entry, now)
+            write(db, entry)
+            return entry
+
+    def watched(self) -> list[Entry]:
+        with self.db.transaction() as db:
+            rows = db.execute("SELECT entry_json FROM workspace_entries WHERE watched=1").fetchall()
+        records = [Entry.model_validate_json(row[0]) for row in rows]
+        return sorted(records, key=lambda item: (
+            item.changes[0].observed_at if item.changes else "",
+            item.changes[0].priority if item.changes else 0, item.last_checked_at, item.id,
+        ), reverse=True)
+
+    def due(self, now: datetime) -> bool:
+        with self.db.transaction() as db:
+            return db.execute(
+                "SELECT 1 FROM workspace_entries WHERE watched=1 AND due_at<=? LIMIT 1", (iso_utc(now),),
+            ).fetchone() is not None
+
+    def claim_due(self, now: datetime, limit: int) -> list[Entry]:
+        with self.db.transaction(write=True) as db:
+            rows = db.execute(
+                """SELECT entry_json FROM workspace_entries WHERE watched=1 AND due_at<=?
+                   ORDER BY due_at LIMIT ?""", (iso_utc(now), limit),
+            ).fetchall()
+            entries = [Entry.model_validate_json(row[0]) for row in rows]
+            for entry in entries:
+                # Claim for a short retry window, even if the application stops mid-fetch.
+                entry.next_check_at = iso_utc(now + timedelta(minutes=15))
+                write(db, entry)
+            return entries
+
+    def read_blob(self, digest: str) -> bytes | None:
+        try:
+            return self.snapshots.read_blob(digest)
+        except ProvenanceError:
+            return None
+
+    def save_report(self, initial: Entry, observation: Observation, now: datetime) -> Entry:
+        with self.db.transaction(write=True) as db:
+            current = lookup(db, initial.id)
+            if current and current.last_checked_at >= observation.observed_at:
+                return current
+            entry = current or initial
+            previous_rows = db.execute(
+                """SELECT observation_json FROM workspace_observations WHERE entry_id=?
+                   ORDER BY observed_at DESC LIMIT 2000""", (entry.id,),
+            ).fetchall()
+            history = [Observation.model_validate_json(row[0]) for row in previous_rows]
+            changes = compare(observation, history, read_blob=self.read_blob)
+            entry.title = initial.title
+            entry.query = initial.query
+            entry.report = initial.report
+            entry.last_checked_at = observation.observed_at
+            entry.next_check_at = next_check(entry, now)
+            entry.changes = [*changes, *entry.changes][:60]
+            write(db, entry)
+            db.execute(
+                "INSERT INTO workspace_observations(entry_id, observed_at, observation_json) VALUES (?, ?, ?)",
+                (entry.id, observation.observed_at, observation.model_dump_json(by_alias=True)),
+            )
+            return entry

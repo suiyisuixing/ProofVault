@@ -11,6 +11,13 @@ def system_zone() -> tzinfo:
             return ZoneInfo(override)
         except (ValueError, ZoneInfoNotFoundError):
             pass
+    if os.name == "nt":
+        from tzlocal import get_localzone
+
+        try:
+            return get_localzone()
+        except (LookupError, OSError):
+            return datetime.now().astimezone().tzinfo or UTC
     try:
         with open("/etc/localtime", "rb") as stream:
             return ZoneInfo.from_file(stream)

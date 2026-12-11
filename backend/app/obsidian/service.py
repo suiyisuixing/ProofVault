@@ -9,7 +9,7 @@ from pydantic import Field, field_validator
 
 from app.archives.models import DailyDetail
 from app.archives.service import Archives, ArchiveScope
-from app.filesystem import exclusive_file_lock, write_text_atomically
+from app.filesystem import exclusive_file_lock, open_regular_file, write_text_atomically
 from app.local_time import local_stamp, validate_day
 from app.schemas import DEFAULT_SECTIONS, GenerationOptions, WireModel, safe_subfolder
 
@@ -91,13 +91,13 @@ def directory(base: Path, relative: Path, *, create: bool = False) -> Path:
 
 
 def managed_header(path: Path) -> str:
+    if path.is_dir():
+        return ""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = open_regular_file(path, os.O_RDONLY)
     except FileNotFoundError:
         return ""
     with os.fdopen(fd, "rb") as stream:
-        if not path.is_file():
-            return ""
         content = stream.read(512).decode("utf-8", errors="replace")
     return content if content.startswith(MARKER) else ""
 

@@ -9,6 +9,7 @@ from pypdf.errors import PyPdfError
 
 from app.award_evidence import CN_PRIZE, UNCONFIRMED, award_columns
 from app.connectors.common import Article, capture, raw_metrics, valid_link
+from app.connectors.cn_sources.official_awards import FULL_CHALLENGE_NAME
 from app.connectors.cn_sources.portal import check_portal_home
 from app.fetching import FetchError, FetchedDocument
 from app.manual_ingest import extract_page
@@ -17,7 +18,9 @@ from app.schemas import AwardInfo
 
 AWARD_LABEL = re.compile(r"全国特等奖|全国一等奖|全国二等奖|特等奖|一等奖|二等奖|三等奖|金奖|银奖|铜奖|冠军")
 EVENT_NAME = re.compile(
-    r"挑战杯|大学生创新大赛|大学生计算机设计大赛|计算机设计大赛|天池|DataFountain", re.I
+    FULL_CHALLENGE_NAME.pattern +
+    r"|挑战杯|中国国际大学生创新大赛|中国大学生计算机设计大赛|全国大学生计算机设计大赛|"
+    r"大学生创新大赛|大学生计算机设计大赛|计算机设计大赛|阿里云天池|天池|DataFountain", re.I,
 )
 NAME_FIELD = re.compile(r"(?:作品|项目)名称\s*[:：]\s*([^|。；;\t]{2,100})")
 YEAR = re.compile(r"(?<!\d)(20\d{2})(?:\s*年|\b)")

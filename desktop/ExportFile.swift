@@ -8,14 +8,15 @@ struct ExportFile {
     init?(filename: String, content: String, encoding: String) {
         let basename = (filename as NSString).lastPathComponent
         let suffix = (basename as NSString).pathExtension.lowercased()
-        guard ["md", "csv", "json", "zip"].contains(suffix) else { return nil }
+        let base64Only = ["zip", "pdf", "xlsx", "docx", "txt", "bin"].contains(suffix)
+        guard base64Only || ["md", "csv", "json", "html"].contains(suffix) else { return nil }
         let data: Data
         switch encoding {
         case "base64":
             guard let decoded = Data(base64Encoded: content) else { return nil }
             data = decoded
         case "utf-8":
-            guard suffix != "zip" else { return nil }
+            guard !base64Only else { return nil }
             data = Data(content.utf8)
         default:
             return nil

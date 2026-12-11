@@ -27,3 +27,6 @@ settings.json
 *.db-wal
 *.db-shm
 engine.log
+.env
+.env.*
+!.env.example

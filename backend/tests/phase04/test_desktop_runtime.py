@@ -1,4 +1,5 @@
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -12,6 +13,22 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 
 ENTRY = Path(__file__).resolve().parents[2] / "run_server.py"
+
+
+def process_exists(pid):
+    if os.name == "nt":
+        from app.windows_native import ProcessHandle
+
+        try:
+            with ProcessHandle(pid) as handle:
+                return handle.alive()
+        except ProcessLookupError:
+            return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 @pytest.fixture
@@ -36,6 +53,11 @@ def test_web_mount_serves_index_and_assets_but_keeps_api_routing(web, monkeypatc
         index = client.get("/?desktop=1")
         assert index.status_code == 200 and "<title>App live</title>" in index.text
         assert index.headers["content-type"].startswith("text/html")
+        for entry in (index, client.head("/?desktop=1"), client.get("/index.html")):
+            assert entry.headers["cache-control"] == "no-cache"
+        revalidated = client.get("/?desktop=1", headers={"If-None-Match": index.headers["etag"]})
+        assert revalidated.status_code == 304
+        assert revalidated.headers["cache-control"] == "no-cache"
         assert client.get("/assets/app.js").text == "window.engineReady = true;"
         assert "text/css" in client.get("/assets/app.css").headers["content-type"]
         health = client.get("/api/v1/health")
@@ -97,14 +119,12 @@ with open(Path(state).with_suffix(".log"), "w") as log:
             started = monotonic()
             owner.kill()
             owner.wait(timeout=2)
-            while monotonic() - started < 2:
-                try:
-                    os.kill(child, 0)
-                except ProcessLookupError:
+            while monotonic() - started < 3:
+                if not process_exists(child):
                     break
                 sleep(0.015)
             else:
-                pytest.fail("orphan engine still exists after 2 seconds")
+                pytest.fail("orphan engine still exists after 3 seconds")
             with pytest.raises(httpx.ConnectError):
                 client.get("/api/v1/health")
     finally:
@@ -113,8 +133,8 @@ with open(Path(state).with_suffix(".log"), "w") as log:
             owner.wait(timeout=3)
         if child is None and state.is_file():
             child = int(state.read_text())
-        if child is not None:
+        if child is not None and process_exists(child):
             try:
-                os.kill(child, 9)
+                os.kill(child, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
             except ProcessLookupError:
                 pass

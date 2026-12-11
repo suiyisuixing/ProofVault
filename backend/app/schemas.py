@@ -1,33 +1,35 @@
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, TypeAlias
 
 from croniter import croniter
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 from pydantic.alias_generators import to_camel
 
+from app.analytics.award_state import Vitality
+from app.analytics.software_track import SoftwareTrack
 from app.local_endpoints import DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_URL, local_endpoint
 from app.local_time import validate_day
 from app.updater.repo import DEFAULT_GITHUB_UPDATE_REPO, normalize_update_repo
 from app.version import current_version
 
-type Region = Literal["cn", "global"]
-type RegionScope = Literal["all", "cn", "global"]
-type AiProviderMode = Literal[
+Region: TypeAlias = Literal["cn", "global"]
+RegionScope: TypeAlias = Literal["all", "cn", "global"]
+AiProviderMode: TypeAlias = Literal[
     "deepseek_primary", "google_primary", "deepseek_only", "google_only", "local_only", "local_primary", "rules_only"
 ]
-type OutputLanguage = Literal["zh", "en", "original"]
-type ConcreteSection = Literal["papers", "awards", "github"]
-type ContentSection = Literal["all", "papers", "awards", "github"]
+OutputLanguage: TypeAlias = Literal["zh", "en", "original"]
+ConcreteSection: TypeAlias = Literal["papers", "awards", "github"]
+ContentSection: TypeAlias = Literal["all", "papers", "awards", "github"]
 DEFAULT_SECTIONS: tuple[ConcreteSection, ...] = ("papers", "awards", "github")
 DEFAULT_UPDATE_MAX_ITEMS = 18
 MAX_UPDATE_ITEMS = 40
-type UpdateSize = Annotated[int, Field(ge=1, le=MAX_UPDATE_ITEMS)]
-type CollectionMode = Literal["radar", "topic", "target"]
-type ProjectSort = Literal["updated", "stars", "year"]
-type JobStatus = Literal["running", "done", "failed"]
-type JobStage = Literal["discover", "extract", "github_telemetry", "verify_persist"]
-type ExportFormat = Literal["markdown", "csv", "json", "zip"]
-type AutoRefreshMinutes = Literal[0, 15, 60, 360, 1440]
+UpdateSize: TypeAlias = Annotated[int, Field(ge=1, le=MAX_UPDATE_ITEMS)]
+CollectionMode: TypeAlias = Literal["radar", "topic", "target"]
+ProjectSort: TypeAlias = Literal["updated", "stars", "year"]
+JobStatus: TypeAlias = Literal["running", "done", "failed"]
+JobStage: TypeAlias = Literal["discover", "extract", "github_telemetry", "verify_persist"]
+ExportFormat: TypeAlias = Literal["markdown", "csv", "json", "zip"]
+AutoRefreshMinutes: TypeAlias = Literal[0, 15, 60, 360, 1440]
 
 REGION_LABELS: dict[Region, str] = {
     "cn": "国内信源 · CN",
@@ -35,8 +37,8 @@ REGION_LABELS: dict[Region, str] = {
 }
 ALL_TOPICS = "全部课题"
 
-type Rating = Annotated[int, Field(ge=0, le=5)]
-type NetworkTimeout = Annotated[int, Field(ge=1, le=120)]
+Rating: TypeAlias = Annotated[int, Field(ge=0, le=5)]
+NetworkTimeout: TypeAlias = Annotated[int, Field(ge=1, le=120)]
 
 
 class WireModel(BaseModel):
@@ -52,6 +54,8 @@ class AwardInfo(WireModel):
     tier: str = ""
     year: str = ""
     org: str = ""
+    date: str = ""
+    published_at: str = ""
 
 
 class GithubTelemetry(WireModel):
@@ -85,6 +89,17 @@ class SourceEvidence(WireModel):
     fetched_at: str
     quote: str
     snapshot_path: str
+    raw_sha256: str = ""
+    anchor: str = ""
+
+    @model_serializer(mode="wrap")
+    def omit_empty_anchors(self, handler, info):
+        data = handler(self)
+        if not self.raw_sha256:
+            data.pop("rawSha256" if info.by_alias else "raw_sha256", None)
+        if not self.anchor:
+            data.pop("anchor", None)
+        return data
 
 
 class CurationInfo(WireModel):
@@ -138,6 +153,13 @@ class IntelligenceRecord(WireModel):
     editorial_title: str = ""
     editorial_body: str = ""
     paper: PaperInfo | None = None
+    award_date: str = ""
+    event_date: str = ""
+    first_captured_at: str = ""
+    latest_activity_at: str = ""
+    vitality: Vitality = "no_public_repo_found"
+    software_track: SoftwareTrack = "unknown"
+    verified_repository_url: str = ""
 
 
 class RegionCounts(WireModel):
@@ -350,6 +372,7 @@ class SchedulePatch(WireModel):
 class ScheduleRule(ScheduleCreate):
     id: str
     last_run_at: str = ""
+    last_success_at: str = ""
     next_run_at: str = ""
 
 
@@ -403,6 +426,7 @@ class ExportRequest(WireModel):
     include_audit_trail: bool = False
     section: ContentSection = "all"
     region: RegionScope = "all"
+    early_research: bool = False
 
     @field_validator("dates")
     @classmethod

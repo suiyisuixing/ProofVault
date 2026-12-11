@@ -10,6 +10,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
 
+from app.analytics.noise_filter import category_for, project_category
 from app.config import Settings
 from app.connectors.common import valid_link
 from app.db.repository import Repository
@@ -122,6 +123,7 @@ def item_identities(item: SearchItem) -> set[str]:
 
 def local_matches(repository: Repository, request: LiveSearchRequest, queries: list[str]) -> list[SearchItem]:
     hits: dict[str, SearchItem] = {}
+    docs = repository.documentation_repos()
     for query in queries:
         response = repository.list_projects(region=request.region, section=request.section, q=query)
         for project in response.items:
@@ -144,6 +146,7 @@ def local_matches(repository: Repository, request: LiveSearchRequest, queries: l
             if item:
                 hits[project.id] = item.model_copy(update={
                     "id": project.id, "origin": "local_vault", "in_vault_project_id": project.id,
+                    "research_category": project_category(project, docs),
                 })
     return list(hits.values())
 
@@ -207,8 +210,17 @@ class LiveSearch:
         else:
             web = cached
         local = self._local_result(local_job, deadline)
+        docs = self.repository.documentation_repos()
+        labelled = [
+            item.model_copy(update={"research_category": category_for(
+                title=item.title, urls=(item.url,), summary=item.snippet, documentation_repos=docs,
+            )}) for item in web.items
+        ]
+        if request.early_research:
+            local = [item for item in local if item.research_category == "early"]
+            labelled = [item for item in labelled if item.research_category == "early"]
         found_locally = set().union(*(item_identities(item) for item in local))
-        web_only = [item for item in web.items if found_locally.isdisjoint(item_identities(item))]
+        web_only = [item for item in labelled if found_locally.isdisjoint(item_identities(item))]
         # Keep meaningful local matches at the top without hiding the live web
         # behind a large local vault.
         local_limit = min(len(local), max(request.limit // 3, request.limit - len(web_only)))

@@ -2,11 +2,11 @@ import os
 import plistlib
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeAlias
 
-type ReleaseChannel = Literal["stable", "trial"]
+ReleaseChannel: TypeAlias = Literal["stable", "trial"]
 
-DEFAULT_VERSION = "1.0.0"
+DEFAULT_VERSION = "1.2.0"
 _NUMBER = r"(?:0|[1-9][0-9]*)"
 SEMVER = re.compile(
     rf"(?:v)?(?P<version>(?P<core>{_NUMBER}\.{_NUMBER}\.{_NUMBER})"
@@ -63,6 +63,11 @@ def current_release(app_bundle: Path | None = None) -> tuple[str, ReleaseChannel
     # The installed trial's identity is authoritative even if a development override was inherited.
     if values.get("ProofVaultReleaseChannel") == "trial":
         return bundle_release(values)
+    if not values and os.environ.get("PROOFVAULT_RELEASE_CHANNEL") == "trial":
+        return bundle_release({
+            "ProofVaultReleaseChannel": "trial",
+            "CFBundleShortVersionString": os.environ.get("PROOFVAULT_VERSION") or "0.1",
+        })
     if override := os.environ.get("PROOFVAULT_VERSION"):
         try:
             return parse_version(override)[0], "stable"

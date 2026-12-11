@@ -1,4 +1,5 @@
 import json
+import os
 import stat
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -104,7 +105,8 @@ def test_local_settings_are_masked_and_preserved(data_dir):
         view = settings.json()
         assert view["hasLocalLlmApiKey"] and view["localLlmBaseUrl"] == "http://192.168.0.31:1234/v1"
         assert secret not in settings.text and "localLlmApiKey" not in view
-        assert stat.S_IMODE((data_dir / "settings.json").stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE((data_dir / "settings.json").stat().st_mode) == 0o600
         assert client.put(f"{API}/settings", json={"localLlmApiKey": ""}).json()["hasLocalLlmApiKey"]
         assert client.get(f"{API}/health").json()["llmConfigured"]
         assert client.put(f"{API}/settings", json={"enabledSections": []}).status_code == 422

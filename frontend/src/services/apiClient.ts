@@ -32,6 +32,9 @@ import {
   UpdaterInstallResponse,
   UpdaterStatus
 } from "../types/intelligence";
+import type { ResearchEvidence, ResearchResponse } from "../types/research";
+import type { BatchDiligence, BatchInput, DiligenceReport, TrackingPatch, WorkspaceEntry, WorkspaceWatchlist } from "../types/workspace";
+import { vitalityLabel } from "../researchReading";
 
 declare global {
   interface Window {
@@ -133,7 +136,7 @@ export async function checkBackendHealth(): Promise<HealthStatus> {
     return {
       online: data.status === "ok",
       releaseChannel: data.releaseChannel === "trial" ? "trial" : "stable",
-      version: typeof data.version === "string" && data.version ? data.version : "1.0.0",
+      version: typeof data.version === "string" && data.version ? data.version : "1.2.0",
       dbProjectsCount: data.dbProjectsCount ?? 0,
       activeSchedulesCount: data.activeSchedulesCount ?? 0,
       llmConfigured: Boolean(data.llmConfigured),
@@ -143,7 +146,7 @@ export async function checkBackendHealth(): Promise<HealthStatus> {
     return {
       online: false,
       releaseChannel: "stable",
-      version: "1.0.0",
+      version: "1.2.0",
       dbProjectsCount: 0,
       activeSchedulesCount: 0,
       llmConfigured: false,
@@ -162,6 +165,7 @@ export async function fetchProjects(params: {
   date?: string;
   dates?: string[];
   signal?: AbortSignal;
+  earlyResearch?: boolean;
 }): Promise<ProjectsListResponse> {
   const sp = new URLSearchParams();
   sp.set("region", params.region);
@@ -172,6 +176,7 @@ export async function fetchProjects(params: {
   if (params.section && params.section !== "all") sp.set("section", params.section);
   if (params.date) sp.set("date", params.date);
   if (params.dates && params.dates.length > 0) sp.set("dates", params.dates.join(","));
+  if (params.earlyResearch) sp.set("earlyResearch", "true");
 
   const res = await fetch(`${resolveApiBase()}/projects?${sp.toString()}`, { signal: params.signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -179,7 +184,7 @@ export async function fetchProjects(params: {
 }
 
 export async function searchLive(
-  params: { query: string; region: RegionScope; section: ContentSection; limit?: number; forceRefresh?: boolean },
+  params: { query: string; region: RegionScope; section: ContentSection; limit?: number; forceRefresh?: boolean; earlyResearch?: boolean },
   signal?: AbortSignal
 ): Promise<LiveSearchResponse> {
   const res = await fetch(`${resolveApiBase()}/search/live`, {
@@ -190,6 +195,116 @@ export async function searchLive(
   });
   if (!res.ok) throw await requestError(res);
   return res.json();
+}
+
+export async function fetchResearch(signal?: AbortSignal): Promise<ResearchResponse> {
+  const res = await fetch(resolveApiBase() + "/research", { signal });
+  if (!res.ok) throw await requestError(res);
+  return res.json();
+}
+
+export async function refreshResearch(signal?: AbortSignal): Promise<ResearchResponse> {
+  const res = await fetch(resolveApiBase() + "/research/refresh", { method: "POST", signal });
+  if (res.status === 409) throw new Error("另一轮投研采集正在进行，完成后会显示新入库的线索。");
+  if (!res.ok) throw await requestError(res);
+  return res.json();
+}
+
+export async function exportResearchFile(format: "markdown" | "zip"): Promise<void> {
+  const res = await fetch(resolveApiBase() + "/research/export?format=" + format);
+  if (!res.ok) throw await requestError(res);
+  const data = await res.json();
+  saveClientFile(data.filename, data.content, data.mimeType, data.encoding === "base64" ? "base64" : "utf-8");
+}
+
+export async function saveResearchSnapshot(evidence: Pick<ResearchEvidence, "sha256" | "mimeType"> & { kind: string }): Promise<void> {
+  if (!/^[a-f0-9]{64}$/i.test(evidence.sha256)) throw new Error("缺少可核验的快照指纹。");
+  const res = await fetch(resolveApiBase() + "/research/snapshots/" + evidence.sha256);
+  if (!res.ok) throw await requestError(res);
+  const mimeType = evidence.mimeType.split(";", 1)[0].trim().toLowerCase();
+  const extensions: Record<string, string> = {
+    "application/pdf": "pdf",
+    "text/csv": "csv",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx"
+  };
+  const extension = extensions[mimeType] || (evidence.kind === "attachment" ? "bin" : "txt");
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  let contents = "";
+  for (let offset = 0; offset < bytes.length; offset += 32768) {
+    contents += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
+  }
+  saveClientFile("ProofVault_" + evidence.sha256 + "." + extension, btoa(contents),
+    extensions[mimeType] ? mimeType : "application/octet-stream", "base64");
+}
+
+function workspaceProjectPath(id: string): string {
+  return "/workspace/projects/" + encodeURIComponent(id);
+}
+
+async function requestWorkspace<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(resolveApiBase() + path, init);
+  if (!res.ok) throw await requestError(res);
+  return res.json();
+}
+
+export function runDiligence(query: string, projectId?: string, signal?: AbortSignal): Promise<WorkspaceEntry> {
+  return requestWorkspace("/workspace/diligence", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: query.trim(), ...(projectId ? { projectId } : {}) }),
+    signal
+  });
+}
+
+export function fetchWorkspaceProject(id: string, signal?: AbortSignal): Promise<WorkspaceEntry> {
+  return requestWorkspace(workspaceProjectPath(id), { signal });
+}
+
+export function patchWorkspaceTracking(id: string, patch: TrackingPatch): Promise<WorkspaceEntry> {
+  return requestWorkspace(workspaceProjectPath(id) + "/tracking", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch)
+  });
+}
+
+export function fetchWatchlist(signal?: AbortSignal): Promise<WorkspaceWatchlist> {
+  return requestWorkspace("/workspace/watchlist", { signal });
+}
+
+export function refreshWatchlist(signal?: AbortSignal): Promise<WorkspaceWatchlist> {
+  return requestWorkspace("/workspace/watchlist/refresh", { method: "POST", signal });
+}
+
+export async function exportDiligenceMemo(id: string, includeNotes = false): Promise<void> {
+  const data = await requestWorkspace<{ filename: string; content: string; mimeType: string; encoding?: "base64" }>(
+    workspaceProjectPath(id) + "/memo?includeNotes=" + includeNotes
+  );
+  saveClientFile(data.filename, data.content, data.mimeType, data.encoding ?? "utf-8");
+}
+
+export function fetchDiligenceExamples(signal?: AbortSignal): Promise<{ items: DiligenceReport[] }> {
+  return requestWorkspace("/workspace/examples", { signal });
+}
+
+export function runBatchDiligence(input: BatchInput, signal?: AbortSignal): Promise<BatchDiligence> {
+  return requestWorkspace("/workspace/batches", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+    signal
+  });
+}
+
+export function fetchBatchDiligence(id: string, signal?: AbortSignal): Promise<BatchDiligence> {
+  return requestWorkspace("/workspace/batches/" + encodeURIComponent(id), { signal });
+}
+
+export async function exportDiligenceBrief(scope: "project" | "batch", id: string): Promise<void> {
+  const base = scope === "project" ? workspaceProjectPath(id) : "/workspace/batches/" + encodeURIComponent(id);
+  const data = await requestWorkspace<{ filename: string; content: string; mimeType: string }>(base + "/brief");
+  saveClientFile(data.filename, data.content, data.mimeType, "utf-8");
 }
 
 export async function patchProjectCuration(
@@ -578,16 +693,17 @@ export async function syncObsidianVault(payload?: {
 // Daily Archives, Audit Trail & GitHub Leaderboard APIs
 // ============================================================================
 
-function archiveFilters(section: ContentSection, region: RegionScope, sections?: ConcreteSection[]): string {
+function archiveFilters(section: ContentSection, region: RegionScope, sections?: ConcreteSection[], earlyResearch?: boolean): string {
   const filters = new URLSearchParams({ section, region });
   if (section === "all" && sections) filters.set("sections", sections.join(","));
+  if (earlyResearch) filters.set("earlyResearch", "true");
   return filters.toString();
 }
 
 export async function fetchDailyArchives(
-  section: ContentSection = "all", region: RegionScope = "all", sections?: ConcreteSection[]
+  section: ContentSection = "all", region: RegionScope = "all", sections?: ConcreteSection[], earlyResearch?: boolean
 ): Promise<DailyArchivesResponse> {
-  const res = await fetch(`${resolveApiBase()}/archives/daily?${archiveFilters(section, region, sections)}`);
+  const res = await fetch(`${resolveApiBase()}/archives/daily?${archiveFilters(section, region, sections, earlyResearch)}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -596,9 +712,10 @@ export async function fetchDailyArchiveDetail(
   date: string,
   section: ContentSection = "all",
   region: RegionScope = "all",
-  sections?: ConcreteSection[]
+  sections?: ConcreteSection[],
+  earlyResearch?: boolean
 ): Promise<DailyArchiveDetail> {
-  const filters = archiveFilters(section, region, sections);
+  const filters = archiveFilters(section, region, sections, earlyResearch);
   const res = await fetch(`${resolveApiBase()}/archives/daily/${encodeURIComponent(date)}?${filters}`);
   if (res.status === 404) {
     return { date, mdPath: "", updatedAt: "", projectCount: 0, runCount: 0, markdown: "", projectIds: [], articles: [], runs: [] };
@@ -680,7 +797,7 @@ export async function refreshGithubLeaderboard(params: {
 // GitHub Releases Auto-Updater APIs
 // ============================================================================
 
-export function createDefaultUpdaterStatus(settings?: SystemSettingsView, currentVersion = "1.0.0"): UpdaterStatus {
+export function createDefaultUpdaterStatus(settings?: SystemSettingsView, currentVersion = "1.2.0"): UpdaterStatus {
   const repo = settings ? settings.githubUpdateRepo : DEFAULT_GITHUB_UPDATE_REPO;
   return {
     currentVersion,
@@ -710,7 +827,7 @@ export function createDefaultUpdaterStatus(settings?: SystemSettingsView, curren
   };
 }
 
-function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "1.0.0"): UpdaterStatus {
+function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "1.2.0"): UpdaterStatus {
   const currentVersion = raw.currentVersion || fallbackVersion;
   return {
     currentVersion,
@@ -740,7 +857,7 @@ function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "
   };
 }
 
-export async function fetchUpdaterStatus(fallbackVersion = "1.0.0"): Promise<UpdaterStatus | null> {
+export async function fetchUpdaterStatus(fallbackVersion = "1.2.0"): Promise<UpdaterStatus | null> {
   try {
     const res = await fetch(`${resolveApiBase()}/updater/status`);
     if (!res.ok) return null;
@@ -750,7 +867,7 @@ export async function fetchUpdaterStatus(fallbackVersion = "1.0.0"): Promise<Upd
   }
 }
 
-export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.0.0"): Promise<UpdaterStatus> {
+export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.2.0"): Promise<UpdaterStatus> {
   const body = repo !== undefined && repo.trim() ? { repo: repo.trim() } : {};
   const res = await fetch(`${resolveApiBase()}/updater/check`, {
     method: "POST",
@@ -764,7 +881,7 @@ export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.0.0"
   return normalizeUpdaterStatus(await res.json(), fallbackVersion);
 }
 
-export async function downloadGithubUpdate(fallbackVersion = "1.0.0"): Promise<UpdaterStatus> {
+export async function downloadGithubUpdate(fallbackVersion = "1.2.0"): Promise<UpdaterStatus> {
   const res = await fetch(`${resolveApiBase()}/updater/download`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -838,9 +955,15 @@ export function recordToArticleCard(
   const sec = inferRecordSection(r);
   const primaryUrl =
     r.paper?.absUrl || r.github.url || r.sources[0]?.url || "https://github.com";
-  const title = cleanPlainText(
+  const projectTitle = cleanPlainText(
     r.editorialTitle || (r.subtitle ? `${r.name}：${r.subtitle}` : r.name)
   );
+  const awardEvent = cleanPlainText(r.award.event || r.award.shortEvent);
+  const awardTier = cleanPlainText(r.award.tier);
+  const awardHeading = sec === "awards" && awardTier
+    ? [awardEvent, awardTier].filter(value => value && !projectTitle.includes(value)).join(" · ")
+    : "";
+  const title = awardHeading ? projectTitle + " · " + awardHeading : projectTitle;
 
   const paragraphs: string[] = [];
   if (r.editorialBody) {
@@ -862,16 +985,16 @@ export function recordToArticleCard(
       if (awardLine) {
         paragraphs.push(
           lang === "en"
-            ? `Recognized in ${awardLine}${r.github.vitalityNote ? `. ${cleanPlainText(r.github.vitalityNote)}` : "."}`
-            : `该项目入选 ${awardLine}${r.github.vitalityNote ? `，${cleanPlainText(r.github.vitalityNote)}` : ""}。`
+            ? `Recognized in ${awardLine}.`
+            : `该项目入选 ${awardLine}。`
         );
       }
-    } else if (r.github.vitalityNote && r.github.url) {
+    } else if (r.github.url) {
       const stackNote = r.github.stack.length > 0 ? r.github.stack.slice(0, 3).join("、") : "";
       paragraphs.push(
         lang === "en"
-          ? `Active repository (${r.github.repo})${stackNote ? ` built with ${stackNote}` : ""}. ${cleanPlainText(r.github.vitalityNote)}.`
-          : `代码仓库 ${r.github.repo}${stackNote ? ` 主要采用 ${stackNote} 构建` : ""}，${cleanPlainText(r.github.vitalityNote)}。`
+          ? `Public repository (${r.github.repo})${stackNote ? ` built with ${stackNote}` : ""}.`
+          : `公开仓库 ${r.github.repo}${stackNote ? ` 主要采用 ${stackNote} 构建` : ""}。`
       );
     }
   }
@@ -950,6 +1073,12 @@ export function recordToArticleCard(
     highlights,
     links,
     updatedBadge,
+    eventDate: r.eventDate,
+    awardDate: r.awardDate,
+    firstCapturedAt: r.firstCapturedAt,
+    latestActivityAt: r.latestActivityAt,
+    vitality: r.vitality,
+    softwareTrack: r.softwareTrack,
     timestamp: (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || "").slice(0, 16)
   };
 }
@@ -1154,6 +1283,20 @@ export function generateLocalMarkdownBriefing(
     list.forEach((r, index) => {
       const card = recordToArticleCard(r, lang);
       lines.push(`## ${index + 1}. [${card.title}](${card.primaryUrl})`, "");
+      const undated = lang === "en" ? "Unverified" : "待核验";
+      const moments = lang === "en" ? [
+        "Award / publication: " + (r.awardDate || r.eventDate || undated),
+        "First capture: " + (r.firstCapturedAt || undated),
+        "Latest development activity: " + (r.latestActivityAt || undated)
+      ] : [
+        "获奖/发布日 " + (r.awardDate || r.eventDate || undated),
+        "首次捕获日 " + (r.firstCapturedAt || undated),
+        "最新开发异动日 " + (r.latestActivityAt || undated)
+      ];
+      if (card.section === "awards") {
+        moments.push(lang === "en" ? (r.vitality || "insufficient_evidence").replaceAll("_", " ") : vitalityLabel(r.vitality));
+      }
+      lines.push(moments.join(" · "), "");
       card.paragraphs.forEach(p => {
         lines.push(p, "");
       });
@@ -1229,6 +1372,7 @@ export async function exportRecordsFile(
     includeAuditTrail?: boolean;
     language?: OutputLanguage;
     auditDefaultExpanded?: boolean;
+    earlyResearch?: boolean;
   }
 ): Promise<void> {
   if (backendOnline) {
@@ -1243,6 +1387,7 @@ export async function exportRecordsFile(
         region: options?.region,
         groupByDate: options?.groupByDate ?? Boolean(options?.dates?.length),
         includeAuditTrail: options?.includeAuditTrail ?? false,
+        ...(options?.earlyResearch ? { earlyResearch: true } : {}),
         format
       })
     });

@@ -129,11 +129,11 @@ def test_snapshot_write_failure_rolls_back_project_and_index(
 @pytest.mark.parametrize(
     ("award", "commit", "active"),
     [
-        ("2025-01-01", "2025-01-31T00:00:00Z", False),
+        ("2025-01-01", "2025-01-31T00:00:00Z", True),
         ("2025-01-01", "2025-01-31T08:00:01+08:00", True),
         (2025, "2026-01-30T00:00:00Z", False),
-        ("2025", "2026-02-01T00:00:00Z", True),
-        (None, "2026-09-10T00:00:00Z", True),
+        ("2025", "2026-02-01T00:00:00Z", False),
+        (None, "2026-09-10T00:00:00Z", False),
         (None, "2026-09-09T23:59:59Z", False),
         ("2020", "2026-12-10T00:00:00Z", False),
         ("2020", "invalid", False),
@@ -141,4 +141,5 @@ def test_snapshot_write_failure_rolls_back_project_and_index(
 )
 def test_vitality_boundaries(award, commit, active):
     now = datetime(2026, 12, 9, tzinfo=UTC)
-    assert compute_post_award_vitality(award, commit, now=now) is active
+    assert compute_post_award_vitality(award, commit, now=now, repository_verified=True) is active
+    assert not compute_post_award_vitality(award, commit, now=now)

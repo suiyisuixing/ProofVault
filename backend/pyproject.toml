@@ -4,20 +4,24 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "proofvault-backend"
-version = "1.0.0"
-requires-python = ">=3.13"
+version = "1.2.0"
+requires-python = ">=3.11"
 dependencies = [
     "beautifulsoup4>=4.13,<5",
     "croniter>=6,<7",
     "fastapi>=0.115,<1",
-    "httpx>=0.28,<0.29",
+    "httpx[http2]>=0.28,<0.29",
     "pydantic>=2.11,<3",
     "pypdf>=6,<7",
     "uvicorn>=0.34,<1",
+    "openpyxl>=3.1,<4",
+    "python-docx>=1.2,<2",
+    "tzlocal>=5.2,<6; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
-test = ["httpx2>=2,<3", "pytest>=8,<10"]
+test = ["pytest>=8,<10"]
+render = ["crawl4ai==0.9.6"]
 
 [tool.setuptools.packages.find]
 include = ["app", "app.*"]

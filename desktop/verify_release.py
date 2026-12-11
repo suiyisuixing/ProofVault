@@ -1,6 +1,7 @@
 """Validate the current release without installing it or touching the user's library."""
 
 import base64
+from hashlib import sha256
 from html.parser import HTMLParser
 import json
 import os
@@ -21,13 +22,14 @@ from zipfile import ZipFile
 from ds_store import DSStore
 
 PROJECT = Path(__file__).resolve().parents[1]
-VERSION = os.environ.get("PROOFVAULT_VERSION") or "0.1"
+VERSION = os.environ.get("PROOFVAULT_VERSION") or "1.2.0"
 TRIAL = VERSION == "0.1"
 DEFAULT_RELEASE = PROJECT / "release"
 if TRIAL:
-    DEFAULT_RELEASE = DEFAULT_RELEASE / "local-preview"
+    DEFAULT_RELEASE = DEFAULT_RELEASE / "本地试用版-0.1"
 RELEASE = Path(os.environ.get("PROOFVAULT_RELEASE_DIR") or DEFAULT_RELEASE).resolve()
 ASSETS = PROJECT / "assets"
+TEMPLATE_VERSION = plistlib.loads((PROJECT / "desktop/Info.plist").read_bytes())["CFBundleShortVersionString"]
 APP = "ProofVault.app"
 PKG = f"ProofVault-{VERSION}-Installer.pkg"
 DMG = f"ProofVault-{VERSION}-macOS-arm64.dmg"
@@ -68,6 +70,7 @@ def isolated_environment(directory):
         "TMPDIR": str(temporary),
         "TZ": "Asia/Shanghai",
         "PROOFVAULT_DATA_DIR": str(directory / "data"),
+        "WEWE_RSS_BASE_URL": "",
     }
 
 
@@ -147,6 +150,8 @@ def verify_relocation(work):
             verify_phase_06(request)
             verify_phase_08(work, request)
             verify_phase_10(request)
+            verify_phase_12(request)
+            verify_phase_13(request)
         finally:
             if engine.poll() is None:
                 engine.terminate()
@@ -271,6 +276,53 @@ def verify_phase_10(request):
     print("Phase 10 bundled search validation, regional archives and update-size default verified")
 
 
+def verify_phase_12(request):
+    _, body = request("/api/v1/workspace/watchlist")
+    assert json.loads(body) == {"items": [], "errors": []}
+    _, body = request("/api/v1/projects?earlyResearch=true")
+    assert json.loads(body)["total"] == 0
+    try:
+        request("/api/v1/workspace/projects/not-in-this-library")
+    except HTTPError as error:
+        with error:
+            assert error.code == 404 and json.load(error) == {"detail": "项目不存在"}
+    else:
+        raise AssertionError("Workspace returned a record for an unknown project")
+    print("Phase 12 bundled workspace, watchlist and early research filter verified")
+
+
+def verify_phase_13(request):
+    _, body = request("/api/v1/research")
+    research = json.loads(body)
+    assert research["total"] == 0 and research["items"] == []
+    assert research["sources"]["official"]["status"] == "pending"
+    assert research["sources"]["weweRss"]["status"] == "not_configured"
+    assert research["sources"]["crawl4ai"]["status"] == "offline"
+    try:
+        request("/api/v1/research/snapshots/" + "0" * 64)
+    except HTTPError as error:
+        with error:
+            assert error.code == 404 and json.load(error) == {"detail": "找不到可核验的原始快照"}
+    else:
+        raise AssertionError("Research returned bytes for a missing snapshot")
+    _, example_body = request("/api/v1/workspace/examples")
+    cases = json.loads(example_body)["items"]
+    assert 1 <= len(cases) <= 2
+    case = cases[0]
+    assert case["vitality"] == "confirmed_post_award_active"
+    assert case["awardDate"] and case["latestActivityAt"] > case["awardDate"]
+    assert case["questions"] and any(row["status"] == "verified" and row["kind"] == "repository" for row in case["related"])
+    for item in case["evidence"]:
+        _, source = request("/api/v1/research/snapshots/" + item["sha256"])
+        assert sha256(source).hexdigest() == item["sha256"]
+    _, brief_body = request(f"/api/v1/workspace/projects/{case['key']}/brief")
+    brief = json.loads(brief_body)
+    assert brief["filename"].endswith(".html") and brief["mimeType"] == "text/html"
+    assert "SHA-256" in brief["content"] and case["awardDate"] in brief["content"] and "<script" not in brief["content"]
+    print("Phase 13 relocated real example and its evidence opened without outbound requests")
+    print("Phase 13 optional sources degrade gracefully and snapshot route verifies local evidence")
+
+
 def isolated_check_environment(work):
     return {"PATH": "/usr/bin:/bin", "HOME": str(work / "home"), "TMPDIR": str(work / "tmp")}
 
@@ -315,7 +367,7 @@ def verify_installer(work):
     assert distribution.find("volume-check/allowed-os-versions/os-version").get("min") == "13.0"
     for page in ("welcome", "conclusion"):
         filename = distribution.find(page).get("file")
-        expected = (ASSETS / filename).read_bytes().replace(b"1.0.0", VERSION.encode())
+        expected = (ASSETS / filename).read_bytes().replace(TEMPLATE_VERSION.encode(), VERSION.encode())
         assert (expanded / "Resources" / filename).read_bytes() == expected
     app = component / "Payload" / APP
     verify_embedded_app(app)

@@ -116,7 +116,9 @@ def export_projects(payload: ExportRequest, repository: Repo) -> ExportResponse:
     today = repository.clock().date().isoformat()
     scope = ArchiveScope(payload.section, payload.region,
                          tuple(payload.sections) if payload.sections is not None else None,
-                         frozenset() if payload.dates else frozenset(payload.project_ids))
+                         frozenset() if payload.dates else frozenset(payload.project_ids),
+                         early_research=payload.early_research,
+                         documentation_repos=repository.documentation_repos() if payload.early_research else frozenset())
     by_date = bool(payload.dates or payload.group_by_date or payload.include_audit_trail)
     if payload.format == "zip":
         content = zip_for_days(build_sections(payload, repository, scope), payload.include_audit_trail, redactor)

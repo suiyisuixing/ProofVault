@@ -38,6 +38,9 @@ import {
   IconShield
 } from "./Icons";
 import { DAILY_SECTIONS, filterDailyItems, READING_REGIONS } from "../dailyReading";
+import { applyEarlyResearch } from "../workspaceReading";
+import { EarlyResearchToggle } from "./EarlyResearchToggle";
+import { DisciplineToggle, ProjectEvidenceDates, ProjectVitality } from "./ProjectEvidenceDates";
 
 interface Props {
   viewRegion: RegionScope;
@@ -51,8 +54,12 @@ interface Props {
   onRequestSectionUpdate: (section: ContentSection) => void;
   onQuickSearch: (query: string) => void;
   onOpenGenerationSettings: () => void;
-  modelControl: React.ReactNode;
+  showAllDisciplines?: boolean;
+  onShowAllDisciplines?: (enabled: boolean) => void;
   refreshTrigger: number;
+  earlyResearch: boolean;
+  onEarlyResearchChange: (enabled: boolean) => void;
+  onDiligence: (target: { id?: string; query?: string }) => void;
 }
 
 export const DailyContentView: React.FC<Props> = ({
@@ -67,8 +74,12 @@ export const DailyContentView: React.FC<Props> = ({
   onRequestSectionUpdate,
   onQuickSearch,
   onOpenGenerationSettings,
-  modelControl,
-  refreshTrigger
+  showAllDisciplines,
+  onShowAllDisciplines,
+  refreshTrigger,
+  earlyResearch,
+  onEarlyResearchChange,
+  onDiligence
 }) => {
   const [quickQuery, setQuickQuery] = useState("");
   const [showDateRail, setShowDateRail] = useState<boolean>(true);
@@ -172,20 +183,21 @@ export const DailyContentView: React.FC<Props> = ({
     return () => { cancelled = true; };
   }, [activeDate, backendOnline, records, settings.outputLanguage, settings.auditDefaultExpanded, refreshTrigger]);
 
-  const dayCards = detail?.date === activeDate ? (detail.articles ?? []) : [];
+  const dayCards = applyEarlyResearch(detail?.date === activeDate ? (detail.articles ?? []) : [], earlyResearch)
+    .filter(card => showAllDisciplines || card.softwareTrack !== "other");
   const articleCards = filterDailyItems(dayCards, sectionFilter, viewRegion);
   const exportDates = async (format: "zip" | "markdown", dates: string[]) => {
     setActionError("");
     try {
       const exportRecords = backendOnline
         ? []
-        : records.filter(record =>
+        : applyEarlyResearch(records, earlyResearch).filter(record =>
             (viewRegion === "all" || record.region === viewRegion) &&
             (sectionFilter === "all" || inferRecordSection(record) === sectionFilter)
           );
       await exportRecordsFile(exportRecords, format, backendOnline, {
         dates, section: sectionFilter, region: viewRegion, groupByDate: true, includeAuditTrail: format === "zip",
-        language: settings.outputLanguage, auditDefaultExpanded: settings.auditDefaultExpanded
+        language: settings.outputLanguage, auditDefaultExpanded: settings.auditDefaultExpanded, earlyResearch
       });
     } catch (error) {
       setActionError(`导出失败：${error instanceof Error ? error.message : "请重试"}`);
@@ -197,8 +209,8 @@ export const DailyContentView: React.FC<Props> = ({
     try {
       let markdown;
       if (backendOnline) {
-        const archive = sectionFilter === "all" && viewRegion === "all"
-          ? detail : await fetchDailyArchiveDetail(activeDate, sectionFilter, viewRegion);
+        const archive = sectionFilter === "all" && viewRegion === "all" && !earlyResearch
+          ? detail : await fetchDailyArchiveDetail(activeDate, sectionFilter, viewRegion, undefined, earlyResearch);
         markdown = archive?.markdown;
       } else {
         const visibleIds = new Set(articleCards.map(card => card.id));
@@ -439,6 +451,7 @@ export const DailyContentView: React.FC<Props> = ({
                   {section.label} <span className="tabular">{filterDailyItems(dayCards, section.id, viewRegion).length}</span>
                 </button>
               ))}
+              <EarlyResearchToggle enabled={earlyResearch} onChange={onEarlyResearchChange} />
             </div>
             <div role="group" aria-label="阅读范围" className="inline-flex flex-wrap gap-0.5 p-0.5 rounded-xl border border-[var(--pv-border)] bg-[var(--pv-bg-elevated)]">
               {READING_REGIONS.map(region => (
@@ -470,7 +483,7 @@ export const DailyContentView: React.FC<Props> = ({
                 <IconGlobe className="w-3.5 h-3.5" />
                 下次生成：{scopeLabel} · {langLabel}
               </button>
-              {modelControl}
+              {onShowAllDisciplines && <DisciplineToggle enabled={Boolean(showAllDisciplines)} onChange={onShowAllDisciplines} />}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -501,12 +514,12 @@ export const DailyContentView: React.FC<Props> = ({
               <p className="text-sm text-[var(--pv-text-secondary)]">
                 {loading || (activeDate && detail?.date !== activeDate && !actionError)
                   ? "正在读取当日内容…"
-                  : "当前日期、分类和阅读范围内暂无内容。"}
+                  : earlyResearch ? "当前筛选没有已识别的早期线索。关闭早期投研模式可查看全部内容。" : "当前日期、分类和阅读范围内暂无内容。"}
               </p>
             </div>
           ) : (
             <div className="space-y-4">
-              {articleCards.map((card, index) => (
+              {articleCards.map(card => (
                 <article
                   key={card.id}
                   className="p-5 sm:p-6 rounded-2xl bg-[var(--pv-surface)] border border-[var(--pv-border)] space-y-3.5 transition-colors hover:border-[var(--pv-border-strong)]"
@@ -536,11 +549,14 @@ export const DailyContentView: React.FC<Props> = ({
                       ) : null}
                     </div>
 
-                    <span className="mono tabular text-[var(--pv-text-muted)]">
-                      #{index + 1}
-                      {card.timestamp ? ` · ${card.timestamp}` : ""}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      {card.section === "awards" && <ProjectVitality value={card.vitality} />}
+                      {backendOnline && <button type="button" className="font-semibold text-[var(--pv-link)] hover:underline underline-offset-4"
+                        onClick={() => onDiligence({ id: card.id, query: card.title })}>项目尽调</button>}
+                    </div>
                   </div>
+
+                  <ProjectEvidenceDates {...card} />
 
                   {/* Clickable Article Headline */}
                   <h3 className="text-base sm:text-lg font-bold leading-snug text-[var(--pv-text)]">

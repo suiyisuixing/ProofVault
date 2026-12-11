@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.message import Message
 from time import monotonic
+from typing import TypeAlias
 from urllib.parse import SplitResult, urljoin
 
 import httpx
@@ -16,10 +17,22 @@ from app.config import Settings
 from app.provenance_gate import ProvenanceError, iso_utc, validate_source_url
 
 MAX_BYTES = 8 * 1024 * 1024
+MAX_OFFICIAL_ATTACHMENT_BYTES = 20 * 1024 * 1024
+BINARY_ATTACHMENT_TYPES = {
+    "application/pdf", "application/octet-stream",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 USER_AGENT = "ProofVault/1.0 (public evidence archive)"
 FAKE_IP_BLOCK = ipaddress.ip_network("198.18.0.0/15")
 NON_PUBLIC_SUFFIXES = (".localdomain", ".internal", ".intranet", ".lan", ".home", ".corp", ".onion")
+# Response policy needed when a public browser request is fulfilled through the pinned fetcher.
+RENDER_POLICY_HEADERS = {
+    "access-control-allow-credentials", "access-control-allow-origin", "access-control-expose-headers",
+    "content-security-policy", "cross-origin-opener-policy", "cross-origin-resource-policy",
+    "permissions-policy", "referrer-policy", "x-content-type-options", "x-frame-options",
+}
 
 
 class FetchError(ValueError):
@@ -111,9 +124,10 @@ class FetchedDocument:
     http_code: int
     reason: str
     fetched_at: str
+    response_headers: tuple[tuple[str, str], ...] = ()
 
 
-type FetchObserver = Callable[[str, FetchedDocument | None, FetchError | None, int], None]
+FetchObserver: TypeAlias = Callable[[str, FetchedDocument | None, FetchError | None, int], None]
 
 
 class PublicFetcher:
@@ -128,10 +142,17 @@ class PublicFetcher:
         self.observer = observer
         self.connect_timeout = timeout
         self.read_timeout = timeout
+        self.attachment_host = ""
 
     def limited(self, seconds: float) -> "PublicFetcher":
         fetcher = copy(self)
         fetcher.deadline = min(self.deadline, monotonic() + seconds)
+        return fetcher
+
+    def with_official_attachment_limit(self, *, host: str) -> "PublicFetcher":
+        """Permit a larger binary body from the already identified organizer host."""
+        fetcher = copy(self)
+        fetcher.attachment_host = host.lower().rstrip(".")
         return fetcher
 
     def fast_requests(self, *, connect: float, read: float) -> "PublicFetcher":
@@ -211,9 +232,15 @@ class PublicFetcher:
                         raise FetchError(f"来源返回 HTTP {response.status_code}", status_code=response.status_code)
                     if response.headers.get("cf-mitigated", "").lower() == "challenge":
                         raise FetchError("来源返回访问验证页，缺少可核验正文")
-                    body = self._read_body(response, deadline)
                     content = Message()
                     content["Content-Type"] = response.headers.get("Content-Type", "application/octet-stream")
+                    body_limit = MAX_BYTES
+                    if (
+                        parts.hostname.lower().rstrip(".") == self.attachment_host
+                        and content.get_content_type() in BINARY_ATTACHMENT_TYPES
+                    ):
+                        body_limit = MAX_OFFICIAL_ATTACHMENT_BYTES
+                    body = self._read_body(response, deadline, body_limit)
                     return FetchedDocument(
                         url=url,
                         body=body,
@@ -222,6 +249,8 @@ class PublicFetcher:
                         http_code=response.status_code,
                         reason=response.reason_phrase or "OK",
                         fetched_at=iso_utc(datetime.now(UTC)),
+                        response_headers=tuple((name, value) for name, value in response.headers.items()
+                                               if name in RENDER_POLICY_HEADERS),
                     )
         except ProvenanceError as error:
             raise FetchError(str(error)) from None
@@ -236,13 +265,13 @@ class PublicFetcher:
         raise FetchError("来源重定向次数过多")
 
     @staticmethod
-    def _read_body(response: httpx.Response, deadline: float) -> bytes:
+    def _read_body(response: httpx.Response, deadline: float, max_bytes: int = MAX_BYTES) -> bytes:
         content_encoding = response.headers.get("content-encoding", "identity").lower().strip()
         if content_encoding not in {"", "identity", "gzip"}:
             raise FetchError("来源响应使用了不支持的压缩格式")
         length = response.headers.get("content-length")
-        if length and length.isdigit() and int(length) > MAX_BYTES:
-            raise FetchError("来源响应超过 8 MiB")
+        if length and length.isdigit() and int(length) > max_bytes:
+            raise FetchError(f"来源响应超过 {max_bytes // (1024 * 1024)} MiB")
         decoder = zlib.decompressobj(wbits=31) if content_encoding == "gzip" else None
         chunks = response.iter_raw(chunk_size=32 * 1024) if decoder else response.iter_bytes()
         body = bytearray()
@@ -251,11 +280,11 @@ class PublicFetcher:
                 raise FetchError("读取来源正文超时")
             if decoder:
                 try:
-                    chunk = decoder.decompress(chunk, MAX_BYTES - len(body) + 1)
+                    chunk = decoder.decompress(chunk, max_bytes - len(body) + 1)
                 except zlib.error:
                     raise FetchError("来源 gzip 正文无法解压") from None
-            if len(body) + len(chunk) > MAX_BYTES:
-                raise FetchError("来源响应超过 8 MiB")
+            if len(body) + len(chunk) > max_bytes:
+                raise FetchError(f"来源响应超过 {max_bytes // (1024 * 1024)} MiB")
             body.extend(chunk)
         if decoder and (not decoder.eof or decoder.unused_data):
             raise FetchError("来源 gzip 正文不完整或格式无效")

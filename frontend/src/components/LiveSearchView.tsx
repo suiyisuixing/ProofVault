@@ -3,12 +3,17 @@ import { DAILY_SECTIONS } from "../dailyReading";
 import { createManualProject, fetchProjects, recordToArticleCard, searchLive } from "../services/apiClient";
 import type { ContentSection, IntelligenceRecord, LiveSearchItem, RegionScope } from "../types/intelligence";
 import { IconExternal, IconSearch } from "./Icons";
+import { EarlyResearchToggle } from "./EarlyResearchToggle";
+import { categoryLabels } from "../workspaceReading";
 
 interface Props {
   initialQuery: string;
   backendOnline: boolean;
   onOpenProject: (id: string) => void;
   onImported: () => Promise<void>;
+  earlyResearch: boolean;
+  onEarlyResearchChange: (enabled: boolean) => void;
+  onDiligence: (target: { id?: string; query?: string }) => void;
 }
 
 interface SearchResults {
@@ -37,7 +42,8 @@ function localResult(record: IntelligenceRecord): LiveSearchItem {
     extraUrls: card.links.map(link => link.url).filter(url => url !== card.primaryUrl),
     snippet: card.paragraphs.join(" "),
     highlights: card.highlights,
-    publishedAt: record.paper?.publishedAt ?? ""
+    publishedAt: record.paper?.publishedAt ?? "",
+    researchCategory: record.researchCategory
   };
 }
 
@@ -50,7 +56,9 @@ function webUrl(url: string): URL | null {
   }
 }
 
-export const LiveSearchView: React.FC<Props> = ({ initialQuery, backendOnline, onOpenProject, onImported }) => {
+export const LiveSearchView: React.FC<Props> = ({
+  initialQuery, backendOnline, onOpenProject, onImported, earlyResearch, onEarlyResearchChange, onDiligence
+}) => {
   const [draft, setDraft] = useState(initialQuery);
   const [request, setRequest] = useState<{ query: string } | null>(initialQuery ? { query: initialQuery } : null);
   const [mode, setMode] = useState<"combined" | "local">("combined");
@@ -73,8 +81,8 @@ export const LiveSearchView: React.FC<Props> = ({ initialQuery, backendOnline, o
     setSelected([]);
 
     const load = mode === "combined"
-      ? searchLive({ query, region, section }, controller.signal)
-      : fetchProjects({ q: query, region, section, sort: "updated", topic: "", onlyActive: false, signal: controller.signal })
+      ? searchLive({ query, region, section, ...(earlyResearch ? { earlyResearch: true } : {}) }, controller.signal)
+      : fetchProjects({ q: query, region, section, sort: "updated", topic: "", onlyActive: false, signal: controller.signal, earlyResearch })
         .then(data => ({ items: data.items.map(localResult) }));
     load.then(data => {
       if (!controller.signal.aborted) setResult(data);
@@ -84,7 +92,7 @@ export const LiveSearchView: React.FC<Props> = ({ initialQuery, backendOnline, o
       if (!controller.signal.aborted) setSearching(false);
     });
     return () => controller.abort();
-  }, [backendOnline, request, mode, region, section]);
+  }, [backendOnline, request, mode, region, section, earlyResearch]);
 
   const items = backendOnline ? (result?.items ?? []) : [];
   const addToVault = async (candidates: LiveSearchItem[]) => {
@@ -179,6 +187,7 @@ export const LiveSearchView: React.FC<Props> = ({ initialQuery, backendOnline, o
                 <option value="local">仅筛本地库</option>
               </select>
             </label>
+            <EarlyResearchToggle enabled={earlyResearch} onChange={onEarlyResearchChange} />
             <label className="inline-flex items-center gap-1.5 text-[var(--pv-text-secondary)]">
               范围
               <select value={region} onChange={event => setRegion(event.target.value as RegionScope)} className={field}>
@@ -218,7 +227,9 @@ export const LiveSearchView: React.FC<Props> = ({ initialQuery, backendOnline, o
         </div>
 
         {backendOnline && !searching && result && items.length === 0 && (
-          <p className="py-8 text-center text-sm text-[var(--pv-text-secondary)]">没有匹配结果，可调整关键词或筛选范围。</p>
+          <p className="py-8 text-center text-sm text-[var(--pv-text-secondary)]">
+            {earlyResearch ? "没有匹配的早期线索。关闭早期投研模式可查看全部结果。" : "没有匹配结果，可调整关键词或筛选范围。"}
+          </p>
         )}
 
         <ul className="rounded-xl border border-[var(--pv-border)] bg-[var(--pv-surface)] divide-y divide-[var(--pv-border)] overflow-hidden empty:hidden" aria-label="搜索结果">
@@ -253,6 +264,7 @@ export const LiveSearchView: React.FC<Props> = ({ initialQuery, backendOnline, o
                   </h3>
                   <p className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-[var(--pv-text-muted)]">
                     <span>{item.sourceName} · {item.region === "cn" ? "国内" : "国外"}{purpose && ` · ${purpose}`}</span>
+                    {item.researchCategory && item.researchCategory !== "unreviewed" && <span>{categoryLabels[item.researchCategory]}</span>}
                     {item.publishedAt && <time className="tabular">{item.publishedAt.slice(0, 10)}</time>}
                     {item.highlights.map((highlight, index) => <span key={index} className="tabular">{highlight}</span>)}
                   </p>
@@ -277,6 +289,13 @@ export const LiveSearchView: React.FC<Props> = ({ initialQuery, backendOnline, o
                     <p role="alert" className="text-xs text-[var(--pv-danger-fg)]">核验未完成：{importState.error}</p>
                   )}
                 </div>
+                {(projectId || item.section === "awards" || !!primaryUrl && ["github.com", "gitee.com", "arxiv.org"].includes(primaryUrl.hostname.replace(/^www\./, ""))) && (
+                  <button type="button" className={secondaryButton}
+                    onClick={() => onDiligence({
+                      id: projectId || undefined,
+                      query: item.section === "awards" ? item.title : primaryUrl?.href ?? item.title
+                    })}>项目尽调</button>
+                )}
                 {projectId ? (
                   <button
                     type="button"

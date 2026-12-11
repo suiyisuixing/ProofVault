@@ -13,7 +13,7 @@ import httpx
 
 from app.audit.store import Redactor
 from app.config import Settings, SettingsStore
-from app.filesystem import exclusive_file_lock
+from app.filesystem import exclusive_file_lock, open_regular_file
 from app.local_time import local_stamp, system_zone
 from app.schemas import SettingsPatch
 from app.updater.github import CHECKSUM_NAME, MAX_ASSET_BYTES, Github, Release, ReleaseAsset, chunks
@@ -42,7 +42,7 @@ def secure_directory(path: Path) -> Path:
 
 def matches_checksum(path: Path, digest: str, size: int) -> bool:
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = open_regular_file(path, os.O_RDONLY)
         with os.fdopen(fd, "rb") as file:
             metadata = os.fstat(file.fileno())
             if not stat.S_ISREG(metadata.st_mode) or not 0 < metadata.st_size <= MAX_ASSET_BYTES:
@@ -289,7 +289,7 @@ class Updater:
             total = plan.asset.size or advertised
             if total > MAX_ASSET_BYTES:
                 raise UpdateError("安装包超过大小上限")
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            fd = open_regular_file(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
             with os.fdopen(fd, "wb") as file:
                 for chunk in chunks(response, total or MAX_ASSET_BYTES, monotonic() + 1800):
                     digest.update(chunk)

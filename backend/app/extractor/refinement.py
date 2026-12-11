@@ -16,7 +16,7 @@ from app.schemas import OutputLanguage
 from app.connectors.common import embedded_metric_only, raw_metrics
 from app.extractor.providers import request_refinement
 from app.provenance_gate import (
-    ProvenanceError, SnapshotStore, compute_post_award_vitality, matching_source_texts, metric_occurs, normalize_text,
+    ProvenanceError, SnapshotStore, matching_source_texts, metric_occurs, normalize_text,
     validate_record,
 )
 from app.schemas import AwardInfo, IntelligenceRecord, MetricItem, SourceEvidence
@@ -231,13 +231,6 @@ def refine_record(
         return record
     metrics, sources = refine_metrics_and_quotes(record, result, texts, assertions, audit)
     award = refine_award(record.award, result.get("award"), assertions) if record.award.tier else record.award
-    github = record.github
-    if github.url and award.year != record.award.year:
-        active = compute_post_award_vitality(award.year, github.last_commit_iso)
-        note = github.vitality_note
-        if github.last_commit_iso:
-            note = "最近提交符合赛后活跃口径" if active else "最近提交未达到赛后活跃阈值"
-        github = github.model_copy(update={"post_award_active": active, "vitality_note": note})
     summary = refine_prose(result, "summary", texts, assertions, record.summary, 220)
     subtitle = refine_prose(result, "subtitle", texts, assertions, record.subtitle, 120)
     if audit:
@@ -260,7 +253,7 @@ def refine_record(
                         )
         audit.note = "模型输入\n" + context + "\n模型输出\n" + redactor.text(json.dumps(result, ensure_ascii=False))
     refined = record.model_copy(update={
-        "summary": summary, "subtitle": subtitle, "award": award, "github": github,
+        "summary": summary, "subtitle": subtitle, "award": award,
         "sources": sources, "metrics": metrics,
     })
     if editorial := supported_editorial(record, result, source_texts, language):

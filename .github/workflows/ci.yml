@@ -1,0 +1,69 @@
+name: ProofVault cross-platform checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        runtime:
+          - python: '3.11'
+            node: '20'
+          - python: '3.12'
+            node: '22'
+          - python: '3.13'
+            node: '24'
+          - python: '3.13'
+            node: '26'
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
+      WEWE_RSS_BASE_URL: ''
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.runtime.python }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.runtime.node }}
+      - name: Backend tests
+        working-directory: backend
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pytest -q
+      - name: Frontend tests and production build
+        working-directory: frontend
+        run: |
+          npm exec --yes --package=pnpm@10.28.1 -- pnpm install --frozen-lockfile
+          npm exec --yes --package=pnpm@10.28.1 -- pnpm test
+          npm exec --yes --package=pnpm@10.28.1 -- pnpm run build
+      - name: Read-only MCP and evidence graph tests
+        if: matrix.runtime.python == '3.13' && matrix.runtime.node == '24'
+        run: |
+          python -m pip install -r mcp_agent/requirements.txt
+          python -m pytest -q mcp_agent/test_mcp_langgraph.py
+      - name: Native Windows launcher and optional source fallback smoke test
+        if: runner.os == 'Windows' && matrix.runtime.node == '24'
+        shell: powershell
+        run: |
+          $env:PROOFVAULT_DATA_DIR = Join-Path $env:RUNNER_TEMP 'proofvault-launch-smoke'
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP 'proofvault-launch-smoke-no-browser'
+          $env:WEWE_RSS_BASE_URL = 'http://127.0.0.1:1'
+          & .\scripts\windows\setup_and_run.ps1 -Python (Get-Command python.exe).Source -Port 18790 -SmokeTest -NoBrowser 6>&1 | Tee-Object -Variable smokeOutput
+          if (($smokeOutput -join "`n") -notmatch 'Crawl4AI offline, WeWe-RSS offline') {
+            throw 'Expected both optional sources to report offline in this isolated smoke test.'
+          }

@@ -9,8 +9,12 @@ import httpx
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-from app.scheduler.radar import RadarScheduler, next_occurrence
+from app.analytics.snapshot_diff import Observation
+from app.provenance_gate import iso_utc
+from app.scheduler.radar import RadarScheduler, latest_occurrence, next_occurrence
 from app.schemas import JobEvent, ScheduleCreate, ScheduleRule
+from app.workspace.models import Entry, TrackingPatch
+from app.workspace.service import Workspace
 
 ROOT = "/api/v1/schedules"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -170,3 +174,120 @@ def test_next_occurrence_uses_wall_clock_across_dst():
     next_at = next_occurrence(rule, now)
     assert next_at == datetime(2026, 3, 8, 8, 30, tzinfo=zone)
     assert next_at.utcoffset() != now.utcoffset()
+
+
+def test_startup_catches_up_only_latest_daily_slot_and_persists_success():
+    clock = Clock()
+
+    def sources(request):
+        if request.url.path == "/trending":
+            return httpx.Response(200, html='<article><h2><a href="/engine/catchup-fixture">Engine</a></h2></article>')
+        if request.url.host == "github.com" and request.url.path == "/engine/catchup-fixture":
+            return httpx.Response(200, html="<main><h1>Engine</h1><p>Catch-up preserves cited engineering evidence.</p></main>")
+        return httpx.Response(503)
+
+    def app(*, startup=True):
+        return create_app(enable_scheduler=startup, schedule_clock=clock, outbound_transport=httpx.MockTransport(sources))
+
+    with TestClient(app(startup=False)) as first:
+        rule = first.post(ROOT, json={"name": "断线补跑", "region": "global", "cronExpr": "30 8 * * *"}).json()
+        assert not first.get("/api/v1/collect/jobs").json()["items"]
+    clock.advance(days=4, minutes=1)
+    assert latest_occurrence(ScheduleRule.model_validate(rule), clock()) == clock()
+    with TestClient(app()) as caught_up:
+        wait_until(lambda: bool(caught_up.get(ROOT).json()["items"][0]["lastSuccessAt"]))
+        assert [item["status"] for item in caught_up.get("/api/v1/collect/jobs").json()["items"]] == ["done"]
+        state, = caught_up.get(ROOT).json()["items"]
+        assert state["lastSuccessAt"] == iso_utc(clock()) and state["nextRunAt"] == "2026-12-14 08:30"
+    clock.advance(minutes=5)
+    with TestClient(app()) as second_boot:
+        [job] = second_boot.get("/api/v1/collect/jobs").json()["items"]
+        assert job["status"] == "done"
+        assert second_boot.get(ROOT).json()["items"][0]["lastSuccessAt"] == state["lastSuccessAt"]
+
+
+def test_startup_failure_keeps_success_and_coalesces_restarts_inside_retry_window():
+    clock = Clock()
+    offline = httpx.MockTransport(lambda request: httpx.Response(503))
+
+    def app(*, startup=True):
+        return create_app(enable_scheduler=startup, schedule_clock=clock, outbound_transport=offline)
+
+    with TestClient(app(startup=False)) as first:
+        rule = first.post(ROOT, json={"name": "断线后重试", "region": "global", "cronExpr": "30 8 * * *"}).json()
+        repo = first.app.state.repository
+        manual = repo.start_schedule_job(rule["id"], now=clock())
+        repo.record_job_event(JobEvent(
+            job_id=manual.job_id, stage="verify_persist", step=4, status="done", progress=100, message="done",
+        ))
+    successful_at = iso_utc(clock())
+    clock.advance(days=2, minutes=2)
+    with TestClient(app()) as failed:
+        wait_until(lambda: failed.get("/api/v1/collect/jobs").json()["items"][0]["status"] == "failed")
+        assert failed.get(ROOT).json()["items"][0]["lastSuccessAt"] == successful_at
+    clock.advance(minutes=1)
+    with TestClient(app()) as too_soon:
+        assert len(too_soon.get("/api/v1/collect/jobs").json()["items"]) == 2
+    clock.advance(minutes=15)
+    with TestClient(app()) as retried:
+        wait_until(lambda: len(retried.get("/api/v1/collect/jobs").json()["items"]) == 3)
+        assert retried.get(ROOT).json()["items"][0]["lastSuccessAt"] == successful_at
+
+
+def test_reenabling_a_rule_does_not_replay_the_disabled_window():
+    clock = Clock()
+    offline = httpx.MockTransport(lambda request: httpx.Response(503))
+    with TestClient(create_app(enable_scheduler=False, schedule_clock=clock, outbound_transport=offline)) as first:
+        rule = first.post(ROOT, json={"name": "暂停巡检", "region": "cn", "cronExpr": "30 8 * * *", "enabled": False}).json()
+        clock.advance(days=3, minutes=2)
+        first.patch(f"{ROOT}/{rule['id']}", json={"enabled": True})
+    with TestClient(create_app(schedule_clock=clock, outbound_transport=offline)) as restarted:
+        assert restarted.get("/api/v1/collect/jobs").json()["items"] == []
+
+
+def test_startup_migrates_legacy_audit_success_without_repeating_finished_slot():
+    clock = Clock()
+    offline = httpx.MockTransport(lambda request: httpx.Response(503))
+    with TestClient(create_app(enable_scheduler=False, schedule_clock=clock, outbound_transport=offline)) as legacy:
+        rule = legacy.post(ROOT, json={"name": "已有巡检历史", "region": "cn", "cronExpr": "30 8 * * *"}).json()
+        clock.advance(minutes=1)
+        repo = legacy.app.state.repository
+        job = repo.start_schedule_job(rule["id"], now=clock())
+        clock.advance(minutes=7)
+        finished_at = iso_utc(clock())
+        repo.record_job_event(JobEvent(
+            job_id=job.job_id, stage="verify_persist", step=4, status="done", progress=100, message="done",
+        ))
+        with repo.db.transaction(write=True) as db:
+            db.execute("DELETE FROM schedule_progress")
+    clock.advance(hours=3)
+    with TestClient(create_app(schedule_clock=clock, outbound_transport=offline)) as upgraded:
+        [preserved] = upgraded.get(ROOT).json()["items"]
+        assert preserved["lastSuccessAt"] == finished_at
+        assert [item["jobId"] for item in upgraded.get("/api/v1/collect/jobs").json()["items"]] == [job.job_id]
+
+
+def test_startup_catches_up_watchlist_using_persisted_item_deadline(monkeypatch):
+    clock = Clock()
+    offline = httpx.MockTransport(lambda request: httpx.Response(503))
+    with TestClient(create_app(enable_scheduler=False, schedule_clock=clock, outbound_transport=offline)) as first:
+        first.app.state.workspace.store.patch(
+            Entry(id="watched-project", title="工程样本", query="工程样本"),
+            TrackingPatch(watching=True, interval_hours=8), clock(),
+        )
+    clock.advance(days=4)
+    calls = []
+
+    def observe(workspace, payload):
+        calls.append(payload.project_id)
+        entry = workspace.entry(payload.project_id)
+        return workspace.store.save_report(entry, Observation(observed_at=iso_utc(clock()), sha256="fixture"), clock())
+
+    monkeypatch.setattr(Workspace, "diligence", observe)
+    with TestClient(create_app(schedule_clock=clock, outbound_transport=offline)) as caught_up:
+        wait_until(lambda: bool(caught_up.get("/api/v1/workspace/watchlist").json()["items"][0]["lastCheckedAt"]))
+        item, = caught_up.get("/api/v1/workspace/watchlist").json()["items"]
+        assert item["lastCheckedAt"] == iso_utc(clock())
+        assert item["nextCheckAt"] == iso_utc(clock() + timedelta(hours=8))
+    with TestClient(create_app(schedule_clock=clock, outbound_transport=offline)):
+        assert calls == ["watched-project"]

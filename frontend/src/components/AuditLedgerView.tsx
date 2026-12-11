@@ -6,6 +6,7 @@ import {
   RawSnapshotView
 } from "../types/intelligence";
 import { saveViewPreference, fetchProjectAudit, fetchRawSnapshot, verifyProjectLinks } from "../services/apiClient";
+import { ProjectEvidenceDates, ProjectVitality } from "./ProjectEvidenceDates";
 import {
   IconAuditLog,
   IconAward,
@@ -15,7 +16,6 @@ import {
   IconExternal,
   IconGithub,
   IconGrip,
-  IconPulse,
   IconShield,
   IconStar,
   IconSwap
@@ -30,6 +30,8 @@ interface Props {
   onSaveNotes: (id: string, notes: string) => Promise<void>;
   backendOnline: boolean;
   onOpenGlobalAudit: () => void;
+  onOpenResearch?: (record: IntelligenceRecord) => void;
+  onOpenDiligence?: (record: IntelligenceRecord) => void;
 }
 
 type ModuleId = "telemetry" | "ledger" | "audit" | "sources" | "notes";
@@ -74,7 +76,9 @@ export const AuditLedgerView: React.FC<Props> = ({
   onToggleCompare,
   onSaveNotes,
   backendOnline,
-  onOpenGlobalAudit
+  onOpenGlobalAudit,
+  onOpenResearch,
+  onOpenDiligence
 }) => {
   const current = records.find(r => r.id === selectedId) || records[0] || null;
 
@@ -288,22 +292,7 @@ export const AuditLedgerView: React.FC<Props> = ({
                     {r.region === "cn" ? "CN" : "INTL"}
                   </span>
                 </div>
-                {r.github.url ? (
-                  <span
-                    className={`mono text-xs px-2 py-0.5 rounded shrink-0 inline-flex items-center gap-1 ${
-                      r.github.postAwardActive
-                        ? "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)]"
-                        : "bg-[var(--pv-stale-bg)] text-[var(--pv-stale-fg)]"
-                    }`}
-                  >
-                    <IconPulse />
-                    {[r.github.postAwardActive ? "活跃" : "停更", r.github.lastCommit].filter(Boolean).join(" · ")}
-                  </span>
-                ) : (
-                  <span className="mono text-xs px-2 py-0.5 rounded shrink-0 bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-muted)]">
-                    未关联仓库
-                  </span>
-                )}
+                <ProjectVitality value={r.vitality} />
               </div>
 
               <p className="text-xs text-[var(--pv-text-muted)] mt-1 line-clamp-1">
@@ -384,10 +373,27 @@ export const AuditLedgerView: React.FC<Props> = ({
                   已归档 {current.sources.length} 条来源
                 </span>
               </div>
+              {current.award.tier && <p className="text-sm font-semibold text-[var(--pv-award-fg)]">
+                {[current.award.event || current.award.shortEvent, current.award.tier].filter(Boolean).join(" · ")}
+              </p>}
+              <ProjectEvidenceDates {...current} />
               <p className="text-sm text-[var(--pv-text-secondary)] leading-relaxed">{current.summary}</p>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
+              {backendOnline && onOpenDiligence && (
+                <button type="button" onClick={() => onOpenDiligence(current)}
+                  className="px-3 py-1.5 rounded-lg border border-[var(--pv-border)] bg-[var(--pv-surface-subtle)] text-xs font-semibold text-[var(--pv-link)] hover:underline">项目尽调与跟进</button>
+              )}
+              {backendOnline && current.section === "awards" && onOpenResearch && (
+                <button
+                  type="button"
+                  onClick={() => onOpenResearch(current)}
+                  className="px-3 py-1.5 rounded-lg border border-[var(--pv-border)] text-xs font-semibold inline-flex items-center gap-1.5 bg-[var(--pv-surface-subtle)] text-[var(--pv-link)] hover:underline"
+                >
+                  <IconShield /> 投研证据
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onToggleCompare(current.id)}
@@ -441,18 +447,8 @@ export const AuditLedgerView: React.FC<Props> = ({
               </span>
             </div>
             <div>
-              <span className="text-[var(--pv-text-muted)] block">仓库最近提交</span>
-              {current.github.url ? (
-                <span
-                  className={`mono text-sm font-bold mt-0.5 block ${
-                    current.github.postAwardActive ? "text-[var(--pv-verified-fg)]" : "text-[var(--pv-stale-fg)]"
-                  }`}
-                >
-                  {current.github.lastCommit || "未核验"}
-                </span>
-              ) : (
-                <span className="text-xs text-[var(--pv-text-muted)] mt-1 block">待补充仓库链接</span>
-              )}
+              <span className="text-[var(--pv-text-muted)] block">代码归属与赛后结论</span>
+              <ProjectVitality value={current.vitality} />
             </div>
             <div>
               <span className="text-[var(--pv-text-muted)] block">自动嗅探技术栈</span>
@@ -793,9 +789,6 @@ export const AuditLedgerView: React.FC<Props> = ({
               {current.curation?.notes || "暂无批注。点击“编辑批注”可随时记录你的研究心得。"}
             </p>
           )}
-        </div>
-        <div className="text-[var(--pv-text-muted)] pt-2 border-t border-[var(--pv-border)]">
-          工程状态备注：{current.github.vitalityNote}
         </div>
       </div>
     );

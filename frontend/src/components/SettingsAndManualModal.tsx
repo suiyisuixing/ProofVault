@@ -1328,6 +1328,10 @@ export const SettingsAndManualModal: React.FC<Props> = ({
             <div className="space-y-4">
               <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
                 <h3 className="text-sm font-bold text-[var(--pv-text)]">日常定时自动生成规则</h3>
+                <p className="text-xs leading-5 text-[var(--pv-text-secondary)]">
+                  在 macOS 关闭最后一个窗口后，应用仍在后台运行。Windows 关闭浏览器后，启动终端继续运行。
+                  退出应用或关闭启动终端、关机及休眠期间会暂停。重新启动时，后台补跑每条逾期采集规则的最新一次和到期盯盘。
+                </p>
                 <div className="space-y-2">
                   {schedules.map(rule => (
                     <div
@@ -1337,7 +1341,10 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                       <div>
                         <div className="font-bold text-[var(--pv-text)]">{rule.name}</div>
                         <div className="mono text-[var(--pv-text-muted)]">
-                          Cron: {rule.cronExpr} · 上次: {rule.lastRunAt || "待运行"} · 下次: {rule.nextRunAt || "已暂停"}
+                          Cron {rule.cronExpr} · 上次启动 {rule.lastRunAt || "待运行"} · 下次 {rule.nextRunAt || "已暂停"}
+                        </div>
+                        <div className="text-xs text-[var(--pv-text-secondary)]">
+                          上次成功 {rule.lastSuccessAt ? new Date(rule.lastSuccessAt).toLocaleString("zh-CN") : "尚未记录"}
                         </div>
                       </div>
                       <div className="flex items-center gap-2">

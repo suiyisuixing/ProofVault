@@ -17,7 +17,9 @@ cd "$backend"
   --name proofvault-engine --distpath "$scratch/dist" --workpath "$scratch/work" --specpath "$scratch" \
   --hidden-import uvicorn.loops.asyncio --hidden-import uvicorn.protocols.http.h11_impl \
   --hidden-import uvicorn.lifespan.on --hidden-import uvicorn.logging \
+  --exclude-module numpy --exclude-module scipy \
   --collect-data certifi --collect-data tzdata \
+  --add-data "$backend/app/workspace/example_evidence:app/workspace/example_evidence" \
   "$backend/run_server.py"
 
 engine="$scratch/dist/proofvault-engine/proofvault-engine"

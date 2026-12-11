@@ -17,6 +17,7 @@ ARXIV_API = "https://export.arxiv.org/api/query"
 ATOM = {"a": "http://www.w3.org/2005/Atom"}
 ARXIV_PACER = RequestPacer(3.0)
 WINNER = re.compile(r"\bwinner(?:s)?\b|\b(?:grand\s+|first\s+|second\s+|third\s+)?prize\b|\b\d(?:st|nd|rd)\s+place\b", re.I)
+PRIZE_BADGE = "#app-prizes, .app-prizes, .software-prizes, .prize-winner, .winner-badge"
 
 
 def is_devpost_project(url: str) -> bool:
@@ -99,24 +100,49 @@ def discover_devpost(fetcher: PublicFetcher, query: str, limit: int, *, winners_
     return []
 
 
+def devpost_event_url(url: str) -> bool:
+    host = urlsplit(url).hostname or ""
+    return host.endswith(".devpost.com") and host.count(".") == 2 and host.split(".")[0] not in {
+        "info", "help", "secure", "blog", "www", "assets", "login",
+    }
+
+
+def devpost_event_links(soup: BeautifulSoup, base: str) -> list[tuple[str, str]]:
+    selected = soup.select(".software-list-content > p a, .hackathon a, a.hackathon-link, #app-hackathon a, .hackathon-tile a")
+    if not selected:
+        selected = [a for a in soup.select('a[href*=".devpost.com"]')
+                    if urlsplit(str(a["href"])).path in {"", "/"}]
+    return list(dict.fromkeys(
+        (title, url) for a in selected
+        if (title := normalize_text(a.get_text(" ", strip=True)))
+        and (url := valid_link(str(a.get("href", "")), base)) and devpost_event_url(url)
+    ))
+
+
 def devpost_article(document: FetchedDocument) -> Article:
     article = clean_web_article(document)
     soup = BeautifulSoup(document.body, "html.parser", from_encoding=document.encoding)
-    badge = soup.select_one("#app-prizes, .app-prizes, .software-prizes, .prize-winner, .winner-badge, .winner")
-    event = soup.select_one('.hackathon a, a.hackathon-link, #app-hackathon a, .hackathon-tile a')
-    if event is None:
-        for link in soup.select('a[href*=".devpost.com"]'):
-            host = urlsplit(valid_link(str(link["href"]), document.url)).hostname or ""
-            if host.endswith(".devpost.com") and host.split(".")[0] not in {"info", "help", "secure", "blog", "www"}:
-                event = link
-                break
+    events = devpost_event_links(soup, document.url)
+    event_text = events[0][0] if events else ""
     if heading := soup.select_one("h1#app-title"):
         name = heading.get_text(" ", strip=True)
         if name:
             article.name = name[:160]
-    prize_text = badge.get_text(" ", strip=True) if badge else ""
-    event_text = event.get_text(" ", strip=True) if event else ""
-    tier = normalize_text(prize_text)[:180] if WINNER.search(prize_text) else ""
+    tier = ""
+    prize_text = ""
+    for marker in soup.select(".software-list-content li > .winner"):
+        group = marker.find_parent(class_="software-list-content")
+        if group and group.select_one("p a"):
+            event_text = normalize_text(group.select_one("p a").get_text(" ", strip=True))
+        prize_text = normalize_text(marker.parent.get_text(" ", strip=True))
+        tier = normalize_text(prize_text[len(marker.get_text(" ", strip=True)):]) or "Winner"
+        tier = tier[:180]
+        if tier != "Winner":
+            break
+    if not tier and (badge := soup.select_one(PRIZE_BADGE + ", .winner")):
+        candidate = normalize_text(badge.get_text(" ", strip=True))
+        if WINNER.search(candidate):
+            prize_text = tier = candidate[:180]
     if tier:
         award_text = "\n".join((article.name, event_text, prize_text))
         current = article.evidence[0]

@@ -1,5 +1,6 @@
 import json
 import socket
+import os
 import stat
 
 import httpx
@@ -62,7 +63,8 @@ def test_phase_one_settings_file_upgrades_on_read_and_write(client, data_dir):
     assert client.put(PATH, json={"googleModel": "other-model"}).status_code == 200
     saved = json.loads(path.read_text())
     assert saved["deepseekApiKey"] == saved["llmApiKey"] == old_secret
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 @pytest.mark.parametrize("proxy", [

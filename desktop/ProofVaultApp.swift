@@ -66,7 +66,7 @@ private struct HealthResponse: Decodable {
 @MainActor
 final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private let dataDirectory = applicationDataDirectory()
-    private let viewPreferenceKeys = ["pv_theme", "pv_layout_v2", "pv_sidebar_width", "pv_sidebar_right", "pv_module_layout_v1"]
+    private let viewPreferenceKeys = ["pv_theme", "pv_layout_v2", "pv_layout_v3", "pv_sidebar_width", "pv_sidebar_right", "pv_module_layout_v1"]
     private var viewPreferencesURL: URL { dataDirectory.appendingPathComponent("ui-preferences.json") }
     private var viewPreferences: [String: String] = [:]
     private var legacyPreferenceURL: URL?
@@ -107,6 +107,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         window.minSize = NSSize(width: 980, height: 640)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
         window.contentView = container
 
         splash.wantsLayer = true
@@ -179,12 +180,14 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         bar.addItem(windowItem)
         windows.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windows.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let showWindow = windows.addItem(withTitle: "显示 ProofVault", action: #selector(showMainWindow), keyEquivalent: "")
+        showWindow.target = self
         NSApp.windowsMenu = windows
         NSApp.mainMenu = bar
     }
 
     @objc private func reloadPage() {
-        webView?.reload()
+        webView?.reloadFromOrigin()
     }
 
     private func launchEngine() async {
@@ -244,6 +247,11 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         environment.removeValue(forKey: "PROOFVAULT_VERSION")
         environment["PROOFVAULT_DATA_DIR"] = dataDirectory.path
         environment["PROOFVAULT_LAUNCH_ID"] = launchID
+        if environment["PROOFVAULT_CRAWL4AI_PYTHON"] == nil,
+           let renderer = Bundle.main.object(forInfoDictionaryKey: "ProofVaultCrawl4AIPython") as? String,
+           files.isExecutableFile(atPath: renderer) {
+            environment["PROOFVAULT_CRAWL4AI_PYTHON"] = renderer
+        }
         process.environment = environment
         process.currentDirectoryURL = dataDirectory
         process.standardInput = FileHandle.nullDevice
@@ -262,7 +270,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
 
     private func waitForHealth(port: UInt16, launchID: String, child: Process) async throws {
         let url = URL(string: "http://\(loopbackHost):\(port)/api/v1/health")!
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 0.5
         config.timeoutIntervalForResource = 1
@@ -347,7 +355,9 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
             """,
             injectionTime: .atDocumentStart, forMainFrameOnly: true
         ))
-        view.load(URLRequest(url: URL(string: "\(origin)/?desktop=1")!))
+        // Prior trial builds used this same URL and may have cached an older entry page.
+        let request = URLRequest(url: URL(string: "\(origin)/?desktop=1")!, cachePolicy: .reloadIgnoringLocalCacheData)
+        view.load(request)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -530,7 +540,17 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         alert.beginSheetModal(for: window)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showMainWindow() }
+        return true
+    }
+
+    @objc private func showMainWindow() {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true

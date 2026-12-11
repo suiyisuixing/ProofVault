@@ -6,7 +6,7 @@ import re
 import sqlite3
 import sys
 from contextlib import closing
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,10 @@ from mcp.types import ToolAnnotations
 # The backend is run from its own source directory and is not installed as a package.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.config import get_data_dir
+from app.analytics.award_state import assess_vitality
+from app.analytics.project_trust import repository_key
+from app.db.database import Database
+from app.db.repository import Repository
 from app.filesystem import exclusive_file_lock, write_json_atomically
 from app.provenance_gate import SnapshotStore, assertion_text, normalize_text, parse_timestamp
 
@@ -23,6 +27,13 @@ mcp = FastMCP("ProofVault Evidence")
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 MANIFEST = "mcp-snapshot-sha256.json"
 SNAPSHOT_NAME = re.compile(r"[a-f0-9]{64}\.json")
+
+
+class ReadOnlyDatabase(Database):
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        return db
 
 
 def freeze_snapshots() -> int:
@@ -49,7 +60,7 @@ def freeze_snapshots() -> int:
 def rows(where: str, args: tuple) -> list:
     path = get_data_dir() / "proofvault.db"
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        return db.execute(f"SELECT record_json, awarded_at FROM projects {where}", args).fetchall()
+        return db.execute(f"SELECT record_json FROM projects {where}", args).fetchall()
 
 
 @mcp.tool(annotations=READ_ONLY, structured_output=True)
@@ -70,7 +81,7 @@ def search_verified_items(keyword: str, source_filter: str = "all", limit: int =
     return [
         {"id": item["id"], "name": item["name"], "metrics": item.get("metrics", []),
          "snapshot_ids": [Path(source["snapshotPath"]).stem for source in item["sources"]]}
-        for record, _ in rows(query, (keyword, *[source_filter] * 4, min(50, max(0, limit))))
+        for record, in rows(query, (keyword, *[source_filter] * 4, min(50, max(0, limit))))
         for item in [json.loads(record)]
     ]
 
@@ -90,7 +101,7 @@ def verify_snapshot_evidence(item_id: str, expected_claim: str) -> dict[str, Any
     if not isinstance(baseline, dict):
         baseline = {}
     evidence = None
-    for record, _ in rows("WHERE id = ?", (item_id,)):
+    for record, in rows("WHERE id = ?", (item_id,)):
         for source in json.loads(record)["sources"]:
             relative = SnapshotStore.path_for(source["url"])
             path = root / relative
@@ -127,17 +138,33 @@ def verify_snapshot_evidence(item_id: str, expected_claim: str) -> dict[str, Any
 
 @mcp.tool(annotations=READ_ONLY, structured_output=True)
 def audit_post_award_activity(item_id: str) -> dict[str, Any]:
-    """Compare the recorded latest commit date to an exact stored award date."""
-    for record, awarded_at in rows("WHERE id = ?", (item_id,)):
-        commit = json.loads(record).get("github", {}).get("lastCommitIso", "")
-        try:
-            award = date.fromisoformat((awarded_at or "")[:10])
-            days = (parse_timestamp(commit).date() - award).days
-        except (ValueError, OverflowError):
-            break
-        return dict(status="POST_AWARD_COMMIT" if days > 0 else "NO_POST_AWARD_COMMIT",
-                    days_after_award=days, awarded_at=awarded_at, last_commit_iso=commit)
-    return dict(status="INSUFFICIENT_DATES", days_after_award=None)
+    """Report the same evidence-based vitality as the ProofVault project view."""
+    root = get_data_dir()
+    db = ReadOnlyDatabase(root)
+    result = dict(status="INSUFFICIENT_DATES", days_after_award=None, vitality="insufficient_evidence")
+    if not db.path.is_file():
+        return result
+    now = datetime.now(UTC)
+    record = Repository(db, SnapshotStore(root), clock=lambda: now).get_project(item_id)
+    if record is None:
+        return result
+    result.update(vitality=record.vitality, latest_activity_at=record.latest_activity_at)
+    verified_repo = repository_key(record.verified_repository_url)
+    if (record.award_date and record.github.last_commit_iso and verified_repo
+            and verified_repo == repository_key(record.github.url)):
+        # Keep the original MCP fields explicitly about commits. The shared
+        # vitality can also confirm a dated release without a known commit.
+        commit_status = assess_vitality(
+            repository_found=True, repository_verified=True, award_date=record.award_date,
+            last_activity_at=record.github.last_commit_iso, observed_at=now,
+        )
+        if commit_status in {"confirmed_post_award_active", "pre_award_only_stalled"}:
+            awarded_at = record.award_date
+            commit = record.github.last_commit_iso
+            days = (parse_timestamp(commit).date() - date.fromisoformat(awarded_at[:10])).days
+            result.update(status="POST_AWARD_COMMIT" if commit_status == "confirmed_post_award_active" else "NO_POST_AWARD_COMMIT",
+                          days_after_award=days, awarded_at=awarded_at, last_commit_iso=commit)
+    return result
 
 
 if __name__ == "__main__":

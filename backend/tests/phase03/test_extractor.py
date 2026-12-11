@@ -214,7 +214,7 @@ def test_grounding_removes_invented_metrics_bad_refs_and_misquoted_values(eviden
     assert [(item.label, item.value) for item in refined.metrics] == [("F1", "89.1%"), ("准确率", "94.2%")]
     assert refined.sources[0].quote == FACTS and refined.sources[1].quote == SECONDARY
     assert refined.award == AwardInfo(event="挑战杯", tier="全国一等奖", year="2025")
-    assert refined.github.url == REPO and refined.github.post_award_active is True
+    assert refined.github.url == REPO and refined.github.post_award_active is False
     assert refined.summary == "证据引擎在独立评测中的准确率为 94.2%。" and refined.subtitle == ""
     validate_record(refined, snapshots, captures)
     assert record.sources[0].quote == ORIGINAL_QUOTE and len(record.metrics) == 1
@@ -331,8 +331,9 @@ def test_refresh_recalculates_vitality_when_a_verified_award_year_is_added(repos
     )
     saved, inserted = repository.merge_project(refined, captures=captures)
     assert not inserted and saved.curation == old.curation
-    assert saved.award.year == "2025" and saved.github.post_award_active is True
-    assert [project.id for project in repository.list_projects(only_active=True).items] == [old.id]
+    assert saved.award.year == "2025" and saved.github.post_award_active is False
+    assert saved.vitality == "insufficient_evidence"
+    assert repository.list_projects(only_active=True).items == []
 
 
 def test_unrecognized_model_rejection_uses_the_configured_failover():

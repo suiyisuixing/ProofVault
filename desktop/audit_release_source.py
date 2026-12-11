@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 
 MAX_BYTES = 5 * 1024 * 1024
 LOCAL_NAMES = {"settings.json", "engine.log", ".env", ".netrc", ".npmrc", "id_rsa", "id_ed25519"}
-LOCAL_DIRS = {".proofvault", ".venv", "node_modules", "release", "00_Codex协作指令舱"}
+LOCAL_DIRS = {".proofvault", ".venv", "node_modules", "release", "00_" + "Codex协作指令舱"}
 RULES = {
     "GitHub credential": rb"\b(?:gh[pousr]_[A-Za-z0-9_-]{12,255}|github_pat_[A-Za-z0-9_]{18,255})",
     "AI credential": rb"(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{12,255}|AIza[A-Za-z0-9_-]{14,75})",

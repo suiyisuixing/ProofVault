@@ -2,10 +2,9 @@
 
 ## 1. Visual Identity & Core Thesis
 
-**`ProofVault · 证源库`** centers its primary experience on **serene, symbol-free editorial reading (`每日内容` Daily Content)** while keeping deep technical tools neatly tucked into a secondary navigation row:
-- **Daily Content Editorial Stream (`每日内容` · Primary Default Screen)**: Displays each day's generated `.md` document as clean, well-spaced mini-article cards—free of raw Markdown markup symbols—with clickable titles, fluent prose paragraphs, concise key verified figures (`tabular-nums`), clickable source/PDF/repository link pills, and a single inline collapsible run/crawl audit footer (collapsed by default).
-- **Per-Section Dedicated Streams (`论文迭代` · `比赛获奖` · `GitHub 开源`)**: Secondary tabs on the classification row, each with its own fixed section Update button (with optional confirmation prompt configurable in Settings).
-- **Advanced Precision Views (`更多功能`: `GitHub 实时榜` · `对账台` · `档案册`)**: Accessible from the secondary row without cluttering the daily reading experience.
+The default workspace for **`ProofVault · 证源库`** is project and award-list due diligence. Single-project and batch inputs share the same source-linked reports. Batch results start with aggregate counts and a compact table, then disclose the selected row's evidence. The workbench retains the established dense editorial typography and semantic color tokens.
+
+Discovery groups daily reading, search, and the GitHub leaderboard. Archive and watchlist views remain readily accessible. Cards and reports distinguish award or publication, first capture, and latest development activity.
 
 ## 2. Multi-Theme Semantic Color Architecture
 

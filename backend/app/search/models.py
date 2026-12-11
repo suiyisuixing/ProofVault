@@ -2,6 +2,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator
 
+from app.analytics.noise_filter import NoiseCategory
 from app.provenance_gate import normalize_text
 from app.schemas import ConcreteSection, ContentSection, Region, RegionScope, WireModel
 
@@ -12,6 +13,7 @@ class LiveSearchRequest(WireModel):
     section: ContentSection = "all"
     limit: int = Field(default=30, ge=5, le=60)
     force_refresh: bool = False
+    early_research: bool = False
 
     @field_validator("query")
     @classmethod
@@ -35,6 +37,7 @@ class SearchItem(WireModel):
     snippet: str = ""
     highlights: list[str] = Field(default_factory=list)
     published_at: str = ""
+    research_category: NoiseCategory = "unreviewed"
 
 
 class LiveSearchResponse(WireModel):

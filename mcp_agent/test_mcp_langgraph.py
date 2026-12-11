@@ -18,7 +18,7 @@ from mcp_agent.mcp_server import (
 from app.db.database import Database
 from app.db.repository import Repository
 from app.provenance_gate import SnapshotStore
-from app.schemas import GithubTelemetry, IntelligenceRecord, MetricItem, SourceEvidence
+from app.schemas import AwardInfo, GithubTelemetry, IntelligenceRecord, MetricItem, SourceEvidence
 
 ITEM = "test-docshield"
 CLAIM = "The repository has 1,260 stars."
@@ -113,11 +113,46 @@ def test_search_returns_metrics_and_snapshot_id(frozen):
     assert search_verified_items("DocShield", limit=0) == []
 
 
-def test_activity_compares_stored_award_and_commit_dates(record):
+def test_activity_uses_the_same_proof_grade_vitality_as_project_view(record):
+    assert audit_post_award_activity(ITEM)["status"] == "INSUFFICIENT_DATES"
+    db = Database(record.parents[1])
+    snapshots = SnapshotStore(record.parents[1])
+    repository = Repository(db, snapshots)
+    item = repository.get_project(ITEM)
+    award_url = "https://www.tiaozhanbei.net/article/9101/#table=1&row=2"
+    award_title = "挑战杯全国大赛正式获奖名单"
+    award_quote = "DocShield\t一等奖\t中国证据大学\t2025-04-01"
+    commit_url = "https://api.github.com/repos/mcp-fixtures/docshield/commits"
+    commit_at = "2025-04-10T00:00:00Z"
+    commit_quote = '{"sha":"f32da7238e43","commit":{"committer":{"date":"' + commit_at + '"}}}'
+
+    def source(url, domain, title, quote):
+        return item.sources[0].model_copy(update={
+            "url": url, "domain": domain, "title": title, "quote": quote, "snapshot_path": snapshots.path_for(url),
+        })
+
+    item.award = AwardInfo(event="挑战杯", tier="一等奖", date="2025-04-01", org="中国证据大学")
+    item.github.last_commit_iso = commit_at
+    item.sources.extend([
+        source(award_url, "www.tiaozhanbei.net", award_title, award_quote),
+        source(commit_url, "api.github.com", "Commit evidence", commit_quote),
+    ])
+    repository.upsert_project(item, captures={
+        SOURCE: f"{QUOTE}\n{CLAIM}\nDocShield is authored by 中国证据大学.",
+        award_url: f"{award_title}\n-\n作品名称\t获奖等级\t学校\t获奖日期\n{award_quote}",
+        commit_url: commit_quote,
+    }, awarded_at="1999-01-01")
+    with db.transaction() as connection:
+        stored = connection.execute("SELECT record_json FROM projects WHERE id = ?", (ITEM,)).fetchone()[0]
     audit = audit_post_award_activity(ITEM)
     assert audit["status"] == "POST_AWARD_COMMIT"
     assert audit["days_after_award"] == 9
+    assert audit["awarded_at"] == "2025-04-01"
+    assert audit["vitality"] == repository.get_project(ITEM).vitality == "confirmed_post_award_active"
+    assert audit["latest_activity_at"] == commit_at
     assert audit_post_award_activity("missing")["status"] == "INSUFFICIENT_DATES"
+    with db.transaction() as connection:
+        assert connection.execute("SELECT record_json FROM projects WHERE id = ?", (ITEM,)).fetchone()[0] == stored
 
 
 def test_freeze_does_not_replace_existing_baseline(frozen):

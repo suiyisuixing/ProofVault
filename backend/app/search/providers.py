@@ -2,6 +2,7 @@ import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from typing import TypeAlias
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
@@ -24,7 +25,7 @@ from app.search.papers import (
 )
 
 
-type Channel = Callable[[PublicFetcher, str, int], list[SearchItem]]
+Channel: TypeAlias = Callable[[PublicFetcher, str, int], list[SearchItem]]
 AWARD_MARKER = re.compile(r"获奖|获奖名单|奖项|金奖|银奖|铜奖|等奖|评审结果|竞赛结果|冠军")
 RESEARCH_MARKER = re.compile(r"论文|学术|期刊|预印本|会议论文|arxiv|research", re.IGNORECASE)
 PROJECT_MARKER = re.compile(r"开源|代码|仓库|项目|部署|模型|开发|实现|工具|github|gitee", re.IGNORECASE)

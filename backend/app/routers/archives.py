@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from app.archives.models import DailyDetail, DailyIndex
 from app.archives.service import ArchiveScope
@@ -27,16 +27,19 @@ def requested_sections(sections: str | None) -> tuple[ConcreteSection, ...] | No
 
 @router.get("")
 def list_daily(repository: Repo, section: ContentSection = "all",
-               region: RegionScope = "all", sections: str | None = None) -> DailyIndex:
-    return repository.archives.list(ArchiveScope(section, region, requested_sections(sections)))
+               region: RegionScope = "all", sections: str | None = None,
+               early_research: bool = Query(False, alias="earlyResearch")) -> DailyIndex:
+    return repository.archives.list(ArchiveScope(section, region, requested_sections(sections), early_research=early_research))
 
 
 @router.get("/{date}")
 def read_daily(date: str, repository: Repo, section: ContentSection = "all",
-               region: RegionScope = "all", sections: str | None = None) -> DailyDetail:
+               region: RegionScope = "all", sections: str | None = None,
+               early_research: bool = Query(False, alias="earlyResearch")) -> DailyDetail:
     allowed = requested_sections(sections)
     try:
-        detail = repository.archives.get(requested_day(date), section, region=region, sections=allowed, strict=True)
+        detail = repository.archives.get(requested_day(date), section, region=region, sections=allowed,
+                                         strict=True, early_research=early_research)
     except OSError:
         raise HTTPException(503, detail="每日归档暂时无法读写，请检查存储后重试") from None
     if detail is None:

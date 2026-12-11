@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import plistlib
+import os
 import stat
 import time
 from datetime import UTC, datetime, timedelta
@@ -28,6 +29,12 @@ DIGEST = hashlib.sha256(PAYLOAD).hexdigest()
 TOKEN = "ghp_fixture-updater-private-0123456789"
 RELEASE_PATH = f"/{REPO}/releases/download/{TAG}/"
 ASSET_IDS = {PKG: 21, DMG: 22, MANIFEST: 23}
+
+
+@pytest.fixture(autouse=True)
+def legacy_installed_version(monkeypatch):
+    # These fixtures model upgrades from 1.0.0 to a mocked 1.0.1.
+    monkeypatch.setenv("PROOFVAULT_VERSION", "1.0.0")
 
 
 def no_ai(request):
@@ -125,7 +132,8 @@ def test_defaults_preserve_old_settings_and_normalize_repository(data_dir):
         saved = client.put(f"{API}/settings", json=values).json()
         assert saved["githubUpdateRepo"] == REPO and saved["requestTimeoutSec"] == 9
         assert saved["autoUpdateCheck"] and saved["autoUpdateDownload"]
-        assert stat.S_IMODE(old.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(old.stat().st_mode) == 0o600
     with TestClient(app_with(network)) as restarted:
         flags = status(restarted)
         assert flags["repo"] == REPO and flags["autoUpdateCheck"] and flags["autoUpdateDownload"]
@@ -238,6 +246,7 @@ def test_local_trial_preserves_display_version_and_stored_preferences(tmp_path, 
 
 
 def test_running_version_from_info_plist_and_environment(tmp_path, monkeypatch):
+    monkeypatch.delenv("PROOFVAULT_VERSION", raising=False)
     bundle = tmp_path / "ProofVault.app"
     (bundle / "Contents").mkdir(parents=True)
     (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "1.0.1"}))

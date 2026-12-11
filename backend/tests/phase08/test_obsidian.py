@@ -78,7 +78,12 @@ def test_obsidian_protects_unmanaged_notes_and_rejects_symlink_and_cross_origin(
     user_index.write_text("# Existing personal note")
     outside = tmp_path / "outside"
     outside.mkdir()
-    (vault / "escape").symlink_to(outside, target_is_directory=True)
+    try:
+        (vault / "escape").symlink_to(outside, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("creating a symlink needs Windows Developer Mode or a privilege")
+        raise
 
     with TestClient(create_app(enable_scheduler=False)) as client:
         route = f"{API}/obsidian/sync"

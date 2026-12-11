@@ -12,7 +12,6 @@ import {
   UpdaterStatus,
   ViewLayout
 } from "./types/intelligence";
-import { DEFAULT_TOPICS, PREVIEW_RECORDS } from "./data/previewRecords";
 import { THEME_OPTIONS } from "./theme/themes";
 import {
   saveViewPreference,
@@ -54,15 +53,29 @@ import { SettingsAndManualModal } from "./components/SettingsAndManualModal";
 import { RunAuditView } from "./components/RunAuditView";
 import { LiveSearchView } from "./components/LiveSearchView";
 import { UpdateConfirmModal } from "./components/UpdateConfirmModal";
-import { QuickModelSelect } from "./components/QuickModelSelect";
+import { ResearchView } from "./components/ResearchView";
+import { WorkspaceView } from "./components/WorkspaceView";
+import { DisciplineToggle } from "./components/ProjectEvidenceDates";
+import { initialSettingsTab } from "./workspaceReading";
 
 const PRIMARY_NAV = [
-  { id: "daily", label: "每日内容", icon: IconCalendar },
-  { id: "ledger", label: "全网与库内搜索", icon: IconSearch },
-  { id: "leaderboard", label: "GitHub 实时排行榜", icon: IconGithub },
-  { id: "folio", label: "双列卡片档案册", icon: IconFolder },
+  { id: "diligence", label: "项目与名单穿透尽调", icon: IconSearch },
+  { id: "daily", label: "线索发现流", icon: IconCalendar },
+  { id: "folio", label: "档案与盯盘", icon: IconFolder },
   { id: "audit", label: "运行审计记录", icon: IconAuditLog }
 ] as const;
+
+const DISCOVERY_NAV = [
+  { id: "daily", label: "每日内容" },
+  { id: "ledger", label: "全网与库内搜索" },
+  { id: "leaderboard", label: "GitHub 实时排行榜", icon: IconGithub }
+] as const;
+
+const FOLIO_NAV = {
+  archive: "档案卡片", research: "投研研究", watchlist: "盯盘与异动台"
+} as const;
+
+type FolioView = keyof typeof FOLIO_NAV;
 
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<ThemeId>(() => {
@@ -71,14 +84,19 @@ export const App: React.FC = () => {
   });
 
   const [layout, setLayout] = useState<ViewLayout>(() => {
-    const saved = localStorage.getItem("pv_layout_v2");
-    return PRIMARY_NAV.find(item => item.id === saved)?.id ?? "daily";
+    const saved = localStorage.getItem("pv_layout_v3");
+    return [...PRIMARY_NAV, ...DISCOVERY_NAV].find(item => item.id === saved)?.id ?? "diligence";
   });
   const [dailySection, setDailySection] = useState<ContentSection>(() => {
     const saved = localStorage.getItem("pv_layout_v2");
     return saved === "papers" || saved === "awards" || saved === "github" ? saved : "all";
   });
   const [dailyViewRegion, setDailyViewRegion] = useState<RegionScope>("all");
+  const [folioView, setFolioView] = useState<FolioView>("archive");
+  const [diligenceTarget, setDiligenceTarget] = useState<{ id?: string; query?: string } | null>(null);
+  const [earlyResearch, setEarlyResearch] = useState(false);
+  const [showAllDisciplines, setShowAllDisciplines] = useState(false);
+  const [researchProject, setResearchProject] = useState<{ id: string; name: string } | null>(null);
   const [searchSeed, setSearchSeed] = useState("");
   const [ledgerDetailOpen, setLedgerDetailOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
@@ -95,12 +113,11 @@ export const App: React.FC = () => {
   const [backendOnline, setBackendOnline] = useState(false);
   const [bootingEngine, setBootingEngine] = useState(true);
   const [liveRecords, setLiveRecords] = useState<IntelligenceRecord[] | null>(null);
-  const [localPreviewRecords, setLocalPreviewRecords] = useState<IntelligenceRecord[]>(PREVIEW_RECORDS);
-  const [topics, setTopics] = useState<string[]>(DEFAULT_TOPICS);
+  const [topics, setTopics] = useState<string[]>(["全部课题"]);
   const [counts, setCounts] = useState({ all: 0, cn: 0, global: 0 });
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
-  const [selectedId, setSelectedId] = useState<string>("paper-longcite-v2");
+  const [selectedId, setSelectedId] = useState("");
   const [compareIds, setCompareIds] = useState<string[]>([]);
 
   // Live update progress & section confirmation modal
@@ -109,13 +126,13 @@ export const App: React.FC = () => {
   const [pendingConfirmSection, setPendingConfirmSection] = useState<ContentSection | null>(null);
 
   // Settings & GitHub Auto-Updater
-  const [modalTab, setModalTab] = useState<SettingsModalTab | null>(null);
+  const [modalTab, setModalTab] = useState<SettingsModalTab | null>(() =>
+    initialSettingsTab(typeof window === "undefined" ? "" : window.location.search));
   const [healthIsTrial, setHealthIsTrial] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.0.0");
+  const [appVersion, setAppVersion] = useState("1.2.0");
   const [schedules, setSchedules] = useState<ScheduleRule[]>([]);
   const [settings, setSettings] = useState<SystemSettingsView>(() => createDefaultSettings());
   const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus>(() => createDefaultUpdaterStatus());
-  const [showPreviewWhenEmptyDb, setShowPreviewWhenEmptyDb] = useState(false);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -123,7 +140,7 @@ export const App: React.FC = () => {
   }, [theme]);
 
   useEffect(() => {
-    saveViewPreference("pv_layout_v2", layout);
+    saveViewPreference("pv_layout_v3", layout);
   }, [layout]);
 
   const refreshFromBackend = useCallback(async (): Promise<boolean> => {
@@ -183,15 +200,14 @@ export const App: React.FC = () => {
     };
   }, [refreshFromBackend]);
 
-  const liveDbIsEmpty = backendOnline && liveRecords !== null && counts.all === 0;
-  const usingSampleData = (!bootingEngine && !backendOnline) || (liveDbIsEmpty && showPreviewWhenEmptyDb);
-  const allPool = usingSampleData ? localPreviewRecords : (liveRecords ?? []);
+  const allPool = liveRecords ?? [];
 
   const displayedRecords = useMemo(() => {
     const list = allPool.filter(r => {
       if (region !== "all" && r.region !== region) return false;
       if (selectedTopic !== "全部课题" && r.topic !== selectedTopic) return false;
-      if (onlyActive && !r.github.postAwardActive) return false;
+      if (!showAllDisciplines && r.softwareTrack === "other") return false;
+      if (onlyActive && r.vitality !== "confirmed_post_award_active") return false;
       if (filterQuery.trim()) {
         const q = filterQuery.trim().toLowerCase();
         const hay = [
@@ -218,7 +234,7 @@ export const App: React.FC = () => {
       if (sortBy === "year") return b.award.year.localeCompare(a.award.year);
       return (b.updatedAt || b.createdAt || "").localeCompare(a.updatedAt || a.createdAt || "");
     });
-  }, [allPool, region, selectedTopic, onlyActive, filterQuery, sortBy]);
+  }, [allPool, region, selectedTopic, onlyActive, filterQuery, sortBy, showAllDisciplines]);
 
   useEffect(() => {
     if (displayedRecords.length > 0 && !displayedRecords.some(r => r.id === selectedId)) {
@@ -240,26 +256,8 @@ export const App: React.FC = () => {
   };
 
   const handleSaveNotes = async (id: string, notes: string) => {
-    if (!usingSampleData) {
-      const updated = await patchProjectCuration(id, { notes });
-      setLiveRecords(prev => prev?.map(r => (r.id === id ? updated : r)) ?? null);
-      return;
-    }
-    setLocalPreviewRecords(prev =>
-      prev.map(r =>
-        r.id === id
-          ? {
-              ...r,
-              curation: {
-                bookmarked: r.curation?.bookmarked ?? false,
-                rating: r.curation?.rating ?? 5,
-                tags: r.curation?.tags ?? [],
-                notes
-              }
-            }
-          : r
-      )
-    );
+    const updated = await patchProjectCuration(id, { notes });
+    setLiveRecords(prev => prev?.map(r => (r.id === id ? updated : r)) ?? null);
   };
 
   const executeSectionUpdate = async (
@@ -386,7 +384,7 @@ export const App: React.FC = () => {
   const currentThemeObj = THEME_OPTIONS.find(t => t.id === theme) || THEME_OPTIONS[0];
   const engineStatusLabel = backendOnline
     ? `本地引擎就绪 · 实时库 (${counts.all})`
-    : bootingEngine ? "正在启动引擎…" : "离线预览";
+    : bootingEngine ? "正在启动引擎…" : "本地引擎未连接";
 
   const openLedgerProject = (id: string) => {
     setFilterQuery("");
@@ -398,7 +396,22 @@ export const App: React.FC = () => {
     setLayout("ledger");
   };
 
+  const openResearchProject = ({ id, name }: IntelligenceRecord) => {
+    setResearchProject({ id, name });
+    setFolioView("research");
+    setLayout("folio");
+  };
+
+  const openDiligence = (target: { id?: string; query?: string }) => {
+    setDiligenceTarget(target);
+    setLayout("diligence");
+  };
+
+  const openDiligenceRecord = ({ id, name }: IntelligenceRecord) => openDiligence({ id, query: name });
+
   const ledgerVisible = layout === "ledger" && ledgerDetailOpen;
+  const folioVisible = layout === "folio" && folioView === "archive";
+  const discoveryVisible = DISCOVERY_NAV.some(item => item.id === layout);
 
   return (
     <div className="h-screen flex flex-col bg-[var(--pv-bg)] text-[var(--pv-text)] overflow-hidden select-none sm:select-auto">
@@ -406,17 +419,17 @@ export const App: React.FC = () => {
           ROW 1: Ultra-Clean Minimalist Top Bar (Brand + Essential Window Actions)
          ==================================================================== */}
       <header
-        className={`macos-drag px-5 py-2.5 bg-[var(--pv-bg-elevated)] border-b border-[var(--pv-border)] flex items-center justify-between gap-3 shrink-0 ${
+        className={`macos-drag px-3 py-2.5 sm:px-5 bg-[var(--pv-bg-elevated)] border-b border-[var(--pv-border)] flex items-center justify-between gap-2 shrink-0 ${
           nativeShell ? "pl-20" : ""
         }`}
       >
         <div className="macos-no-drag flex items-center gap-2.5">
           <ProofVaultLogo className="w-6 h-6 shrink-0" />
-          <h1 className="text-sm font-bold tracking-tight whitespace-nowrap text-[var(--pv-text)]">
+          <h1 className="text-xs sm:text-sm font-bold tracking-tight whitespace-nowrap text-[var(--pv-text)]">
             ProofVault · 证源库
           </h1>
           <span className={`text-xs text-[var(--pv-text-muted)] ${isTrial ? "" : "hidden sm:inline-block"}`}>
-            {isTrial ? `${appVersion} 试用版` : "每日科技、开源与论文精选日报"}
+            {isTrial ? `${appVersion} 试用版` : `v${appVersion} · 本地公开证据尽调`}
           </span>
         </div>
 
@@ -435,16 +448,6 @@ export const App: React.FC = () => {
             />
             <span className="hidden sm:inline">{engineStatusLabel}</span>
           </button>
-
-          {liveDbIsEmpty ? (
-            <button
-              type="button"
-              onClick={() => setShowPreviewWhenEmptyDb(v => !v)}
-              className="px-2.5 py-1 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-xs text-[var(--pv-link)] font-medium"
-            >
-              {showPreviewWhenEmptyDb ? "返回实时空库" : `预览 ${PREVIEW_RECORDS.length} 条样本`}
-            </button>
-          ) : null}
 
           {!isTrial && updaterStatus.updateAvailable ? (
             <button
@@ -513,17 +516,19 @@ export const App: React.FC = () => {
         aria-label="主导航"
         className="px-3 sm:px-5 py-2 bg-[var(--pv-surface-subtle)] border-b border-[var(--pv-border)] flex flex-wrap items-center gap-1.5 text-xs shrink-0"
       >
-        {PRIMARY_NAV.map(({ id, label, icon: Icon }) => (
+        {PRIMARY_NAV.map(({ id, label, icon: Icon }) => {
+          const selected = layout === id || (id === "daily" && discoveryVisible);
+          return (
           <button
             key={id}
             type="button"
-            aria-current={layout === id ? "page" : undefined}
+            aria-current={selected ? "page" : undefined}
             onClick={() => {
-              if (id === "ledger") setLedgerDetailOpen(false);
+              if (id === "diligence" && layout !== "diligence") setDiligenceTarget(null);
               setLayout(id);
             }}
             className={`px-2.5 sm:px-3 py-2 rounded-lg font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-              layout === id
+              selected
                 ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
                 : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface)] hover:text-[var(--pv-text)]"
             }`}
@@ -531,10 +536,44 @@ export const App: React.FC = () => {
             <Icon className="w-3.5 h-3.5" />
             {label}
           </button>
-        ))}
+          );
+        })}
       </nav>
 
-      {ledgerVisible || layout === "folio" ? (
+      {discoveryVisible && (
+        <nav aria-label="线索发现视图" className="flex shrink-0 flex-wrap gap-2 border-b border-[var(--pv-border)] px-4 py-2 text-sm sm:px-5">
+          {DISCOVERY_NAV.map(({ id, label }) => <button key={id} type="button" aria-pressed={layout === id}
+            onClick={() => { if (id === "ledger") setLedgerDetailOpen(false); setLayout(id); }}
+            className={`rounded-lg px-3 py-1.5 font-semibold focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)] ${layout === id
+              ? "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)]"
+              : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"}`}>{label}</button>)}
+        </nav>
+      )}
+
+      {layout === "folio" && (
+        <nav aria-label="档案册视图" className="flex shrink-0 flex-wrap gap-2 border-b border-[var(--pv-border)] px-4 py-2 text-sm sm:px-5">
+          {(Object.keys(FOLIO_NAV) as FolioView[]).map(view => (
+            <button
+              key={view}
+              type="button"
+              aria-pressed={folioView === view}
+              onClick={() => {
+                setResearchProject(null);
+                setFolioView(view);
+              }}
+              className={
+                "rounded-lg px-3 py-1.5 font-semibold focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)] " +
+                (folioView === view ? "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)]" :
+                  "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]")
+              }
+            >
+              {FOLIO_NAV[view]}
+            </button>
+          ))}
+        </nav>
+      )}
+
+      {ledgerVisible || folioVisible ? (
         <div className="px-5 py-2 bg-[var(--pv-bg-elevated)] border-b border-[var(--pv-border)] flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
           <div className="flex items-center gap-1.5 flex-wrap">
             {(["all", "cn", "global"] as const).map(r => (
@@ -567,7 +606,8 @@ export const App: React.FC = () => {
             ))}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <DisciplineToggle enabled={showAllDisciplines} onChange={setShowAllDisciplines} />
             <div className="relative">
               <input
                 type="text"
@@ -598,7 +638,7 @@ export const App: React.FC = () => {
                   : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text-secondary)]"
               }`}
             >
-              仅看持续活跃
+              仅看确认赛后活跃
             </button>
           </div>
         </div>
@@ -629,15 +669,17 @@ export const App: React.FC = () => {
         </div>
       ) : null}
 
-      {layout === "daily" ? (
+      {layout === "diligence" ? (
+        <WorkspaceView mode="diligence" backendOnline={backendOnline} seed={diligenceTarget}
+          onOpenDiligence={(id, query) => openDiligence({ id, query })} />
+      ) : layout === "daily" ? (
         <DailyContentView
-          key={usingSampleData ? "preview" : "live"}
           sectionFilter={dailySection}
           onSectionChange={setDailySection}
           viewRegion={dailyViewRegion}
           onViewRegionChange={setDailyViewRegion}
           records={allPool}
-          backendOnline={backendOnline && !usingSampleData}
+          backendOnline={backendOnline}
           settings={settings}
           collecting={collecting}
           onRequestSectionUpdate={handleRequestSectionUpdate}
@@ -647,15 +689,12 @@ export const App: React.FC = () => {
             setLedgerDetailOpen(false);
             setLayout("ledger");
           }}
-          modelControl={
-            <QuickModelSelect
-              settings={settings}
-              backendOnline={backendOnline}
-              onSave={handleSaveSettings}
-              onOpenSettings={() => setModalTab("models")}
-            />
-          }
+          showAllDisciplines={showAllDisciplines}
+          onShowAllDisciplines={setShowAllDisciplines}
           refreshTrigger={refreshTrigger}
+          earlyResearch={earlyResearch}
+          onEarlyResearchChange={setEarlyResearch}
+          onDiligence={openDiligence}
         />
       ) : layout === "ledger" ? (
         <>
@@ -664,8 +703,10 @@ export const App: React.FC = () => {
               initialQuery={searchSeed}
               backendOnline={backendOnline}
               onOpenProject={openLedgerProject}
+              earlyResearch={earlyResearch}
+              onEarlyResearchChange={setEarlyResearch}
+              onDiligence={openDiligence}
               onImported={async () => {
-                setShowPreviewWhenEmptyDb(false);
                 await refreshFromBackend();
               }}
             />
@@ -688,19 +729,43 @@ export const App: React.FC = () => {
                 compareIds={compareIds}
                 onToggleCompare={handleToggleCompare}
                 onSaveNotes={handleSaveNotes}
-                backendOnline={backendOnline && !usingSampleData}
+                backendOnline={backendOnline}
                 onOpenGlobalAudit={() => setLayout("audit")}
+                onOpenResearch={openResearchProject}
+                onOpenDiligence={openDiligenceRecord}
               />
             </>
           )}
         </>
       ) : layout === "folio" ? (
-        <ArchivalFolioView
-          records={displayedRecords}
-          onSelectToLedger={openLedgerProject}
-          compareIds={compareIds}
-          onToggleCompare={handleToggleCompare}
-        />
+        folioVisible ? (
+          <ArchivalFolioView
+            records={displayedRecords}
+            onSelectToLedger={openLedgerProject}
+            compareIds={compareIds}
+            onToggleCompare={handleToggleCompare}
+            onOpenResearch={backendOnline ? openResearchProject : undefined}
+            onOpenDiligence={backendOnline ? openDiligenceRecord : undefined}
+          />
+        ) : folioView === "research" ? (
+          <ResearchView
+            backendOnline={backendOnline}
+            refreshTrigger={refreshTrigger}
+            project={researchProject}
+            onClearProject={() => setResearchProject(null)}
+            onOpenProject={openLedgerProject}
+            onRefreshed={refreshFromBackend}
+            showAllDisciplines={showAllDisciplines}
+            onShowAllDisciplines={setShowAllDisciplines}
+          />
+        ) : (
+          <WorkspaceView
+            mode="watchlist"
+            backendOnline={backendOnline}
+            seed={null}
+            onOpenDiligence={(id, query) => openDiligence({ id, query })}
+          />
+        )
       ) : layout === "audit" ? (
         <RunAuditView backendOnline={backendOnline} />
       ) : (
@@ -712,20 +777,19 @@ export const App: React.FC = () => {
           onDeepDiveRepo={async repoUrl => {
             if (!backendOnline) throw new Error("连接本地引擎后可抓取并保存仓库。");
             const project = await createManualProject({ url: repoUrl, region: "global", topic: "GitHub 开源" });
-            setShowPreviewWhenEmptyDb(false);
             await refreshFromBackend();
             openLedgerProject(project.id);
           }}
         />
       )}
 
-      {ledgerVisible || layout === "folio" ? (
+      {ledgerVisible || folioVisible ? (
         <ComparisonTray
           comparedRecords={comparedRecords}
           onRemove={handleToggleCompare}
           onClear={() => setCompareIds([])}
           onExport={fmt =>
-            exportRecordsFile(comparedRecords, fmt, backendOnline && !usingSampleData, {
+            exportRecordsFile(comparedRecords, fmt, backendOnline, {
               language: settings.outputLanguage,
               auditDefaultExpanded: settings.auditDefaultExpanded
             }).catch(err => setNotice(`对比导出失败：${err.message}`))
@@ -779,7 +843,6 @@ export const App: React.FC = () => {
             throw new Error("当前内置引擎未连接，无法执行实时网页抓取。");
           }
           await createManualProject(payload);
-          setShowPreviewWhenEmptyDb(false);
           await refreshFromBackend();
         }}
         settings={settings}

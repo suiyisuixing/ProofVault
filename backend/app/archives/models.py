@@ -1,4 +1,7 @@
 from pydantic import Field
+from app.analytics.award_state import Vitality
+from app.analytics.noise_filter import NoiseCategory
+from app.analytics.software_track import SoftwareTrack
 
 from app.audit.models import RunSummary
 from app.schemas import ConcreteSection, OutputLanguage, Region, WireModel
@@ -23,6 +26,14 @@ class DailyArticleCard(WireModel):
     links: list[DailyArticleLink]
     updated_badge: str = ""
     timestamp: str = ""
+    research_category: NoiseCategory = "unreviewed"
+    software_track: SoftwareTrack = "unknown"
+    award_headline: str = ""
+    award_date: str = ""
+    event_date: str = ""
+    first_captured_at: str = ""
+    latest_activity_at: str = ""
+    vitality: Vitality = "no_public_repo_found"
 
 
 class DailySummary(WireModel):

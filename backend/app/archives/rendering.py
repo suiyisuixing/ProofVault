@@ -3,10 +3,13 @@ import re
 from io import StringIO
 from urllib.parse import quote, urlsplit
 
+from app.analytics.award_state import vitality_label
+from app.analytics.noise_filter import RepositorySet, project_category
+
 from app.archives.models import DailyArticleCard, DailyArticleLink
 from app.audit.models import AuditDetail
 from app.editorial import (
-    SECTION_NAMES, article_language, article_paragraphs, metric_name, plain, rule_article, valid_article_url,
+    SECTION_NAMES, article_language, article_paragraphs, award_headline, metric_name, plain, rule_article, valid_article_url,
     wording_language,
 )
 from app.schemas import IntelligenceRecord, OutputLanguage
@@ -30,7 +33,8 @@ def markdown_link(label: str, url: str) -> str:
     return f"[{label}]({destination})"
 
 
-def make_article(record: IntelligenceRecord, default_language: OutputLanguage = "zh") -> DailyArticleCard:
+def make_article(record: IntelligenceRecord, default_language: OutputLanguage = "zh",
+                 documentation_repos: RepositorySet = frozenset()) -> DailyArticleCard:
     language = record.output_language or default_language
     english = article_language(record, language) == "en"
     section = record.section
@@ -53,16 +57,15 @@ def make_article(record: IntelligenceRecord, default_language: OutputLanguage = 
         link(("Abstract" if english else "论文主页") + (f" ({paper.version})" if paper.version else ""), paper.abs_url)
         link("Full text PDF" if english else "PDF 全文", paper.pdf_url)
         link("Source repository" if english else "开源代码库", paper.code_url)
-    if award.event or award.tier:
-        event = " ".join(filter(None, (award.short_event or award.event, award.tier, award.year)))
-        highlights.append(plain(event))
+    if headline := award_headline(record):
+        highlights.append(headline)
+    if award.tier:
+        highlights.append(vitality_label(record.vitality, english=english))
     if repo.url:
         if repo.stars or any(item.domain == "api.github.com" for item in record.sources):
             highlights.append(f"Stars {repo.stars}" + (f" ({plain(repo.stars_delta)})" if repo.stars_delta else ""))
         if repo.license:
             highlights.append(plain(repo.license))
-        if repo.post_award_active:
-            highlights.append("Recent verified activity" if english else "近期仍有已核验提交")
         if section == "github":
             link("Repository" if english else "开源仓库", repo.url)
     for metric in record.metrics:
@@ -83,6 +86,10 @@ def make_article(record: IntelligenceRecord, default_language: OutputLanguage = 
         title=plain(title) or record.name, primary_url=next(iter(links), ""),
         paragraphs=article_paragraphs(body), highlights=list(dict.fromkeys(highlights))[:6],
         links=list(links.values()), updated_badge=badge, timestamp=record.updated_at or record.created_at,
+        research_category=project_category(record, documentation_repos),
+        software_track=record.software_track, award_date=record.award_date, event_date=record.event_date,
+        first_captured_at=record.first_captured_at, latest_activity_at=record.latest_activity_at, vitality=record.vitality,
+        award_headline=headline,
     )
 
 
@@ -92,11 +99,21 @@ def render_articles(articles: list[DailyArticleCard], *, notes: dict[str, str] |
         title = markdown_link(item.title, item.primary_url) if item.primary_url else markdown_text(item.title)
         english = item.section_label == (SECTION_NAMES[item.section] if item.section else SOURCE_LABELS)[1]
         lines.extend((f"## {i}. {title}", ""))
+        if item.award_headline:
+            lines.extend((markdown_text(item.award_headline), ""))
+        dates = [(value, english_label if english else chinese) for value, chinese, english_label in (
+            (item.event_date, "获奖/发布日", "Award/publication date"),
+            (item.first_captured_at, "首次捕获日", "First captured"),
+            (item.latest_activity_at, "最新开发异动日", "Latest development activity"),
+        ) if value]
+        if dates:
+            lines.extend((" · ".join(f"{label} {markdown_text(value)}" for value, label in dates), ""))
         for paragraph in item.paragraphs:
             lines.extend((markdown_text(paragraph), ""))
-        if item.highlights:
+        highlights = [value for value in item.highlights if value != item.award_headline]
+        if highlights:
             label = "Highlights: " if english else "重点数据："
-            lines.extend((label + " · ".join(map(markdown_text, item.highlights)), ""))
+            lines.extend((label + " · ".join(map(markdown_text, highlights)), ""))
         if item.links:
             label = "Links: " if english else "相关链接："
             lines.extend((label + " · ".join(markdown_link(link.label, link.url) for link in item.links), ""))
@@ -142,6 +159,8 @@ def render_audit(records: list[IntelligenceRecord], audits: list[AuditDetail], *
             cited = markdown_link(source.title or source.domain, source.url)
             lines.append(f"- {cited} · {markdown_text(source.status)} · {markdown_text(source.fetched_at)}")
             lines.append(f"  > {markdown_text(source.quote)}")
+            if source.raw_sha256:
+                lines.append(f"  > 本地原始快照 SHA-256 `{source.raw_sha256}` · {markdown_text(source.anchor)}")
     lines.extend(("", "</details>"))
     return lines
 
@@ -164,7 +183,8 @@ def render_csv(records: list[IntelligenceRecord], *, include_notes: bool = False
     writer = csv.writer(output)
     writer.writerow((
         "项目ID", "项目名称", "赛区", "课题", "赛事全称", "奖项等级", "年份", "仓库链接",
-        "Stars", "Forks", "Issues", "赛后活跃", "来源序号", "来源标题", "来源链接",
+        "Stars", "Forks", "Issues", "赛后活跃", "活跃判定", "获奖/发布日", "首次捕获日", "最新开发异动日",
+        "已确认归属的公开仓库", "来源序号", "来源标题", "来源链接",
         "抓取时间", "状态", "原文引文", "快照路径", *(("研读批注",) if include_notes else ()),
     ))
     for record in records:
@@ -172,7 +192,8 @@ def render_csv(records: list[IntelligenceRecord], *, include_notes: bool = False
             writer.writerow(map(csv_cell, (
                 record.id, record.name, record.region, record.topic, record.award.event,
                 record.award.tier, record.award.year, record.github.url, record.github.stars,
-                record.github.forks, record.github.issues, "是" if record.github.post_award_active else "否",
+                record.github.forks, record.github.issues, vitality_label(record.vitality), record.vitality,
+                record.event_date, record.first_captured_at, record.latest_activity_at, record.verified_repository_url,
                 idx, source.title, source.url, source.fetched_at, source.status, source.quote,
                 source.snapshot_path, *((record.curation.notes,) if include_notes else ()),
             )))

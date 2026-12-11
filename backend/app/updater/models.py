@@ -1,13 +1,13 @@
-from typing import Literal
+from typing import Literal, TypeAlias
 
 from pydantic import field_validator
 
 from app.schemas import WireModel
 from app.updater.repo import normalize_update_repo
 
-type AssetKind = Literal["", "dmg", "pkg"]
-type InstallMode = Literal["self_replace", "pkg_installer"]
-type UpdateState = Literal["idle", "checking", "up_to_date", "available", "downloading",
+AssetKind: TypeAlias = Literal["", "dmg", "pkg"]
+InstallMode: TypeAlias = Literal["self_replace", "pkg_installer"]
+UpdateState: TypeAlias = Literal["idle", "checking", "up_to_date", "available", "downloading",
                            "downloaded", "installing", "error"]
 
 

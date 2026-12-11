@@ -1,12 +1,12 @@
-from typing import Literal
+from typing import Literal, TypeAlias
 
 from pydantic import Field
 
 from app.schemas import JobStatus, RegionScope, SourceEvidence, WireModel
 
-type RunMode = Literal["radar", "topic", "target", "manual"]
-type AuditPhase = Literal["discover", "extract", "github_telemetry"]
-type ActiveProvider = Literal["deepseek", "google", "local", "rules_fallback", "rules_only"]
+RunMode: TypeAlias = Literal["radar", "topic", "target", "manual"]
+AuditPhase: TypeAlias = Literal["discover", "extract", "github_telemetry"]
+ActiveProvider: TypeAlias = Literal["deepseek", "google", "local", "rules_fallback", "rules_only"]
 
 
 class RunSummary(WireModel):

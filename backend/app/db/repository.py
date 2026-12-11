@@ -2,9 +2,11 @@ import json
 import sqlite3
 from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+from app.analytics.noise_filter import RepositorySet, known_documentation, project_category
+from app.analytics.project_trust import project_trust, workspace_award_review
 from app.archives.service import Archives
 from app.audit.store import AuditStore, Redactor, RunProject
 from app.config import SettingsStore
@@ -17,12 +19,12 @@ from app.local_time import system_zone
 from app.obsidian.service import Obsidian
 from app.provenance_gate import (
     SnapshotStore,
-    compute_post_award_vitality,
     iso_utc,
     normalize_text,
     parse_timestamp,
     validate_record,
 )
+from app.research.store import ResearchStore
 from app.schemas import (
     ALL_TOPICS,
     REGION_LABELS,
@@ -31,7 +33,6 @@ from app.schemas import (
     MAX_UPDATE_ITEMS,
     ContentSection,
     CurationPatch,
-    GithubTelemetry,
     IntelligenceRecord,
     JobEvent,
     ProjectsResponse,
@@ -69,6 +70,7 @@ class Repository:
         self.settings = settings or SettingsStore(db.path.parent)
         self.audit = AuditStore(db, self.clock)
         self.archives = Archives(self.audit, self.settings, self.snapshots)
+        self.research = ResearchStore(db)
         self.obsidian = Obsidian(self.archives)
 
     def finish_archives(self, job_id: str, *, success: bool) -> None:
@@ -148,6 +150,7 @@ class Repository:
                 """,
                 (record.id, incoming_repo, incoming_repo, incoming_name, incoming_name),
             ).fetchall()
+            rows = [row for row in rows if row["id"] == record.id or not row["id"].startswith("research-award-")]
             if separate_section:
                 record = classified_record(record, self.snapshots, captures)
                 rows = [row for row in rows if row["id"] == record.id or
@@ -235,13 +238,13 @@ class Repository:
         record = classified_record(record, self.snapshots)
         now = self.clock().astimezone(UTC)
         stamp = iso_utc(now)
-        github = self._verified_telemetry(record.github, exact_award_date or record.award.year, now)
         record = record.model_copy(update={
-            "github": github,
             "region_label": REGION_LABELS[record.region],
             "created_at": record.created_at or stamp,
             "updated_at": stamp,
         })
+        record = project_trust(record, self.snapshots, now=now)
+        github = record.github
         year = record.award.year
         sort_year = int(year) if len(year) == 4 and year.isascii() and year.isdigit() else 0
         db.execute(
@@ -263,35 +266,22 @@ class Repository:
             """,
             (
                 record.id, record.model_dump_json(by_alias=True), record.region, record.topic,
-                github.post_award_active, github.stars, sort_year, exact_award_date,
+                github.post_award_active, github.stars, sort_year, record.award_date or exact_award_date,
                 record.updated_at, self._search_text(record),
             ),
         )
         return record
 
-    @staticmethod
-    def _verified_telemetry(github: GithubTelemetry, award: str, now: datetime) -> GithubTelemetry:
-        if not github.url:
-            return GithubTelemetry()
-        active = compute_post_award_vitality(award, github.last_commit_iso, now=now)
-        last_commit = "未核验"
-        note = "尚未核验最近提交时间"
-        if github.last_commit_iso:
-            try:
-                commit = parse_timestamp(github.last_commit_iso)
-            except (ValueError, OverflowError):
-                commit = None
-            if commit is not None and commit <= now:
-                days = (now - commit).days
-                last_commit = "24 小时内" if not days else f"{days} 天前"
-                note = "最近提交符合赛后活跃口径" if active else "最近提交未达到赛后活跃阈值"
-        return github.model_copy(update={
-            "has_repo": True,
-            "last_commit": last_commit,
-            "last_commit_iso": github.last_commit_iso if last_commit != "未核验" else "",
-            "post_award_active": active,
-            "vitality_note": note,
-        })
+    def _present_project(self, data: str | IntelligenceRecord) -> IntelligenceRecord:
+        record = IntelligenceRecord.model_validate_json(data) if isinstance(data, str) else data
+        record = classified_record(record, self.snapshots)
+        now = self.clock()
+        research = self.research.get(record.id) if record.award.tier else None
+        review = self.research.projected_item(research, self.snapshots, now=now) if research else None
+        if record.award.tier and (not review or not review.award_date):
+            with self.db.transaction() as db:
+                review = workspace_award_review(db, record, self.snapshots) or review
+        return project_trust(record, self.snapshots, now=now, review=review)
 
     @staticmethod
     def _search_text(record: IntelligenceRecord) -> str:
@@ -303,6 +293,10 @@ class Repository:
         ]
         return "\n".join(normalize_text(field).casefold() for field in fields)
 
+    def documentation_repos(self) -> RepositorySet:
+        with self.db.transaction() as db:
+            return known_documentation(db)
+
     def list_projects(
         self,
         *,
@@ -313,6 +307,7 @@ class Repository:
         sort: ProjectSort = "updated",
         dates: list[str] | None = None,
         section: ContentSection = "all",
+        early_research: bool = False,
     ) -> ProjectsResponse:
         conditions: list[str] = []
         params: list[str] = []
@@ -332,8 +327,6 @@ class Repository:
         if topic and topic != ALL_TOPICS:
             conditions.append("topic = ?")
             params.append(topic)
-        if only_active:
-            conditions.append("post_award_active = 1")
         keyword = normalize_text(q.replace("\x00", "")).casefold()
         if len(keyword) >= 3:
             conditions.append("rowid IN (SELECT rowid FROM projects_fts WHERE projects_fts MATCH ?)")
@@ -362,9 +355,14 @@ class Repository:
                 """,
                 (ALL_TOPICS, *date_args),
             ).fetchall()
-        items = [classified_record(IntelligenceRecord.model_validate_json(row[0]), self.snapshots) for row in rows]
+        items = [self._present_project(row[0]) for row in rows]
+        if only_active:
+            items = [item for item in items if item.vitality == "confirmed_post_award_active"]
         if section != "all":
             items = [item for item in items if item.section == section]
+        if early_research:
+            docs = self.documentation_repos()
+            items = [item for item in items if project_category(item, docs) == "early"]
         return ProjectsResponse(
             items=items,
             total=len(items),
@@ -378,7 +376,7 @@ class Repository:
             row = db.execute(
                 "SELECT record_json FROM projects WHERE id = ?", (project_id,)
             ).fetchone()
-        return classified_record(IntelligenceRecord.model_validate_json(row[0]), self.snapshots) if row else None
+        return self._present_project(row[0]) if row else None
 
     def patch_curation(self, project_id: str, patch: CurationPatch) -> IntelligenceRecord | None:
         changes = patch.model_dump(exclude_unset=True, exclude_none=True)
@@ -397,7 +395,7 @@ class Repository:
                     "UPDATE projects SET record_json = ?, updated_at = ? WHERE id = ?",
                     (record.model_dump_json(by_alias=True), record.updated_at, project_id),
                 )
-            return classified_record(record, self.snapshots)
+            return self._present_project(record)
 
     def delete_project(self, project_id: str) -> bool:
         with self.db.transaction(write=True) as db:
@@ -417,17 +415,24 @@ class Repository:
                 ).fetchall()
             else:
                 rows = db.execute("SELECT record_json FROM projects ORDER BY updated_at DESC, id").fetchall()
-        return [classified_record(IntelligenceRecord.model_validate_json(row[0]), self.snapshots) for row in rows]
+        return [self._present_project(row[0]) for row in rows]
 
     def list_schedules(self) -> list[ScheduleRule]:
         with self.db.transaction() as db:
-            rows = db.execute("SELECT rule_json FROM schedules ORDER BY rowid").fetchall()
-        return [ScheduleRule.model_validate_json(row[0]) for row in rows]
+            rows = db.execute("""
+                SELECT rule_json, COALESCE(last_success_at, '') AS last_success_at
+                FROM schedules LEFT JOIN schedule_progress ON schedule_progress.schedule_id = schedules.id
+                ORDER BY schedules.rowid
+            """).fetchall()
+        return [ScheduleRule.model_validate_json(row["rule_json"]).model_copy(
+            update={"last_success_at": row["last_success_at"]},
+        ) for row in rows]
 
     def create_schedule(self, payload: ScheduleCreate) -> ScheduleRule:
         rule = ScheduleRule(id=f"sched_{uuid4().hex}", **payload.model_dump())
         with self.db.transaction(write=True) as db:
             self._insert_schedule(db, rule)
+            self._initial_schedule_progress(db, rule.id, self.clock())
         return rule
 
     def seed_default_schedules(self, rules: tuple[ScheduleRule, ...]) -> None:
@@ -439,6 +444,7 @@ class Repository:
             if first and db.execute("SELECT 1 FROM schedules LIMIT 1").fetchone() is None:
                 for rule in rules:
                     self._insert_schedule(db, rule)
+                    self._initial_schedule_progress(db, rule.id, self.clock())
 
     @staticmethod
     def _insert_schedule(db: sqlite3.Connection, rule: ScheduleRule) -> None:
@@ -452,9 +458,19 @@ class Repository:
             rule = self._load_schedule(db, schedule_id)
             if rule is None:
                 return None
-            rule = rule.model_copy(update=patch.model_dump(exclude_unset=True, exclude_none=True))
-            self._update_schedule(db, rule)
-            return rule
+            updated = rule.model_copy(update=patch.model_dump(exclude_unset=True, exclude_none=True))
+            now = self.clock()
+            progress = self._initial_schedule_progress(db, schedule_id, now)
+            if (updated.cron_expr, updated.enabled, updated.region, updated.topics) != (
+                rule.cron_expr, rule.enabled, rule.region, rule.topics,
+            ):
+                db.execute(
+                    """UPDATE schedule_progress
+                       SET effective_at = ?, last_automatic_due_at = '', last_automatic_attempt_at = ''
+                       WHERE schedule_id = ?""", (iso_utc(now), schedule_id),
+                )
+            self._update_schedule(db, updated)
+            return updated.model_copy(update={"last_success_at": progress["last_success_at"]})
 
     def delete_schedule(self, schedule_id: str) -> bool:
         with self.db.transaction(write=True) as db:
@@ -472,6 +488,31 @@ class Repository:
             (rule.enabled, rule.model_dump_json(by_alias=True), rule.id),
         )
 
+    @staticmethod
+    def _initial_schedule_progress(db: sqlite3.Connection, schedule_id: str, now: datetime) -> sqlite3.Row:
+        statement = "SELECT * FROM schedule_progress WHERE schedule_id = ?"
+        if progress := db.execute(statement, (schedule_id,)).fetchone():
+            return progress
+        # Existing libraries have an attempt history but no schedule cursor.
+        # Start at known history, or at this first observed launch for a new rule.
+        previous = db.execute("""
+            SELECT started_utc FROM collect_jobs JOIN audit_runs USING (job_id)
+            WHERE schedule_id = ?
+            ORDER BY started_utc DESC LIMIT 1
+        """, (schedule_id,)).fetchone()
+        finished = db.execute("""
+            SELECT started_utc, json_extract(summary_json, '$.durationMs') AS elapsed
+            FROM collect_jobs JOIN audit_runs USING (job_id)
+            WHERE schedule_id = ? AND collect_jobs.status = 'done' AND audit_runs.status = 'done'
+            ORDER BY started_utc DESC LIMIT 1
+        """, (schedule_id,)).fetchone()
+        last_success = iso_utc(parse_timestamp(finished["started_utc"])
+                               + timedelta(milliseconds=finished["elapsed"] or 0)) if finished else ""
+        db.execute("""
+            INSERT INTO schedule_progress(schedule_id, effective_at, last_success_at) VALUES (?, ?, ?)
+        """, (schedule_id, last_success or (previous["started_utc"] if previous else iso_utc(now)), last_success))
+        return db.execute(statement, (schedule_id,)).fetchone()
+
     def start_job(self, payload: CollectJobCreate) -> CollectJob:
         default_fields = {"region", "max_items"} - payload.model_fields_set
         if default_fields:
@@ -483,6 +524,7 @@ class Repository:
 
     def start_schedule_job(
         self, schedule_id: str, *, now: datetime, expected_cron: str | None = None,
+        scheduled_for: datetime | None = None,
     ) -> ScheduleDispatch | None:
         with self.db.transaction(write=True) as db:
             rule = self._load_schedule(db, schedule_id)
@@ -494,6 +536,18 @@ class Repository:
             ).fetchone()
             if running:
                 return ScheduleDispatch(running["job_id"], created=False)
+            progress = self._initial_schedule_progress(db, schedule_id, now)
+            if scheduled_for is not None:
+                due = iso_utc(scheduled_for)
+                if due > iso_utc(now) or due <= max(progress["effective_at"], progress["last_success_at"]):
+                    return None
+                if (due == progress["last_automatic_due_at"]
+                        and progress["last_automatic_attempt_at"] > iso_utc(now - timedelta(minutes=15))):
+                    return None
+                db.execute("""
+                    UPDATE schedule_progress SET last_automatic_due_at = ?, last_automatic_attempt_at = ?
+                    WHERE schedule_id = ?
+                """, (due, iso_utc(now), schedule_id))
             config = self.settings.read()
             scope = config.default_region_scope if rule.region == "all" else rule.region
             topics = [term.strip() for term in rule.topics if term.strip() and term.strip() != ALL_TOPICS]
@@ -550,6 +604,12 @@ class Repository:
                 self._insert_event(db, event)
                 if event.status != "running":
                     self.audit.finish(db, event.job_id, event.status)
+                if event.status == "done":
+                    now = iso_utc(self.clock())
+                    db.execute("""
+                        UPDATE schedule_progress SET last_success_at = MAX(last_success_at, ?)
+                        WHERE schedule_id = (SELECT schedule_id FROM collect_jobs WHERE job_id = ?)
+                    """, (now, event.job_id))
 
     def fail_interrupted_jobs(self) -> None:
         with self.db.transaction(write=True) as db:
