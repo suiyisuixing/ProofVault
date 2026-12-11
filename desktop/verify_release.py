@@ -62,14 +62,18 @@ def verify_signature(app):
 def isolated_environment(directory):
     home = directory / "home"
     temporary = directory / "tmp"
+    data = directory / "data"
     home.mkdir()
     temporary.mkdir()
+    data.mkdir(mode=0o700)
+    # The relocatable-package test verifies offline behavior using an initially empty library.
+    (data / "settings.json").write_text('{"researchFeedUrls":[]}', encoding="utf-8")
     return {
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": str(home),
         "TMPDIR": str(temporary),
         "TZ": "Asia/Shanghai",
-        "PROOFVAULT_DATA_DIR": str(directory / "data"),
+        "PROOFVAULT_DATA_DIR": str(data),
         "PROOFVAULT_WECHAT_EXPORTER_URL": "",
     }
 
@@ -296,6 +300,7 @@ def verify_phase_13(request):
     research = json.loads(body)
     assert research["total"] == 0 and research["items"] == []
     assert research["sources"]["official"]["status"] == "pending"
+    assert research["sources"]["publicFeeds"]["status"] == "not_configured"
     assert set(research["sources"]) == {"official", "crawl4ai", "publicFeeds", "wechatPublic", "wechatExporter"}
     assert research["sources"]["wechatExporter"]["status"] in {"not_configured", "disabled"}
     assert research["sources"]["crawl4ai"]["status"] == "offline"
