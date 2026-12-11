@@ -70,7 +70,7 @@ def isolated_environment(directory):
         "TMPDIR": str(temporary),
         "TZ": "Asia/Shanghai",
         "PROOFVAULT_DATA_DIR": str(directory / "data"),
-        "WEWE_RSS_BASE_URL": "",
+        "PROOFVAULT_WECHAT_EXPORTER_URL": "",
     }
 
 
@@ -296,7 +296,8 @@ def verify_phase_13(request):
     research = json.loads(body)
     assert research["total"] == 0 and research["items"] == []
     assert research["sources"]["official"]["status"] == "pending"
-    assert research["sources"]["weweRss"]["status"] == "not_configured"
+    assert set(research["sources"]) == {"official", "crawl4ai", "publicFeeds", "wechatPublic", "wechatExporter"}
+    assert research["sources"]["wechatExporter"]["status"] in {"not_configured", "disabled"}
     assert research["sources"]["crawl4ai"]["status"] == "offline"
     try:
         request("/api/v1/research/snapshots/" + "0" * 64)

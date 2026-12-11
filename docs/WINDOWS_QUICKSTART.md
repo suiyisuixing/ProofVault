@@ -37,7 +37,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\windows\
 
 普通赛事页面、公开接口和 PDF、Excel、Word 名单默认走轻量抓取，名单解析依赖随核心后端安装。遇到符合条件的公开动态页面才会使用 Crawl4AI。缺少 Crawl4AI 或 Chromium 时，可在「投研研究」查看该来源的离线状态并继续使用其他来源。
 
-WeWe-RSS 是可选的独立服务，通过本机环回地址提供公众号线索。默认连接 `http://127.0.0.1:4000`，改端口时可在当前 PowerShell 设置 `WEWE_RSS_BASE_URL` 后重启 ProofVault。服务离线或等待扫码时，赛事直采、尽调和盯盘照常可用。直接可读的公开 RSS 订阅可通过 `WEWE_RSS_FEED_URLS` 接入，多个链接用逗号分隔。 [WeWe-RSS 启停及订阅说明](../deploy/wewe-rss/README.md)
+公开订阅源免登录。在「设置 → 内容偏好」可编辑 RSS、Atom 或 JSON Feed，也可在尽调台粘贴公开的公众号文章链接。浏览器验证页和限流会被跳过，已存的哈希快照仍可离线读取。 [中文信源与可选本地兼容接口](CHINESE_SOURCES.md)
 
 关闭浏览器窗口后，只要 PowerShell 中的 ProofVault 服务仍在运行，定时采集和盯盘就会继续。退出服务或关机后，下次启动会补跑已启用规则错过的最近一期，并复测到期的盯盘项目。运行中的任务与启动补跑共用任务记录，补跑失败会保留已有观测。
 

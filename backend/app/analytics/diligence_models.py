@@ -62,10 +62,11 @@ class DiligenceReport(WireModel):
     key: str
     query: str
     title: str
-    kind: Literal["repository", "paper", "award"]
+    kind: Literal["repository", "paper", "award", "article"]
     url: str
     captured_at: str
     description: str = ""
+    publisher: str = ""
     shape: str = "证据不足"
     award_status: Literal["confirmed", "provisional", "unverified", ""] = ""
     award_tier: str = ""

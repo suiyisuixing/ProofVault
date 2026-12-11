@@ -27,7 +27,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       PYTHONUTF8: '1'
-      WEWE_RSS_BASE_URL: ''
+      PROOFVAULT_WECHAT_EXPORTER_URL: ''
     steps:
       - uses: actions/checkout@v6
         with:
@@ -62,8 +62,7 @@ jobs:
         run: |
           $env:PROOFVAULT_DATA_DIR = Join-Path $env:RUNNER_TEMP 'proofvault-launch-smoke'
           $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP 'proofvault-launch-smoke-no-browser'
-          $env:WEWE_RSS_BASE_URL = 'http://127.0.0.1:1'
           & .\scripts\windows\setup_and_run.ps1 -Python (Get-Command python.exe).Source -Port 18790 -SmokeTest -NoBrowser 6>&1 | Tee-Object -Variable smokeOutput
-          if (($smokeOutput -join "`n") -notmatch 'Crawl4AI offline, WeWe-RSS offline') {
-            throw 'Expected both optional sources to report offline in this isolated smoke test.'
+          if (($smokeOutput -join "`n") -notmatch 'Crawl4AI offline, local exporter (disabled|not_configured)') {
+            throw 'Expected renderer offline and private adapter disabled in this isolated smoke test.'
           }

@@ -49,6 +49,10 @@ def evidence_cards(report: DiligenceReport, prefix: str) -> str:
 
 
 def report_section(report: DiligenceReport, prefix: str) -> str:
+    if report.kind == "article":
+        article_fields = [("公众号", report.publisher), ("首次捕获日", report.first_captured_at or report.captured_at)]
+        return (stats(article_fields) + f"<p>{escape(report.description)}</p>"
+                + "<h2>证据摘录与快照指纹</h2>" + evidence_cards(report, prefix))
     fields = [("赛后活动状态", vitality_label(report.vitality)),
               ("赛事与奖级", " · ".join(filter(None, (report.award_event, report.award_tier))) or "待核验"),
               ("获奖/发布日", report.event_date or report.award_date or "待核验"),

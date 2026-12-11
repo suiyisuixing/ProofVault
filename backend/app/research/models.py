@@ -72,6 +72,7 @@ class ResearchItem(WireModel):
     project_id: str = ""
     description: str = ""
     published_at: str = ""
+    publisher: str = ""
     award_date: str = ""
     software_track: SoftwareTrack = "unknown"
     event: str = ""
@@ -95,7 +96,9 @@ class SourceState(WireModel):
 class ResearchSources(WireModel):
     official: SourceState
     crawl4ai: SourceState = Field(alias="crawl4ai")
-    wewe_rss: SourceState
+    public_feeds: SourceState
+    wechat_public: SourceState
+    wechat_exporter: SourceState
 
 
 class ResearchResponse(WireModel):

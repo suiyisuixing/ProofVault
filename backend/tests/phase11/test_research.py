@@ -9,8 +9,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.connectors.cn_sources.official_awards import OfficialAwardEntry, OfficialDiscovery
-from app.connectors.cn_sources.wewe_rss_connector import FeedEntry, FeedPoll
-from app.fetching import FetchedDocument
+from app.connectors.cn_sources.cn_feeds_and_wechat import FeedEntry, FeedPoll
+from app.config import Settings
+from app.connectors.common import Candidate
+from app.fetching import FetchedDocument, open_fetcher
 from app.main import create_app
 from app.provenance_gate import ProvenanceError
 from app.research import service
@@ -44,7 +46,7 @@ def test_provisional_remains_independent_and_final_joins_awards_once(client, mon
                           document=proposed_doc, evidence_text="\n".join((proposed_title, "-", headers, row)))
     entries = [provisional]
     monkeypatch.setattr(service, "discover_official_awards", lambda *a, **kw: OfficialDiscovery(entries.copy()))
-    monkeypatch.setattr(service, "poll_wewe", lambda *a, **kw: FeedPoll("offline"))
+    monkeypatch.setattr(service, "poll_public_feeds", lambda *a, **kw: FeedPoll("offline"))
     monkeypatch.setattr(service.ResearchService, "collect_early", lambda *a: None)
     monkeypatch.setattr(service.ResearchService, "refresh_associations", lambda *a: None)
     endpoint = "/api/v1/research"
@@ -82,16 +84,64 @@ def test_provisional_remains_independent_and_final_joins_awards_once(client, mon
 
 def test_feed_lines_cannot_promote_themselves_to_awards(client, monkeypatch):
     url = "https://mp.weixin.qq.com/s/real-title"
-    doc = FetchedDocument("http://127.0.0.1:4000/feeds/all.atom", b"<feed>XML</feed>",
+    doc = FetchedDocument("https://www.datafountain.cn/feed.xml", b"<feed>XML</feed>",
                           "application/atom+xml", "utf-8", 200, "OK", "2026-12-11T02:00:00Z")
     feed = FeedEntry(url, "项目路演：声称获得冠军", "只有线索摘要", "", doc)
     monkeypatch.setattr(service, "discover_official_awards", lambda *a, **kw: OfficialDiscovery())
-    monkeypatch.setattr(service, "poll_wewe", lambda *a, **kw: FeedPoll("ready", (feed,)))
+    monkeypatch.setattr(service, "poll_public_feeds", lambda *a, **kw: FeedPoll("ready", (feed,)))
     monkeypatch.setattr(service.ResearchService, "collect_early", lambda *a: None)
     monkeypatch.setattr(service.ResearchService, "refresh_associations", lambda *a: None)
     item = client.post("/api/v1/research/refresh").json()["items"][0]
     assert (item["status"], item["tier"], item["evidence"][0]["kind"]) == ("lead", "", "feed")
     assert client.get("/api/v1/projects?section=awards").json()["total"] == 0
+
+
+def test_public_wechat_lead_ids_preserve_the_long_link_article_identity():
+    url = "https://mp.weixin.qq.com/s?__biz=MzA3NDgz&mid=2247511111&idx=1&sn=f11&scene=4"
+    assert service.lead_id(url) == service.lead_id(url.replace("scene=4", "scene=72"))
+    assert service.lead_id(url) != service.lead_id(url.replace("2247511111", "2247511222"))
+
+
+def test_public_feed_ids_preserve_query_based_articles_without_tracking_parameters():
+    url = "https://www.solidot.org/story?sid=84449"
+    assert service.lead_id(url) == service.lead_id("https://solidot.org/story?utm_source=feed&sid=84449")
+    assert service.lead_id(url) != service.lead_id(url.replace("84449", "84450"))
+
+
+def test_generic_research_discovery_never_ingests_wechat_checkpoint(client, monkeypatch):
+    wechat = "https://mp.weixin.qq.com/s/example-article"
+    landing = "https://www.datafountain.cn/notice"
+    candidates = [Candidate(wechat, "竞赛获奖"), Candidate(landing, "竞赛获奖")]
+    monkeypatch.setattr(service, "search_public_web", lambda *args, **kwargs: candidates)
+    research = client.app.state.research
+    monkeypatch.setattr(research, "collect_public_wechat", lambda _fetcher: None)
+    fetched = []
+
+    def handle(request):
+        fetched.append(str(request.url))
+        if str(request.url) == landing:
+            return httpx.Response(302, headers={"Location": wechat})
+        return httpx.Response(200, text="<html><title>环境异常</title><body>请完成安全验证</body></html>")
+
+    with open_fetcher(Settings(), httpx.MockTransport(handle)) as fetcher:
+        research.collect_early(fetcher)
+    assert fetched == [landing]
+    assert not research.store.list_items()
+
+
+def test_public_feed_settings_can_disable_select_and_restore_defaults(client):
+    endpoint = "/api/v1/settings"
+    defaults = client.get(endpoint).json()
+    assert defaults["researchFeedUrls"] is None and len(defaults["researchFeedDefaults"]) >= 3
+    url = "https://www.infoq.cn/feed"
+    assert client.put(endpoint, json={"researchFeedUrls": [url, url]}).json()["researchFeedUrls"] == [url]
+    assert client.get(endpoint).json()["researchFeedUrls"] == [url]
+    assert client.put(endpoint, json={"researchFeedUrls": []}).json()["researchFeedUrls"] == []
+    assert client.get("/api/v1/research").json()["sources"]["publicFeeds"]["status"] == "not_configured"
+    for value in ("http://127.0.0.1/feed.xml", "https://www.infoq.cn/feed?access_token=private"):
+        assert client.put(endpoint, json={"researchFeedUrls": [value]}).status_code == 422
+    assert client.put(endpoint, json={"researchFeedUrls": None}).json()["researchFeedUrls"] is None
+    assert client.get(endpoint).json()["researchFeedDefaults"] == defaults["researchFeedDefaults"]
 
 
 @pytest.fixture

@@ -135,7 +135,8 @@ export function DiligenceReportView({ report }: { report: DiligenceReport }) {
     ? report.facts.latestRelease + " · 预发布" : report.facts.latestRelease);
   const facts = [
     ["参赛单位", report.awardInstitution], ["投研分类", category],
-    ["工程形态", status ? undefined : report.shape], ["最近发布", release],
+    ["公众号", report.kind === "article" ? report.publisher : undefined],
+    ["工程形态", status || report.kind === "article" ? undefined : report.shape], ["最近发布", release],
     ...(investorSignals ? [] : [
       ["Stars", report.facts.stars], ["近 30 日提交", report.facts.commits30d], ["开源许可", report.facts.license]
     ])
@@ -147,6 +148,7 @@ export function DiligenceReportView({ report }: { report: DiligenceReport }) {
           <h3 className="min-w-0 break-words text-xl font-bold"><WorkspaceLink value={report.url}>{report.title}</WorkspaceLink></h3>
           <p className="text-xs text-[var(--pv-text-secondary)]">本次快照 <WorkspaceTime value={report.capturedAt} /></p>
         </div>
+        {report.kind === "article" && <p className="text-sm text-[var(--pv-text-secondary)]">公众号文章</p>}
         {(report.awardEvent || awardTier) && <p className="text-sm font-semibold text-[var(--pv-award-fg)]">
           {[report.awardEvent, awardTier].filter(Boolean).join(" · ")}
         </p>}

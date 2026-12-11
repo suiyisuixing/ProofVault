@@ -34,7 +34,7 @@ def diligence(payload: DiligenceRequest, request: Request) -> Entry:
     except ProvenanceError:
         raise HTTPException(422, "该来源未提供可保存的公开证据") from None
     except ValueError:
-        raise HTTPException(422, "请输入可解析的 GitHub、Gitee、arXiv、Devpost 链接或可区分的获奖作品名称") from None
+        raise HTTPException(422, "请输入支持的公开链接（GitHub、Gitee、arXiv、Devpost、微信公众号文章）或可区分的获奖作品名称") from None
 
 
 @router.get("/examples")

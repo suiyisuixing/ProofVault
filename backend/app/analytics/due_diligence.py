@@ -23,6 +23,7 @@ from app.connectors.cn_sources.crawl4ai_fetcher import render_public_page, rende
 from app.connectors.cn_sources.free_search import search_public_web
 from app.connectors.cn_sources.gitee_bilibili_connector import is_bilibili_video
 from app.connectors.cn_sources.official_awards import award_project_key, discover_official_awards, official_host
+from app.connectors.cn_sources.wechat_public import canonical_wechat_url, fetch_wechat_article
 from app.connectors.common import Candidate, query_url, valid_link
 from app.connectors.global_sources.devpost_community_connector import devpost_article, discover_devpost, is_devpost_project
 from app.db.repository import Repository
@@ -472,8 +473,30 @@ def run_due_diligence(query: str, *, repository: Repository, settings: Settings,
     identity = repo_identity(link) if link else None
     paper = arxiv_identifier(link) if link else ""
     submission = is_devpost_project(link) if link else False
-    if "://" in normalized and not (identity or paper or submission):
-        raise ValueError("链接仅支持公开 GitHub/Gitee 仓库、arXiv 论文和 Devpost 作品")
+    wechat = canonical_wechat_url(link) if link else ""
+    if "://" in normalized and not (identity or paper or submission or wechat):
+        raise ValueError("链接仅支持公开 GitHub/Gitee 仓库、arXiv 论文、Devpost 作品和微信公众号文章")
+    if wechat:
+        with open_fetcher(settings, transport) as fetcher:
+            fetcher = fetcher.limited(18).fast_requests(connect=3, read=5)
+            article = fetch_wechat_article(fetcher, link, render=transport is None)
+            reader = EvidenceReader(fetcher, repository.snapshots)
+            report = make_report(article.url, repository, "article",
+                                 "due-" + sha256_text(article.url)[:32], article.document.url)
+            report.title = article.title[:300]
+            report.publisher = article.account[:180]
+            report.description = article.body[:1800]
+            report.shape = "微信公众号公开文章"
+            report.first_captured_at = report.captured_at
+            report.questions = []
+            report.evidence.append(reader.record(
+                article.document, "微信公众号文章原文", "rendered" if article.rendered else "notice",
+                anchor="js_content", quote=article.body[:600],
+            ))
+            report.research_category = category_for(
+                title=report.title, urls=(report.url,), summary=report.description,
+            )
+            return report
     kind = "repository" if identity else "paper" if paper else "award"
     canonical = "/".join(identity) if identity else ("arxiv:" + re.sub(r"v\d+$", "", paper, flags=re.I)) if paper else canonical_url(link) if submission else award_project_key(normalized)
     report = make_report(normalized, repository, kind, investigation_key(canonical), link)

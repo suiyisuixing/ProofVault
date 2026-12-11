@@ -343,7 +343,7 @@ export function WorkspaceView({ mode, backendOnline, seed, onOpenDiligence }: Pr
         {mode === "diligence" && inputMode === "batch" && <BatchDiligenceView backendOnline={backendOnline} />}
         {mode === "diligence" && inputMode === "single" && (
           <form role="search" aria-label="输入尽调目标" className="grid gap-2 border-b border-[var(--pv-border)] pb-4 sm:grid-cols-[minmax(0,1fr)_auto]" onSubmit={event => void investigate(event)}>
-            <input type="search" aria-label="仓库、论文或获奖项目" placeholder="GitHub / Gitee、arXiv、Devpost 链接或获奖作品名"
+            <input type="search" aria-label="项目名称或公开链接" placeholder="项目名称、仓库、论文、赛事或公众号文章链接"
               value={query} onChange={event => setQuery(event.target.value)} maxLength={500}
               className={workspaceField + " w-full min-w-0"} />
             <button type="submit" className={workspacePrimary} disabled={!backendOnline || loading || running || saving || !query.trim()}>

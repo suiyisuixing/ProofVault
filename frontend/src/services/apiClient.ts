@@ -523,6 +523,8 @@ export function createDefaultSettings(): SystemSettingsView {
     llmApiKeyMasked: "",
     enableCnSources: true,
     enableGlobalSources: true,
+    researchFeedUrls: null,
+    researchFeedDefaults: [],
     requestTimeoutSec: 20
   };
 }
@@ -589,6 +591,8 @@ function normalizeSettingsView(raw: Partial<SystemSettingsView>): SystemSettings
     llmApiKeyMasked: raw.llmApiKeyMasked ?? dsMasked,
     enableCnSources: raw.enableCnSources ?? true,
     enableGlobalSources: raw.enableGlobalSources ?? true,
+    researchFeedUrls: raw.researchFeedUrls ?? null,
+    researchFeedDefaults: raw.researchFeedDefaults ?? [],
     requestTimeoutSec: raw.requestTimeoutSec ?? 20
   };
 }

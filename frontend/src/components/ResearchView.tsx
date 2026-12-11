@@ -14,7 +14,9 @@ const deltaFormat = new Intl.NumberFormat("zh-CN", { signDisplay: "exceptZero" }
 const sourceLabels: Record<keyof ResearchResponse["sources"], string> = {
   official: "赛事官方来源",
   crawl4ai: "Crawl4AI",
-  weweRss: "WeWe-RSS"
+  publicFeeds: "公开 RSS / Atom",
+  wechatPublic: "公开微信公众号",
+  wechatExporter: "本地公众号兼容服务"
 };
 const sourceStatusLabels: Record<string, string> = {
   online: "在线", ok: "在线", active: "在线", ready: "就绪", available: "就绪",
@@ -145,7 +147,7 @@ export function ResearchRecord({ item, onOpenProject, openEvidence }: {
   openEvidence?: boolean;
 }) {
   const signals = item.signals;
-  const metadata = [item.event, item.edition, item.track, item.institution].filter(Boolean).join(" · ");
+  const metadata = [item.publisher, item.event, item.edition, item.track, item.institution].filter(Boolean).join(" · ");
   const tier = item.status !== "lead" && item.tier;
   return (
     <article className="bg-[var(--pv-surface)] border border-[var(--pv-border)] rounded-xl p-4 sm:p-5 space-y-4">
@@ -343,9 +345,9 @@ export function ResearchView({ backendOnline, refreshTrigger, project, onClearPr
           </div>
         </header>
         {results && (
-          <section aria-label="投研数据源状态" className="grid gap-3 border-y border-[var(--pv-border)] py-3 text-xs text-[var(--pv-text-secondary)] sm:grid-cols-3">
+          <section aria-label="投研数据源状态" className="grid gap-3 border-y border-[var(--pv-border)] py-3 text-xs text-[var(--pv-text-secondary)] grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
             {(Object.keys(sourceLabels) as (keyof ResearchResponse["sources"])[]).map(key => (
-              <SourceState key={key} name={sourceLabels[key]} state={results.sources[key]} />
+              <SourceState key={key} name={sourceLabels[key]} state={results.sources[key] ?? { status: "pending", updatedAt: "", detail: "" }} />
             ))}
           </section>
         )}

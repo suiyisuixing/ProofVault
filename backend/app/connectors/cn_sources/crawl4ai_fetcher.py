@@ -244,12 +244,12 @@ async def crawl_with_intercept(url: str, initial: FetchedDocument,
             if request.url == primary_url:
                 response = initial
             else:
+                def same_origin(target: str) -> bool:
+                    candidate = urlsplit(target)
+                    return (candidate.scheme, candidate.netloc) == (parts.scheme, parts.netloc)
+
                 async with route_slots:
-                    response = await asyncio.to_thread(fetcher.get, request.url)
-                final = urlsplit(response.url)
-                if (final.scheme, final.netloc) != (parts.scheme, parts.netloc):
-                    await route.abort()
-                    return
+                    response = await asyncio.to_thread(fetcher.scoped(same_origin).get, request.url)
             total_bytes += len(response.body)
             if total_bytes > 18 * 1024 * 1024:
                 await route.abort()

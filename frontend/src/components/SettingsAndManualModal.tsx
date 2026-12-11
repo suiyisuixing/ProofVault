@@ -104,6 +104,8 @@ export const SettingsAndManualModal: React.FC<Props> = ({
   const [confirmBefore, setConfirmBefore] = useState<boolean>(settings.confirmBeforeUpdate);
   const [auditExpanded, setAuditExpanded] = useState<boolean>(settings.auditDefaultExpanded);
   const [contentSavedMsg, setContentSavedMsg] = useState<string>("");
+  const [feedInput, setFeedInput] = useState(() => (settings.researchFeedUrls ?? settings.researchFeedDefaults).join("\n"));
+  const [feedSavedMsg, setFeedSavedMsg] = useState("");
 
   // Tab 2: Multi-Engine, Multi-Version Pricing & Local LLM
   const [modelPrices, setModelPrices] = useState<Record<string, string>>({});
@@ -681,6 +683,50 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
+                <label htmlFor="research-feed-urls" className="block text-sm font-bold text-[var(--pv-text)]">投研公开订阅源</label>
+                <p id="research-feed-help" className="text-[var(--pv-text-muted)]">
+                  每行一个公开 RSS、Atom 或 JSON Feed 地址。留空并保存会关闭订阅采集。
+                </p>
+                <textarea
+                  id="research-feed-urls"
+                  aria-describedby="research-feed-help"
+                  className="w-full rounded-lg border border-[var(--pv-border)] bg-[var(--pv-surface)] px-3 py-2 text-[var(--pv-text)]"
+                  rows={4}
+                  value={feedInput}
+                  onChange={event => {
+                    setFeedSavedMsg("");
+                    setFeedInput(event.target.value);
+                  }}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span role="status" className="font-semibold text-[var(--pv-verified-fg)]">{feedSavedMsg}</span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      className="px-3 py-2 rounded-xl border border-[var(--pv-border)] text-[var(--pv-text)]"
+                      onClick={() => saveForm(async () => {
+                        await onSaveSettings({ researchFeedUrls: null });
+                        setFeedInput(settings.researchFeedDefaults.join("\n"));
+                        setFeedSavedMsg("已恢复内置订阅源。");
+                      })}
+                    >
+                      恢复默认
+                    </button>
+                    <button
+                      type="button"
+                      className="px-3 py-2 rounded-xl bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold"
+                      onClick={() => saveForm(async () => {
+                        await onSaveSettings({ researchFeedUrls: [...new Set(feedInput.split(/\r?\n/).map(line => line.trim()).filter(Boolean))] });
+                        setFeedSavedMsg("订阅源已保存。");
+                      })}
+                    >
+                      保存订阅源
+                    </button>
+                  </div>
                 </div>
               </div>
 

@@ -8,6 +8,7 @@ from pydantic.alias_generators import to_camel
 
 from app.filesystem import exclusive_file_lock, open_regular_file, protect_private_file, write_json_atomically
 from app.local_endpoints import DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_URL
+from app.research_feed_config import DEFAULT_RESEARCH_FEED_URLS
 from app.schemas import AiProviderMode, AutoRefreshMinutes, GenerationOptions, NetworkTimeout, SettingsPatch, SettingsView
 from app.updater.repo import DEFAULT_GITHUB_UPDATE_REPO, normalize_update_repo
 
@@ -127,6 +128,7 @@ class Settings(GenerationOptions):
     def public_view(self) -> SettingsView:
         return SettingsView(
             **self.model_dump(include=set(GenerationOptions.model_fields)),
+            research_feed_defaults=list(DEFAULT_RESEARCH_FEED_URLS),
             github_token_masked=mask_secret(self.github_token),
             has_github_token=bool(self.github_token),
             ai_provider_mode=self.ai_provider_mode,
@@ -189,6 +191,8 @@ class SettingsStore:
 
     def update(self, patch: SettingsPatch) -> Settings:
         changes = patch.model_dump(exclude_unset=True, exclude_none=True)
+        if "research_feed_urls" in patch.model_fields_set:
+            changes["research_feed_urls"] = patch.research_feed_urls
         for field in SECRET_FIELDS:
             if not changes.get(field):
                 changes.pop(field, None)

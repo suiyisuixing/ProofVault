@@ -260,6 +260,8 @@ export interface SystemSettingsView {
   llmApiKeyMasked: string;
   enableCnSources: boolean;
   enableGlobalSources: boolean;
+  researchFeedUrls: string[] | null;
+  researchFeedDefaults: string[];
   requestTimeoutSec: number;
 }
 
@@ -294,6 +296,7 @@ export interface SettingsUpdatePayload {
   obsidianSubfolder?: string;
   enableCnSources?: boolean;
   enableGlobalSources?: boolean;
+  researchFeedUrls?: string[] | null;
   requestTimeoutSec?: number;
 }
 

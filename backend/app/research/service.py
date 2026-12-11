@@ -14,10 +14,14 @@ from app.audit.models import AiAudit, UrlLog
 from app.audit.recording import RunRecorder
 from app.audit.store import url_key
 from app.config import Settings
+from app.connectors.cn_sources.cn_feeds_and_wechat import FeedEntry, article_identity, poll_public_feeds
 from app.connectors.cn_sources.crawl4ai_fetcher import render_public_page, renderer_available, should_render
 from app.connectors.cn_sources.free_search import search_public_web
 from app.connectors.cn_sources.official_awards import OfficialAwardEntry, discover_official_awards
-from app.connectors.cn_sources.wewe_rss_connector import FeedEntry, poll_wewe, wewe_status
+from app.connectors.cn_sources.wechat_article_exporter import exporter_status, poll_exporter
+from app.connectors.cn_sources.wechat_public import (
+    WeChatArticle, canonical_wechat_url, discover_wechat_articles, fetch_wechat_article,
+)
 from app.connectors.common import capture
 from app.db.repository import Repository
 from app.editorial import classified_record
@@ -28,16 +32,19 @@ from app.research.enrichment import canonical_url, discover_associations, entity
 from app.research.models import ResearchEvidence, ResearchItem, ResearchResponse, ResearchSources, SourceState
 from app.research.signals import calculate_signals
 from app.research.store import ResearchStore
+from app.research_feed_config import DEFAULT_RESEARCH_FEED_URLS
 from app.schemas import AwardInfo, IntelligenceRecord
 
 LOGGER = logging.getLogger(__name__)
 
-WEWE_DETAILS = {
-    "ready": "已读取可用公众号订阅",
-    "needs_auth": "服务已响应，尚无公众号订阅内容。请扫码并添加订阅",
-    "offline": "本地订阅服务暂不可用",
-    "not_configured": "未配置本地订阅服务",
+EXPORTER_DETAILS = {
+    "ready": "本地公众号导出服务可用",
+    "needs_auth": "本地导出服务需要授权",
+    "degraded": "本地导出服务有文章列表，但部分正文暂不可取得",
+    "offline": "本地公众号导出服务未启用或无法连接",
+    "not_configured": "未启用本地公众号导出服务",
 }
+WECHAT_QUERY = "大学生竞赛 科创 获奖公告"
 EARLY_TERMS = (
     ('site:gitee.com 竞赛 "开源方案"', ("开源", "复盘", "获奖", "方案")),
     ('site:bilibili.com 高校科创 "项目路演"', ("路演", "演示", "作品")),
@@ -54,6 +61,14 @@ def award_id(entry: OfficialAwardEntry) -> str:
     key = "|".join(map(entity_key, (entry.event, entry.edition, entry.track, entry.project, entry.institution)))
     prefix = "research-provisional-" if entry.status == "provisional" else "research-award-"
     return prefix + sha256_text(key)[:32]
+
+
+def lead_id(url: str) -> str:
+    return "research-lead-" + sha256_text(article_identity(url))[:32]
+
+
+def is_wechat_domain(url: str) -> bool:
+    return (urlsplit(url).hostname or "").rstrip(".").lower() == "mp.weixin.qq.com"
 
 
 def merge_proofs(old: list[ResearchEvidence], incoming: list[ResearchEvidence]) -> list[ResearchEvidence]:
@@ -80,15 +95,19 @@ class ResearchService:
         crawl = states.get("crawl4ai", SourceState(status="available", detail="需要时才渲染公开动态页"))
         if not renderer_available():
             crawl = SourceState(status="offline", detail="渲染器或运行环境尚未安装")
-        if probe or "wewe_rss" not in states:
-            status = wewe_status()
-            prior = states.get("wewe_rss")
-            wewe = SourceState(status=status, detail=WEWE_DETAILS[status],
-                               updated_at=prior.updated_at if prior else "")
-        else:
-            wewe = states["wewe_rss"]
+        configured_feeds = self.repository.settings.read().research_feed_urls
+        public_feeds = (SourceState(status="not_configured", detail="未启用公开 RSS")
+                        if configured_feeds == [] else states.get(
+                            "public_feeds", SourceState(status="pending", detail="等待首次公开 RSS 采集"),
+                        ))
+        wechat = states.get("wechat_public", SourceState(status="available", detail="支持公开微信文章链接与搜狗微信发现"))
+        exporter = states.get("wechat_exporter")
+        if probe or exporter is None:
+            status = exporter_status()
+            exporter = SourceState(status=status, detail=EXPORTER_DETAILS[status],
+                                   updated_at=exporter.updated_at if exporter else "")
         return ResearchResponse(items=items, total=len(items), sources=ResearchSources(
-            official=official, crawl4ai=crawl, wewe_rss=wewe,
+            official=official, crawl4ai=crawl, public_feeds=public_feeds, wechat_public=wechat, wechat_exporter=exporter,
         ))
 
     def render(self, document: FetchedDocument) -> FetchedDocument:
@@ -118,7 +137,7 @@ class ResearchService:
                 with open_fetcher(settings, self.transport) as fetcher:
                     with ThreadPoolExecutor(max_workers=3) as pool:
                         official = pool.submit(self.collect_official, fetcher, recorder, 24) if settings.enable_cn_sources else None
-                        leads = pool.submit(self.collect_feeds, fetcher) if settings.enable_cn_sources else None
+                        leads = pool.submit(self.collect_feeds, fetcher, settings) if settings.enable_cn_sources else None
                         early = pool.submit(self.collect_early, fetcher) if settings.enable_cn_sources else None
                         if official:
                             official.result()
@@ -190,7 +209,7 @@ class ResearchService:
             return
         try:
             with open_fetcher(settings, self.transport) as fetcher:
-                self.collect_feeds(fetcher)
+                self.collect_feeds(fetcher, settings)
         finally:
             self.lock.release()
 
@@ -248,14 +267,28 @@ class ResearchService:
         self.store.put(item)
         return result
 
-    def collect_feeds(self, fetcher: PublicFetcher) -> None:
-        poll = poll_wewe(fetcher, limit=25)
-        self.store.status("wewe_rss", SourceState(
-            status=poll.status, updated_at=poll.checked_at, detail=WEWE_DETAILS[poll.status],
+    def collect_feeds(self, fetcher: PublicFetcher, settings: Settings) -> None:
+        urls = settings.research_feed_urls
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            public_task = pool.submit(poll_public_feeds, fetcher, DEFAULT_RESEARCH_FEED_URLS if urls is None else urls, limit=25)
+            private_task = pool.submit(poll_exporter)
+            public = public_task.result()
+            private = private_task.result()
+        self.store.status("public_feeds", SourceState(
+            status=public.status, updated_at=public.checked_at,
+            detail=f"读取 {public.succeeded}/{public.total} 个公开订阅源，取得 {len(public.items)} 条线索",
+        ))
+        self.store.status("wechat_exporter", SourceState(
+            status=private.status, updated_at=iso_utc(self.repository.clock()),
+            detail=f"{EXPORTER_DETAILS[private.status]} · 取得 {len(private.items)} 条线索",
         ))
         article_fetcher = fetcher.fast_requests(connect=2.5, read=4).limited(12)
         with ThreadPoolExecutor(max_workers=4) as pool:
-            tasks = [pool.submit(self.ingest_feed, article_fetcher, entry) for entry in poll.items]
+            tasks = [pool.submit(self.ingest_feed, article_fetcher, entry) for entry in public.items]
+            for item in private.items:
+                entry = FeedEntry(item.url, item.title, item.summary, item.published_at, item.document, item.publisher)
+                tasks.append(pool.submit(self.ingest_feed, article_fetcher, entry, article=item.document,
+                                         is_subscription=False))
             for task in tasks:
                 try:
                     task.result()
@@ -264,6 +297,7 @@ class ResearchService:
 
     def collect_early(self, fetcher: PublicFetcher) -> None:
         network = fetcher.fast_requests(connect=2, read=3).limited(7)
+        generic_articles = network.scoped(lambda url: not is_wechat_domain(url))
 
         def find(term: tuple[str, tuple[str, ...]]):
             query, markers = term
@@ -273,8 +307,10 @@ class ResearchService:
             candidates = {row.url: row for group in pool.map(find, EARLY_TERMS) for row in group}
 
         def ingest(candidate) -> None:
+            if is_wechat_domain(candidate.url):
+                return  # The dedicated discovery path verifies article metadata and content.
             try:
-                doc = network.get(candidate.url)
+                doc = generic_articles.get(candidate.url)
                 source = doc
                 if renderer_available() and should_render(doc):
                     doc = self.render(doc)
@@ -286,23 +322,52 @@ class ResearchService:
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(ingest, list(candidates.values())[:8]))
+        self.collect_public_wechat(fetcher)
+
+    def collect_public_wechat(self, fetcher: PublicFetcher) -> None:
+        network = fetcher.fast_requests(connect=3, read=5).limited(12)
+        urls = set(discover_wechat_articles(network, WECHAT_QUERY, limit=6))
+        captured = 0
+        for url in sorted(urls)[:6]:
+            try:
+                article = fetch_wechat_article(network, url)
+                entry = FeedEntry(article.url, article.title, article.body, "", article.document, article.account)
+                self.ingest_feed(network, entry, article=article.document, is_subscription=False, wechat_article=article)
+                captured += 1
+            except (FetchError, ProvenanceError):
+                continue
+        self.store.status("wechat_public", SourceState(
+            status="ready" if captured else "empty", updated_at=iso_utc(self.repository.clock()),
+            detail=f"发现 {len(urls)} 篇公开文章，核实正文 {captured} 篇",
+        ))
 
     def ingest_feed(self, fetcher: PublicFetcher, entry: FeedEntry, *, article: FetchedDocument | None = None,
-                    is_subscription: bool = True) -> None:
-        key = "research-lead-" + sha256_text(canonical_url(entry.url))[:32]
+                    is_subscription: bool = True, wechat_article: WeChatArticle | None = None) -> None:
+        wechat_url = canonical_wechat_url(entry.url)
+        key = lead_id(wechat_article.url if wechat_article else entry.url)
         old = self.store.get(key)
         evidence = [make_proof(self.snapshots, entry.document, "订阅流原文", "feed", quote=entry.title)] if is_subscription else []
         if evidence and old and old.evidence and old.evidence[0].sha256 == evidence[0].sha256 and len(old.evidence) > 1:
             return
         summary = entry.summary
+        publisher = entry.publisher
         try:
-            document = article or fetcher.get(entry.url)
-            if article is None and renderer_available() and should_render(document):
-                document = self.render(document)
-            page = extract_page(document)
-            summary = page.description or page.text or summary
-            kind = "rendered" if "Crawl4AI" in document.reason else "notice"
-            evidence.append(make_proof(self.snapshots, document, page.title, kind, quote=summary[:260]))
+            if wechat_article is None and wechat_url and article is None:
+                wechat_article = fetch_wechat_article(fetcher, entry.url)
+            if wechat_article is not None:
+                key = lead_id(wechat_article.url)
+                document, title = wechat_article.document, wechat_article.title
+                summary, publisher = wechat_article.body, wechat_article.account
+            else:
+                if article is None and is_wechat_domain(entry.url):
+                    raise FetchError("微信公众号地址格式不受支持")
+                document = article or fetcher.scoped(lambda url: not is_wechat_domain(url)).get(entry.url)
+                if article is None and renderer_available() and should_render(document):
+                    document = self.render(document)
+                page = extract_page(document)
+                title, summary = page.title, page.description or page.text or summary
+            kind = "rendered" if (wechat_article and wechat_article.rendered) or "Crawl4AI" in document.reason else "notice"
+            evidence.append(make_proof(self.snapshots, document, title, kind, quote=summary[:260]))
         except FetchError:
             pass
         if not evidence:
@@ -312,6 +377,7 @@ class ResearchService:
             item = ResearchItem(
                 id=key, title=entry.title, status="lead", region="cn",
                 description=normalize_text(summary)[:1200], published_at=entry.published_at or (old.published_at if old else ""),
+                publisher=publisher or (old.publisher if old else ""),
                 software_track=classify_software(entry.title, summary),
                 captured_at=old.captured_at if old else entry.document.fetched_at,
                 evidence=merge_proofs(old.evidence if old else [], evidence), associations=old.associations if old else [],

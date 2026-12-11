@@ -143,6 +143,14 @@ class PublicFetcher:
         self.connect_timeout = timeout
         self.read_timeout = timeout
         self.attachment_host = ""
+        self.url_scope: Callable[[str], bool] | None = None
+
+    def scoped(self, allow: Callable[[str], bool]) -> "PublicFetcher":
+        """Apply a connector's source boundary to the initial URL and every redirect."""
+        fetcher = copy(self)
+        previous = self.url_scope
+        fetcher.url_scope = allow if previous is None else lambda url: previous(url) and allow(url)
+        return fetcher
 
     def limited(self, seconds: float) -> "PublicFetcher":
         fetcher = copy(self)
@@ -190,6 +198,8 @@ class PublicFetcher:
             for _ in range(6):
                 hop_started = monotonic()
                 parts = validate_fetch_target(url)
+                if self.url_scope is not None and not self.url_scope(url):
+                    raise FetchError("来源跳转不在公开采集范围内")
                 if deadline <= monotonic():
                     raise FetchError("抓取来源超时")
                 if self.check_proxy_targets:

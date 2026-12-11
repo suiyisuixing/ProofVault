@@ -1,5 +1,6 @@
 from pathlib import Path
 from typing import Annotated, Literal, TypeAlias
+from urllib.parse import parse_qsl, urlunsplit
 
 from croniter import croniter
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
@@ -9,6 +10,7 @@ from app.analytics.award_state import Vitality
 from app.analytics.software_track import SoftwareTrack
 from app.local_endpoints import DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_URL, local_endpoint
 from app.local_time import validate_day
+from app.research_feed_config import MAX_RESEARCH_FEEDS
 from app.updater.repo import DEFAULT_GITHUB_UPDATE_REPO, normalize_update_repo
 from app.version import current_version
 
@@ -217,6 +219,26 @@ class GenerationOptions(WireModel):
     obsidian_enabled: bool = False
     obsidian_vault_path: str = ""
     obsidian_subfolder: str = "ProofVault"
+    research_feed_urls: list[str] | None = Field(default=None, max_length=MAX_RESEARCH_FEEDS)
+
+    @field_validator("research_feed_urls")
+    @classmethod
+    def public_research_feeds(cls, urls: list[str] | None) -> list[str] | None:
+        if urls is None:
+            return None
+        from app.fetching import validate_fetch_target
+
+        canonical = []
+        for raw in urls:
+            url = raw.strip()
+            if len(url) > 2000:
+                raise ValueError("公开订阅地址过长")
+            parsed = validate_fetch_target(url)
+            if any(key.casefold() in {"token", "access_token", "api_key", "apikey", "password", "secret", "authorization"}
+                   for key, _ in parse_qsl(parsed.query, max_num_fields=80)):
+                raise ValueError("须填写无需认证的公开订阅地址")
+            canonical.append(urlunsplit(parsed._replace(fragment="")))
+        return list(dict.fromkeys(canonical))
 
     @field_validator("deepseek_candidate_models", "google_candidate_models")
     @classmethod
@@ -302,6 +324,7 @@ class SettingsPatch(GenerationOptions):
 
 
 class SettingsView(GenerationOptions):
+    research_feed_defaults: list[str] = Field(default_factory=list)
     github_token_masked: str
     has_github_token: bool
     ai_provider_mode: AiProviderMode

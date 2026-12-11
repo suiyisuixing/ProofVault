@@ -486,6 +486,32 @@ test("daily early-research filter keeps only evaluated early candidates and Wind
   assert.match(html, /线索发现视图.*每日内容.*全网与库内搜索.*GitHub 实时排行榜/s);
 });
 
+test("public subscription settings distinguish restoring defaults from disabling all feeds", async t => {
+  const defaults = ["https://www.solidot.org/index.rss"];
+  const request = t.mock.method(globalThis, "fetch", async (_url, options) => new Response(JSON.stringify({
+    researchFeedDefaults: defaults,
+    researchFeedUrls: JSON.parse(options.body).researchFeedUrls
+  }), { status: 200 }));
+  assert.deepEqual((await updateSettings({ researchFeedUrls: [] })).researchFeedUrls, []);
+  const restored = await updateSettings({ researchFeedUrls: null });
+  assert.equal(restored.researchFeedUrls, null);
+  assert.deepEqual(restored.researchFeedDefaults, defaults);
+  assert.equal(request.mock.callCount(), 2);
+});
+
+test("public WeChat diligence displays the publisher and source digest", async () => {
+  const { DiligenceReportView } = await vite.ssrLoadModule("/src/components/DiligenceReportView.tsx");
+  const url = "https://mp.weixin.qq.com/s/article";
+  const report = {
+    title: "公开文章", kind: "article", publisher: "公开科创公众号", url, facts: {},
+    evidence: [{ url, sha256: "f".repeat(64), label: "公众号 HTML 原文", httpStatus: 200, mimeType: "text/html" }],
+    signals: [], team: [], related: [], questions: []
+  };
+  const html = renderToStaticMarkup(createElement(DiligenceReportView, { report }));
+  assert.match(html, /公众号文章.*公开科创公众号.*公众号 HTML 原文.*SHA-256/s);
+  assert.doesNotMatch(html, /获奖状态/);
+});
+
 test("the engineering report renders sourced facts and separates verified from candidate associations", async () => {
   const { DiligenceReportView } = await vite.ssrLoadModule("/src/components/DiligenceReportView.tsx");
   const digest = "a".repeat(64);

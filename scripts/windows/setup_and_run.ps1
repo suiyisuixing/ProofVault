@@ -175,14 +175,16 @@ try {
         $research = $http.GetStringAsync("$base/api/v1/research").GetAwaiter().GetResult() | ConvertFrom-Json
         if ([string]::IsNullOrWhiteSpace($research.sources.official.status) -or
             [string]::IsNullOrWhiteSpace($research.sources.crawl4ai.status) -or
-            [string]::IsNullOrWhiteSpace($research.sources.weweRss.status)) {
-            throw 'Smoke test did not receive the official, Crawl4AI, and WeWe-RSS source statuses.'
+            [string]::IsNullOrWhiteSpace($research.sources.publicFeeds.status) -or
+            [string]::IsNullOrWhiteSpace($research.sources.wechatPublic.status) -or
+            [string]::IsNullOrWhiteSpace($research.sources.wechatExporter.status)) {
+            throw 'Smoke test did not receive all public and local source statuses.'
         }
         $watchlist = $http.GetStringAsync("$base/api/v1/workspace/watchlist").GetAwaiter().GetResult() | ConvertFrom-Json
         if ($null -eq $watchlist.PSObject.Properties['items']) {
             throw 'Smoke test did not receive the diligence watchlist.'
         }
-        Write-Host "ProofVault v$($health.version) smoke test passed at $base (Crawl4AI $($research.sources.crawl4ai.status), WeWe-RSS $($research.sources.weweRss.status))."
+        Write-Host "ProofVault v$($health.version) smoke test passed at $base (Crawl4AI $($research.sources.crawl4ai.status), local exporter $($research.sources.wechatExporter.status))."
         return
     }
     $setupUrl = "$base/?settings=api"

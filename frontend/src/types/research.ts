@@ -58,6 +58,7 @@ export interface ResearchItem {
   awardDate?: string;
   softwareTrack?: SoftwareTrack;
   publishedAt: string;
+  publisher?: string;
   event: string;
   edition: string;
   track: string;
@@ -80,6 +81,8 @@ export interface ResearchResponse {
   sources: {
     official: ResearchSourceState;
     crawl4ai: ResearchSourceState;
-    weweRss: ResearchSourceState;
+    publicFeeds: ResearchSourceState;
+    wechatPublic: ResearchSourceState;
+    wechatExporter: ResearchSourceState;
   };
 }

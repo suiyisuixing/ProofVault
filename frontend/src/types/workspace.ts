@@ -35,7 +35,8 @@ export interface DiligenceReport {
   key: string;
   query: string;
   title: string;
-  kind: "repository" | "paper" | "award";
+  kind: "repository" | "paper" | "award" | "article";
+  publisher?: string;
   url: string;
   capturedAt: string;
   awardDate?: string;
