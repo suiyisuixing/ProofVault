@@ -3,23 +3,23 @@ import {
   ContentSection,
   DailyArchiveDetail,
   DailyArchiveSummary,
-  DailyArticleCard,
   IntelligenceRecord,
   RawSnapshotView,
+  RegionScope,
   RunAuditDetail,
   RunAuditSummary,
   SystemSettingsView
 } from "../types/intelligence";
 import {
   exportRecordsFile,
-  fetchAuditRuns,
+  localCalendarDay,
   fetchDailyArchiveDetail,
   fetchDailyArchives,
   fetchRawSnapshot,
+  runSnapshotLabel,
   fetchRunAuditDetail,
   generateLocalMarkdownBriefing,
   inferRecordSection,
-  parseMarkdownToArticleCards,
   recordToArticleCard,
   saveClientFile,
   sectionDisplayLabel
@@ -31,38 +31,53 @@ import {
   IconChevronDown,
   IconDownload,
   IconExternal,
-  IconFolder,
+  IconGlobe,
   IconGithub,
   IconRefresh,
+  IconSearch,
   IconShield
 } from "./Icons";
+import { DAILY_SECTIONS, filterDailyItems, READING_REGIONS } from "../dailyReading";
 
 interface Props {
+  viewRegion: RegionScope;
+  onViewRegionChange: (region: RegionScope) => void;
   sectionFilter: ContentSection;
+  onSectionChange: (section: ContentSection) => void;
   records: IntelligenceRecord[];
   backendOnline: boolean;
   settings: SystemSettingsView;
+  collecting: boolean;
   onRequestSectionUpdate: (section: ContentSection) => void;
-  onSyncObsidian: (dates?: string[]) => Promise<void>;
-  obsidianSyncMsg: string;
+  onQuickSearch: (query: string) => void;
+  onOpenGenerationSettings: () => void;
+  modelControl: React.ReactNode;
   refreshTrigger: number;
 }
 
 export const DailyContentView: React.FC<Props> = ({
   sectionFilter,
+  onSectionChange,
+  viewRegion,
+  onViewRegionChange,
   records,
   backendOnline,
   settings,
+  collecting,
   onRequestSectionUpdate,
-  onSyncObsidian,
-  obsidianSyncMsg,
+  onQuickSearch,
+  onOpenGenerationSettings,
+  modelControl,
   refreshTrigger
 }) => {
+  const [quickQuery, setQuickQuery] = useState("");
   const [showDateRail, setShowDateRail] = useState<boolean>(true);
   const [batchExportMode, setBatchExportMode] = useState<boolean>(false);
   const [archives, setArchives] = useState<DailyArchiveSummary[]>([]);
   const [activeDate, setActiveDate] = useState<string>("");
   const [checkedDates, setCheckedDates] = useState<string[]>([]);
+  const [readError, setReadError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [detail, setDetail] = useState<DailyArchiveDetail | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
 
@@ -71,220 +86,136 @@ export const DailyContentView: React.FC<Props> = ({
   const [dayRuns, setDayRuns] = useState<RunAuditSummary[]>([]);
   const [expandedRunId, setExpandedRunId] = useState<string>("");
   const [runDetailMap, setRunDetailMap] = useState<Record<string, RunAuditDetail>>({});
-  const [rawSnapshot, setRawSnapshot] = useState<RawSnapshotView | null>(null);
+  const [snapshotResult, setRawSnapshot] = useState<(RawSnapshotView & { jobId: string }) | null>(null);
+  const rawSnapshot = snapshotResult?.jobId === expandedRunId ? snapshotResult : null;
 
   useEffect(() => {
     setAuditExpanded(settings.auditDefaultExpanded);
   }, [settings.auditDefaultExpanded, activeDate]);
 
-  // Filter records according to user's configured defaultRegionScope & active section tab
-  const scopedRecords = useMemo(() => {
-    return records.filter(r => {
-      if (settings.defaultRegionScope !== "all" && r.region !== settings.defaultRegionScope) {
-        return false;
-      }
-      const sec = inferRecordSection(r);
-      if (sectionFilter === "all") {
-        return sec === null || settings.enabledSections.includes(sec);
-      }
-      return sec === sectionFilter;
-    });
-  }, [records, settings.defaultRegionScope, settings.enabledSections, sectionFilter]);
-
   const fallbackArchives = useMemo<DailyArchiveSummary[]>(() => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localCalendarDay();
     const byDate = new Map<string, IntelligenceRecord[]>();
-    for (const r of scopedRecords) {
-      const d = (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || today).slice(0, 10);
+    for (const r of records) {
+      const d = localCalendarDay(r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || today);
       const arr = byDate.get(d) || [];
       arr.push(r);
       byDate.set(d, arr);
-    }
-    if (byDate.size === 0 && records.length > 0) {
-      byDate.set(today, scopedRecords.length > 0 ? scopedRecords : records);
     }
     return Array.from(byDate.entries())
       .sort((a, b) => b[0].localeCompare(a[0]))
       .map(([date, list]) => ({
         date,
-        runCount: 1,
+        runCount: 0,
         projectCount: list.length,
         cnCount: list.filter(x => x.region === "cn").length,
         globalCount: list.filter(x => x.region === "global").length,
-        lastRunAt: `${date} 08:30`,
+        lastRunAt: "",
         mdPath: `daily_archives/${date.slice(0, 7)}/${date}.md`,
-        sizeBytes: list.length * 1600,
+        sizeBytes: 0,
         projectIds: list.map(x => x.id)
       }));
-  }, [scopedRecords, records]);
+  }, [records]);
 
   useEffect(() => {
     let cancelled = false;
-    const loadArchives = async () => {
-      if (!backendOnline) {
-        setArchives(fallbackArchives);
-        if (fallbackArchives[0]) {
-          setActiveDate(prev => (prev && fallbackArchives.some(x => x.date === prev) ? prev : fallbackArchives[0].date));
-          setCheckedDates(prev => (prev.length > 0 ? prev : [fallbackArchives[0].date]));
-        }
-        return;
-      }
-      setLoading(true);
-      try {
-        const res = await fetchDailyArchives();
-        if (cancelled) return;
-        const list = res.items.length > 0 ? res.items : fallbackArchives;
-        setArchives(list);
-        if (list[0]) {
-          setActiveDate(prev => (prev && list.some(x => x.date === prev) ? prev : list[0].date));
-          setCheckedDates(prev => (prev.length > 0 ? prev : [list[0].date]));
-        }
-      } catch {
-        if (!cancelled) {
-          setArchives(fallbackArchives);
-          if (fallbackArchives[0]) {
-            setActiveDate(fallbackArchives[0].date);
-            setCheckedDates([fallbackArchives[0].date]);
-          }
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
+    const updateList = (list: DailyArchiveSummary[]) => {
+      setArchives(list);
+      const dates = list.map(item => item.date);
+      setActiveDate(prev => dates.includes(prev) ? prev : dates[0] ?? "");
+      setCheckedDates(prev => prev.filter(date => dates.includes(date)));
     };
-    loadArchives();
-    return () => {
-      cancelled = true;
-    };
+    setLoading(true);
+    setReadError("");
+    const load = backendOnline
+      ? fetchDailyArchives().then(result => result.items)
+      : Promise.resolve(fallbackArchives);
+    load.then(list => {
+      if (!cancelled) updateList(list);
+    }).catch(() => {
+      if (!cancelled) {
+        updateList([]);
+        setReadError("每日归档列表读取失败，请刷新本地引擎后重试。");
+      }
+    }).finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
   }, [backendOnline, fallbackArchives, refreshTrigger]);
 
   useEffect(() => {
-    if (!activeDate) {
-      setDetail(null);
-      setDayRuns([]);
-      return;
-    }
     let cancelled = false;
-    const loadDay = async () => {
-      if (backendOnline) {
-        const [fetchedDetail, fetchedRuns] = await Promise.all([
-          fetchDailyArchiveDetail(activeDate, sectionFilter).catch(() => null),
-          fetchAuditRuns(activeDate).catch(() => [] as RunAuditSummary[])
-        ]);
-        if (cancelled) return;
-        setDayRuns(fetchedRuns);
-        if (fetchedDetail) {
-          setDetail(fetchedDetail);
-          return;
-        }
-      }
-      const effective = scopedRecords.filter(
-        r => (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || activeDate).slice(0, 10) === activeDate
-      );
-      const generated = generateLocalMarkdownBriefing(effective, false, {
-        language: settings.outputLanguage,
-        auditDefaultExpanded: settings.auditDefaultExpanded
-      });
-      if (!cancelled) {
-        setDetail({
-          date: activeDate,
-          mdPath: `daily_archives/${activeDate.slice(0, 7)}/${activeDate}.md`,
-          updatedAt: `${activeDate} 08:30`,
-          projectCount: effective.length,
-          runCount: 1,
-          markdown: generated.content,
-          projectIds: effective.map(r => r.id),
-          articles: effective.map(r => recordToArticleCard(r, settings.outputLanguage))
-        });
-      }
-    };
-    loadDay();
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    activeDate,
-    sectionFilter,
-    backendOnline,
-    scopedRecords,
-    settings.outputLanguage,
-    settings.auditDefaultExpanded,
-    refreshTrigger
-  ]);
-
-  // Build clean, symbol-free mini-article cards for the active date & section
-  const articleCards = useMemo<DailyArticleCard[]>(() => {
-    let cards: DailyArticleCard[] = [];
-    if (detail?.articles && detail.articles.length > 0) {
-      cards = detail.articles;
+    setDetail(null);
+    setDayRuns([]);
+    setExpandedRunId("");
+    setRunDetailMap({});
+    setRawSnapshot(null);
+    setActionError("");
+    if (!activeDate) return;
+    if (backendOnline) {
+      fetchDailyArchiveDetail(activeDate)
+        .then(day => {
+          if (cancelled) return;
+          setDetail(day);
+          setDayRuns(day.runs ?? []);
+        })
+        .catch(() => { if (!cancelled) setActionError("当日归档读取失败，请刷新后重试。"); });
     } else {
-      // Match structured records for activeDate first (most accurate links & metrics)
-      const dayRecords = scopedRecords.filter(r => {
-        if (detail?.projectIds && detail.projectIds.length > 0) {
-          return detail.projectIds.includes(r.id);
-        }
-        const d = (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || activeDate).slice(0, 10);
-        return d === activeDate;
+      const list = records.filter(r =>
+        localCalendarDay(r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt) === activeDate
+      );
+      setDetail({
+        date: activeDate, mdPath: "", updatedAt: "", runCount: 0, projectCount: list.length,
+        projectIds: list.map(r => r.id),
+        articles: list.map(r => recordToArticleCard(r, settings.outputLanguage)),
+        markdown: ""
       });
-      if (dayRecords.length > 0) {
-        cards = dayRecords.map(r => recordToArticleCard(r, settings.outputLanguage));
-      } else if (detail?.markdown) {
-        cards = parseMarkdownToArticleCards(detail.markdown, settings.outputLanguage);
-      }
     }
+    return () => { cancelled = true; };
+  }, [activeDate, backendOnline, records, settings.outputLanguage, settings.auditDefaultExpanded, refreshTrigger]);
 
-    return cards.filter(c => {
-      if (settings.defaultRegionScope !== "all" && c.region !== settings.defaultRegionScope) {
-        return false;
-      }
-      if (sectionFilter === "all") {
-        return c.section === null || settings.enabledSections.includes(c.section);
-      }
-      return c.section === sectionFilter;
-    });
-  }, [
-    detail,
-    scopedRecords,
-    activeDate,
-    sectionFilter,
-    settings.defaultRegionScope,
-    settings.enabledSections,
-    settings.outputLanguage
-  ]);
+  const dayCards = detail?.date === activeDate ? (detail.articles ?? []) : [];
+  const articleCards = filterDailyItems(dayCards, sectionFilter, viewRegion);
+  const exportDates = async (format: "zip" | "markdown", dates: string[]) => {
+    setActionError("");
+    try {
+      const exportRecords = backendOnline
+        ? []
+        : records.filter(record =>
+            (viewRegion === "all" || record.region === viewRegion) &&
+            (sectionFilter === "all" || inferRecordSection(record) === sectionFilter)
+          );
+      await exportRecordsFile(exportRecords, format, backendOnline, {
+        dates, section: sectionFilter, region: viewRegion, groupByDate: true, includeAuditTrail: format === "zip",
+        language: settings.outputLanguage, auditDefaultExpanded: settings.auditDefaultExpanded
+      });
+    } catch (error) {
+      setActionError(`导出失败：${error instanceof Error ? error.message : "请重试"}`);
+    }
+  };
 
-  // Always generate clean, symbol-free editorial Markdown for saving/copying
-  const cleanEditorialMarkdown = useMemo<string>(() => {
-    const dayRecords = scopedRecords.filter(r => {
-      if (detail?.projectIds && detail.projectIds.length > 0) {
-        return detail.projectIds.includes(r.id);
+  const saveDay = async () => {
+    setActionError("");
+    try {
+      let markdown;
+      if (backendOnline) {
+        const archive = sectionFilter === "all" && viewRegion === "all"
+          ? detail : await fetchDailyArchiveDetail(activeDate, sectionFilter, viewRegion);
+        markdown = archive?.markdown;
+      } else {
+        const visibleIds = new Set(articleCards.map(card => card.id));
+        const samples = records.filter(record => visibleIds.has(record.id));
+        markdown = "# 演示样本预览\n\n" + generateLocalMarkdownBriefing(samples, false, {
+          date: activeDate, language: settings.outputLanguage, auditDefaultExpanded: settings.auditDefaultExpanded
+        }).content;
       }
-      const d = (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || activeDate).slice(0, 10);
-      return d === activeDate;
-    });
-    if (dayRecords.length > 0) {
-      return generateLocalMarkdownBriefing(dayRecords, false, {
-        language: settings.outputLanguage,
-        auditDefaultExpanded: settings.auditDefaultExpanded,
-        runs: dayRuns
-      }).content;
+      if (!markdown) throw new Error("所选日期与阅读范围暂无可导出的内容。");
+      saveClientFile(`ProofVault_${activeDate}_${sectionHeading}.md`, markdown, "text/markdown;charset=utf-8");
+    } catch (error) {
+      setActionError(`导出失败：${error instanceof Error ? error.message : "请重试"}`);
     }
-    if (detail?.markdown && !detail.markdown.includes("| :--- |")) {
-      return detail.markdown;
-    }
-    return generateLocalMarkdownBriefing(scopedRecords, false, {
-      language: settings.outputLanguage,
-      auditDefaultExpanded: settings.auditDefaultExpanded,
-      runs: dayRuns
-    }).content;
-  }, [
-    scopedRecords,
-    detail,
-    activeDate,
-    settings.outputLanguage,
-    settings.auditDefaultExpanded,
-    dayRuns
-  ]);
+  };
 
   const handleToggleRunDetail = async (jobId: string) => {
+    setRawSnapshot(null);
     if (expandedRunId === jobId) {
       setExpandedRunId("");
       return;
@@ -292,35 +223,22 @@ export const DailyContentView: React.FC<Props> = ({
     setExpandedRunId(jobId);
     if (!runDetailMap[jobId] && backendOnline) {
       const loaded = await fetchRunAuditDetail(jobId).catch(() => null);
+      if (!loaded) setActionError("运行明细读取失败。");
       if (loaded) {
         setRunDetailMap(prev => ({ ...prev, [jobId]: loaded }));
       }
     }
   };
 
-  const sectionHeading =
-    sectionFilter === "all"
-      ? "每日内容"
-      : sectionFilter === "papers"
-      ? "前沿论文与版本迭代"
-      : sectionFilter === "awards"
-      ? "国内外比赛获奖精选"
-      : "GitHub 开源项目精选";
-
-  const updateButtonLabel =
-    sectionFilter === "all"
-      ? "更新今日内容"
-      : sectionFilter === "papers"
-      ? "更新论文板块"
-      : sectionFilter === "awards"
-      ? "更新获奖板块"
-      : "更新开源板块";
+  const selectedSection = DAILY_SECTIONS.find(section => section.id === sectionFilter) ?? DAILY_SECTIONS[0];
+  const sectionHeading = sectionFilter === "all" ? "每日内容" : selectedSection.label;
+  const updateButtonLabel = selectedSection.update;
 
   const scopeLabel =
     settings.defaultRegionScope === "cn"
       ? "仅国内"
       : settings.defaultRegionScope === "global"
-      ? "仅海外"
+      ? "仅国外"
       : "全球（国内外）";
 
   const langLabel =
@@ -330,18 +248,13 @@ export const DailyContentView: React.FC<Props> = ({
       ? "统一英文"
       : "保持原语言";
 
-  const totalVerifiedSources = useMemo(() => {
-    if (dayRuns.length > 0) {
-      return dayRuns.reduce((sum, r) => sum + r.fetchedOkCount, 0);
-    }
-    return articleCards.reduce((sum, c) => sum + c.links.length, 0);
-  }, [dayRuns, articleCards]);
+  const sourceCount = new Set(articleCards.flatMap(card => card.links.map(link => link.url))).size;
 
   return (
-    <div className="flex-1 flex min-h-0 overflow-hidden bg-[var(--pv-bg)]">
+    <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden bg-[var(--pv-bg)]">
       {/* Left Collapsible Date Rail */}
       {showDateRail ? (
-        <aside className="w-56 shrink-0 bg-[var(--pv-bg-elevated)] border-r border-[var(--pv-border)] flex flex-col overflow-hidden">
+        <aside className="w-full md:w-52 max-h-44 md:max-h-none shrink-0 bg-[var(--pv-bg-elevated)] border-b md:border-b-0 md:border-r border-[var(--pv-border)] flex flex-col overflow-hidden">
           <div className="px-3.5 py-2.5 border-b border-[var(--pv-border)] flex items-center justify-between text-xs">
             <span className="font-bold text-[var(--pv-text)] inline-flex items-center gap-1.5">
               <IconCalendar className="w-3.5 h-3.5" />
@@ -350,7 +263,10 @@ export const DailyContentView: React.FC<Props> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setBatchExportMode(v => !v)}
+                onClick={() => {
+                  if (!batchExportMode && !checkedDates.length && activeDate) setCheckedDates([activeDate]);
+                  setBatchExportMode(v => !v);
+                }}
                 className="text-[var(--pv-link)] font-medium hover:underline"
               >
                 {batchExportMode ? "完成" : "多日导出"}
@@ -384,32 +300,16 @@ export const DailyContentView: React.FC<Props> = ({
                 <button
                   type="button"
                   disabled={checkedDates.length === 0}
-                  onClick={() =>
-                    exportRecordsFile(scopedRecords, "markdown", backendOnline, {
-                      dates: checkedDates,
-                      section: sectionFilter,
-                      region: settings.defaultRegionScope,
-                      groupByDate: true,
-                      language: settings.outputLanguage,
-                      auditDefaultExpanded: settings.auditDefaultExpanded
-                    })
-                  }
+                  onClick={() => exportDates("markdown", checkedDates)}
                   className="flex-1 px-2 py-1.5 rounded-lg bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold disabled:opacity-50"
                 >
                   合并导出 .md
                 </button>
                 <button
                   type="button"
-                  disabled={checkedDates.length === 0}
-                  onClick={() =>
-                    exportRecordsFile(scopedRecords, "zip", backendOnline, {
-                      dates: checkedDates,
-                      section: sectionFilter,
-                      region: settings.defaultRegionScope,
-                      groupByDate: true,
-                      includeAuditTrail: true
-                    })
-                  }
+                  disabled={!backendOnline || checkedDates.length === 0}
+                  title={backendOnline ? "按日期导出 ZIP" : "ZIP 导出需要连接本地引擎"}
+                  onClick={() => exportDates("zip", checkedDates)}
                   className="px-2 py-1.5 rounded-lg bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] text-[var(--pv-text)] font-semibold disabled:opacity-50"
                 >
                   .zip
@@ -423,7 +323,7 @@ export const DailyContentView: React.FC<Props> = ({
               <div className="p-5 text-xs text-[var(--pv-text-muted)]">正在读取每日文档…</div>
             ) : archives.length === 0 ? (
               <div className="p-5 text-xs text-[var(--pv-text-muted)] leading-relaxed">
-                尚无每日记录。点击右上角「{updateButtonLabel}」即可生成第一篇每日内容文档。
+                暂无历史归档。
               </div>
             ) : (
               archives.map(item => {
@@ -488,70 +388,121 @@ export const DailyContentView: React.FC<Props> = ({
                   </button>
                 ) : null}
                 <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--pv-text)]">
-                  {activeDate || new Date().toISOString().slice(0, 10)} · {sectionHeading}
+                  {activeDate || localCalendarDay()} · {sectionHeading}
                 </h2>
               </div>
-              <p className="text-xs text-[var(--pv-text-muted)]">
-                共 {articleCards.length} 篇精选文章 · 生成范围：{scopeLabel} · 文字语言：{langLabel}
-                {obsidianSyncMsg ? ` · ${obsidianSyncMsg}` : ""}
-              </p>
+              <p className="text-xs text-[var(--pv-text-muted)]">共 {articleCards.length} 篇</p>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
+            <form
+              className="flex items-center gap-2 w-full sm:w-auto text-xs"
+              role="search"
+              aria-label="快捷全网搜索"
+              onSubmit={e => {
+                e.preventDefault();
+                if (quickQuery.trim()) onQuickSearch(quickQuery.trim());
+              }}
+            >
+              <input
+                type="search"
+                aria-label="快捷全网搜索"
+                value={quickQuery}
+                maxLength={120}
+                onChange={e => setQuickQuery(e.target.value)}
+                placeholder="搜索论文、项目、赛事"
+                className="min-w-0 flex-1 sm:w-44 px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text)]"
+              />
               <button
-                type="button"
-                onClick={() => onRequestSectionUpdate(sectionFilter)}
-                className="px-3.5 py-2 rounded-xl bg-[var(--pv-primary)] hover:bg-[var(--pv-primary-hover)] text-[var(--pv-primary-fg)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                type="submit"
+                disabled={!quickQuery.trim()}
+                className="px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-link)] font-semibold inline-flex items-center gap-1 disabled:opacity-50"
               >
-                <IconRefresh />
-                <span>{updateButtonLabel}</span>
+                <IconSearch className="w-3.5 h-3.5" /> 全网快搜
               </button>
+            </form>
+          </div>
 
-              {settings.obsidianVaultPath ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div role="group" aria-label="每日内容分类" className="flex flex-wrap gap-1.5">
+              {DAILY_SECTIONS.map(section => (
                 <button
+                  key={section.id}
                   type="button"
-                  onClick={() => onSyncObsidian(activeDate ? [activeDate] : undefined)}
-                  className="px-3 py-2 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border)] text-xs font-semibold text-[var(--pv-text)] hover:bg-[var(--pv-surface-subtle)] inline-flex items-center gap-1.5"
+                  aria-pressed={sectionFilter === section.id}
+                  onClick={() => onSectionChange(section.id)}
+                  className={`px-2.5 py-1.5 rounded-full border whitespace-nowrap ${
+                    sectionFilter === section.id
+                      ? "border-[var(--pv-primary)] bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)] font-semibold"
+                      : "border-[var(--pv-border)] bg-[var(--pv-surface)] text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)]"
+                  }`}
                 >
-                  <IconFolder className="w-3.5 h-3.5" />
-                  <span>同步至 Obsidian</span>
+                  {section.label} <span className="tabular">{filterDailyItems(dayCards, section.id, viewRegion).length}</span>
                 </button>
-              ) : null}
+              ))}
+            </div>
+            <div role="group" aria-label="阅读范围" className="inline-flex flex-wrap gap-0.5 p-0.5 rounded-xl border border-[var(--pv-border)] bg-[var(--pv-bg-elevated)]">
+              {READING_REGIONS.map(region => (
+                <button
+                  key={region.id}
+                  type="button"
+                  aria-pressed={viewRegion === region.id}
+                  onClick={() => onViewRegionChange(region.id)}
+                  className={`px-2 py-1.5 rounded-lg whitespace-nowrap ${
+                    viewRegion === region.id
+                      ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold"
+                      : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface)]"
+                  }`}
+                >
+                  {region.label} <span className="tabular">({filterDailyItems(dayCards, sectionFilter, region.id).length})</span>
+                </button>
+              ))}
+            </div>
+          </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() =>
-                  saveClientFile(
-                    `ProofVault_${activeDate || "今日"}_${sectionHeading}.md`,
-                    cleanEditorialMarkdown,
-                    "text/markdown;charset=utf-8"
-                  )
-                }
-                className="px-3 py-2 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border)] text-xs font-semibold text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)] inline-flex items-center gap-1.5"
+                onClick={onOpenGenerationSettings}
+                title="修改下次生成的范围与语言"
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)] inline-flex items-center gap-1.5"
+              >
+                <IconGlobe className="w-3.5 h-3.5" />
+                下次生成：{scopeLabel} · {langLabel}
+              </button>
+              {modelControl}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!activeDate || articleCards.length === 0}
+                onClick={() => void saveDay()}
+                className="px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] font-semibold text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)] inline-flex items-center gap-1.5 disabled:opacity-50"
               >
                 <IconDownload />
-                <span>保存 .md</span>
+                保存 .md
+              </button>
+              <button
+                type="button"
+                disabled={collecting || !backendOnline}
+                onClick={() => onRequestSectionUpdate(sectionFilter)}
+                className="px-3.5 py-2 rounded-lg bg-[var(--pv-primary)] hover:bg-[var(--pv-primary-hover)] text-[var(--pv-primary-fg)] font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                <IconRefresh />
+                {collecting ? "采集中…" : updateButtonLabel}
               </button>
             </div>
           </div>
 
+          {(readError || actionError) && <p role="alert" className="text-sm text-[var(--pv-danger-fg)]">{readError || actionError}</p>}
           {/* Mini-Article Cards Stream */}
           {articleCards.length === 0 ? (
-            <div className="p-8 rounded-2xl bg-[var(--pv-surface)] border border-[var(--pv-border)] text-center space-y-3">
-              <p className="text-sm font-semibold text-[var(--pv-text)]">
-                当前日期与范围（{scopeLabel} · {sectionHeading}）暂无文章
+            <div className="p-8 rounded-2xl bg-[var(--pv-surface)] border border-[var(--pv-border)] text-center">
+              <p className="text-sm text-[var(--pv-text-secondary)]">
+                {loading || (activeDate && detail?.date !== activeDate && !actionError)
+                  ? "正在读取当日内容…"
+                  : "当前日期、分类和阅读范围内暂无内容。"}
               </p>
-              <p className="text-xs text-[var(--pv-text-muted)]">
-                点击下方按钮即可立即按您设定的范围与语言抓取并生成干净的每日 .md 文章卡片。
-              </p>
-              <button
-                type="button"
-                onClick={() => onRequestSectionUpdate(sectionFilter)}
-                className="px-4 py-2 rounded-xl bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                <IconRefresh />
-                <span>立即{updateButtonLabel}</span>
-              </button>
             </div>
           ) : (
             <div className="space-y-4">
@@ -668,7 +619,7 @@ export const DailyContentView: React.FC<Props> = ({
                   本日运行与爬取核验记录
                 </span>
                 <span className="text-[var(--pv-text-muted)] mono tabular">
-                  （{dayRuns.length > 0 ? `${dayRuns.length} 次运行` : "本地快照已存档"} · {totalVerifiedSources} 条真实来源链接）
+                  （{dayRuns.length > 0 ? `${dayRuns.length} 次运行` : "暂无运行记录"} · {sourceCount} 条来源链接）
                 </span>
               </div>
               <span className="inline-flex items-center gap-1 text-[var(--pv-text-secondary)] font-medium shrink-0">
@@ -701,7 +652,7 @@ export const DailyContentView: React.FC<Props> = ({
                                 {run.startedAt} · {run.query || run.mode}
                               </div>
                               <div className="text-[var(--pv-text-muted)] mono tabular">
-                                范围 {run.region} · 抓取成功 {run.fetchedOkCount} 条 · 拦截无效 {run.rejectedCount} 条 · 引擎 {run.aiProviderUsed}
+                                范围 {run.region} · 整批抓取成功 {run.fetchedOkCount} 条 · 拦截无效 {run.rejectedCount} 条 · 引擎 {run.aiProviderUsed}
                               </div>
                             </div>
                             <span className="text-[var(--pv-link)] font-semibold">
@@ -740,8 +691,10 @@ export const DailyContentView: React.FC<Props> = ({
                                       <button
                                         type="button"
                                         onClick={async () => {
-                                          const snap = await fetchRawSnapshot(log.url).catch(() => null);
-                                          if (snap) setRawSnapshot(snap);
+                                          setRawSnapshot(null);
+                                          const snap = await fetchRawSnapshot(log.url, log.snapshotSha256).catch(() => null);
+                                          if (snap) setRawSnapshot({ ...snap, jobId: run.jobId });
+                                          else setActionError("原文快照读取失败。");
                                         }}
                                         className="px-2 py-1 rounded bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)] shrink-0"
                                       >
@@ -776,7 +729,7 @@ export const DailyContentView: React.FC<Props> = ({
                             <IconExternal className="w-3 h-3 shrink-0" />
                           </a>
                           <span className="px-2 py-0.5 rounded bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] mono shrink-0">
-                            200 OK
+                            来源链接
                           </span>
                         </div>
                       ))
@@ -788,7 +741,7 @@ export const DailyContentView: React.FC<Props> = ({
                   <div className="p-3 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border-strong)] space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-[var(--pv-text)] truncate">
-                        本地原始网页快照：{rawSnapshot.url}
+                        {runSnapshotLabel(rawSnapshot)} · {rawSnapshot.url}
                       </span>
                       <button
                         type="button"

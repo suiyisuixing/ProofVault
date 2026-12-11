@@ -6,12 +6,10 @@ export type OutputLanguage = "zh" | "en" | "original";
 
 export type ViewLayout =
   | "daily"
-  | "papers"
-  | "awards"
-  | "github"
-  | "leaderboard"
   | "ledger"
-  | "folio";
+  | "leaderboard"
+  | "folio"
+  | "audit";
 
 export type ThemeId = "obsidian-cobalt" | "daylight-archival" | "abyssal-emerald" | "nordic-cobalt";
 
@@ -167,6 +165,31 @@ export interface ProjectsListResponse {
   topics: string[];
 }
 
+export interface LiveSearchItem {
+  id: string;
+  origin: "local_vault" | "live_web";
+  inVaultProjectId: string;
+  section: ConcreteSection | null;
+  region: Exclude<RegionScope, "all">;
+  sourceName: string;
+  title: string;
+  url: string;
+  extraUrls: string[];
+  snippet: string;
+  highlights: string[];
+  publishedAt: string;
+}
+
+export interface LiveSearchResponse {
+  query: string;
+  expandedQueries: string[];
+  durationMs: number;
+  localMatchesCount: number;
+  webMatchesCount: number;
+  sourcesQueried: string[];
+  items: LiveSearchItem[];
+}
+
 export interface ScheduleRule {
   id: string;
   name: string;
@@ -215,6 +238,7 @@ export interface SystemSettingsView {
   autoUpdateCheck: boolean;
   autoUpdateDownload: boolean;
   defaultRegionScope: RegionScope;
+  defaultUpdateMaxItems: number;
   outputLanguage: OutputLanguage;
   enabledSections: ConcreteSection[];
   confirmBeforeUpdate: boolean;
@@ -252,6 +276,7 @@ export interface SettingsUpdatePayload {
   autoUpdateCheck?: boolean;
   autoUpdateDownload?: boolean;
   defaultRegionScope?: RegionScope;
+  defaultUpdateMaxItems?: number;
   outputLanguage?: OutputLanguage;
   enabledSections?: ConcreteSection[];
   confirmBeforeUpdate?: boolean;
@@ -291,7 +316,10 @@ export interface ObsidianStatusResponse {
   obsidianUri: string;
 }
 
+export type ReleaseChannel = "stable" | "trial";
+
 export interface HealthStatus {
+  releaseChannel: ReleaseChannel;
   online: boolean;
   version: string;
   dbProjectsCount: number;
@@ -301,6 +329,7 @@ export interface HealthStatus {
 }
 
 export interface UpdaterStatus {
+  releaseChannel: ReleaseChannel;
   currentVersion: string;
   latestVersion: string;
   releaseTag: string;
@@ -405,6 +434,7 @@ export interface UrlAuditLog {
   durationMs: number;
   reason: string;
   snapshotPath: string;
+  snapshotSha256?: string;
   fetchedAt: string;
 }
 
@@ -436,6 +466,8 @@ export interface RawSnapshotView {
   url: string;
   snapshotPath: string;
   revisionCount: number;
+  snapshotMatch?: "exact" | "latest";
+  snapshotSha256?: string;
   latestText: string;
 }
 

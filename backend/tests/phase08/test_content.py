@@ -61,6 +61,8 @@ def test_arxiv_revisions_and_huggingface_versions_use_stable_distinct_records(tm
             assert request.url.params["sortOrder"] == "descending"
             assert "cat:cs.AI" in request.url.params["search_query"]
             return atom(PAPER_ID, version[0], github="https://github.com/encode/source-check")
+        if request.url.host == "api.openalex.org":
+            return httpx.Response(200, json={"results": []})
         assert request.url.host == "huggingface.co" and request.url.path == "/api/daily_papers"
         return httpx.Response(200, json=[{"paper": {
             "id": FEATURED_ID, "title": "Curated evaluation", "summary": FACTS,
@@ -101,7 +103,7 @@ def test_arxiv_revisions_and_huggingface_versions_use_stable_distinct_records(tm
         assert not client.get(f"{API}/projects", params={"section": "github"}).json()["items"]
         assert client.get(f"{API}/archives/daily/{DAY}", params={"section": "awards"}).status_code == 404
         assert (vault / "ProofVault" / "论文迭代" / f"{DAY}_论文更新.md").is_file()
-    assert set(calls) == {"export.arxiv.org", "huggingface.co"}
+    assert set(calls) == {"export.arxiv.org", "huggingface.co", "api.openalex.org"}
 
 
 @pytest.mark.parametrize(("section", "region", "expected"), [
@@ -126,7 +128,8 @@ def test_section_routes_only_to_requested_sources_and_region(monkeypatch, data_d
     monkeypatch.setattr(collection, "discover_papers", lambda *_: pytest.fail("Unexpected paper fetch"))
 
     def network(request):
-        assert str(request.url) == url
+        if str(request.url) != url:
+            return httpx.Response(503)
         return httpx.Response(200, html="<title>Proof workflow</title><main>Proof workflow 在官方赛事公示中获一等奖，"
                                          "原文记录了项目公开成果。</main>")
 
@@ -146,14 +149,31 @@ def test_section_routes_only_to_requested_sources_and_region(monkeypatch, data_d
     assert calls == expected
 
 
-def test_paper_section_in_domestic_scope_does_not_call_overseas_sources():
-    def forbidden(request):
-        pytest.fail(f"Unexpected overseas request: {request.url.host}")
+def test_domestic_paper_collection_uses_openalex_cn_affiliations():
+    calls = []
 
-    app = create_app(enable_scheduler=False, outbound_transport=httpx.MockTransport(forbidden), schedule_clock=today)
+    def network(request):
+        calls.append(request.url.host)
+        assert request.url.host == "api.openalex.org"
+        assert request.url.params["filter"] == "institutions.country_code:CN"
+        return httpx.Response(200, json={"results": [{
+            "id": "https://openalex.org/W1234", "title": "以可信引文验证模型输出", "publication_date": DAY,
+            "cited_by_count": 8, "abstract_inverted_index": {"原文核实论断": [0], "提高查询可靠性": [1]},
+            "authorships": [{"author": {"display_name": "Wei Zhang"}, "institutions": [
+                {"display_name": "Tsinghua University", "country_code": "CN"},
+            ]}],
+            "primary_location": {"landing_page_url": "https://doi.org/10.1234/fixture",
+                                 "source": {"display_name": "Test journal"}},
+        }]})
+
+    app = create_app(enable_scheduler=False, outbound_transport=httpx.MockTransport(network), schedule_clock=today)
     with TestClient(app) as client:
-        assert collect(client, section="papers", region="cn")["status"] == "failed"
-        assert client.get(f"{API}/archives/daily").json()["items"] == []
+        result = collect(client, section="papers", region="cn")
+        assert result["status"] == "done" and result["addedCount"] == 1
+        detail = client.get(f"{API}/archives/daily/{DAY}", params={"section": "papers"}).json()
+        [item] = detail["articles"]
+        assert item["region"] == "cn" and item["primaryUrl"] == "https://doi.org/10.1234/fixture"
+    assert calls == ["api.openalex.org"]
 
 
 def test_default_radar_includes_new_papers_and_existing_boards(monkeypatch):
@@ -170,16 +190,20 @@ def test_default_radar_includes_new_papers_and_existing_boards(monkeypatch):
 
     def network(request):
         calls.add(request.url.host)
+        if request.url.host == "export.arxiv.org":
+            return atom(PAPER_ID, 1)
         if request.url.host == "huggingface.co":
             return httpx.Response(200, json=[])
-        assert request.url.host == "export.arxiv.org"
-        return atom(PAPER_ID, 1)
+        if request.url.host == "api.openalex.org":
+            return httpx.Response(200, json={"results": []})
+        return httpx.Response(503)
 
     app = create_app(enable_scheduler=False, outbound_transport=httpx.MockTransport(network), schedule_clock=today)
     with TestClient(app) as client:
         assert collect(client, region="global")["status"] == "done"
         assert client.get(f"{API}/projects", params={"section": "papers"}).json()["total"] == 1
-    assert calls == {"awards", "github", "export.arxiv.org", "huggingface.co"}
+    assert {"awards", "github", "export.arxiv.org", "huggingface.co", "api.openalex.org",
+            "hn.algolia.com"} <= calls
 
 
 @pytest.mark.parametrize(("language", "summary", "phrase", "heading"), [

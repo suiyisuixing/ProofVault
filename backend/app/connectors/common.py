@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass, field
 from threading import Lock
 from time import monotonic, sleep
-from urllib.parse import urlencode, urljoin
+from urllib.parse import urlencode, urljoin, urlsplit
 
 from app.fetching import FetchError, FetchedDocument, PublicFetcher, validate_fetch_target
 from app.manual_ingest import make_evidence
@@ -36,6 +36,7 @@ class Candidate:
     title: str = ""
     support: Capture | None = None
     winner: bool = False
+    repo_metadata: dict | None = None
 
 
 @dataclass
@@ -112,12 +113,15 @@ class RequestPacer:
     def __init__(self, interval: float):
         self.interval = interval
         self.lock = Lock()
-        self.next_at = 0.0
+        self.next_at: dict[str, float] = {}
 
-    def wait(self) -> None:
+    def wait(self, url: str, *, deadline: float = float("inf")) -> None:
+        host = urlsplit(url).hostname or ""
         with self.lock:
             now = monotonic()
-            slot = max(self.next_at, now)
-            self.next_at = slot + self.interval
+            slot = max(self.next_at.get(host, now), now)
+            if slot >= deadline:
+                raise FetchError("在本轮抓取期限内无法安排同域请求")
+            self.next_at[host] = slot + self.interval
         if slot > now:
             sleep(slot - now)

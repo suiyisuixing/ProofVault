@@ -21,6 +21,7 @@ class CheckUpdate(WireModel):
 
 
 class UpdaterStatus(WireModel):
+    release_channel: Literal["trial"] | None = None
     current_version: str
     latest_version: str
     release_tag: str = ""

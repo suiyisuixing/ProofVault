@@ -3,6 +3,7 @@ import socket
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.message import Message
@@ -117,7 +118,7 @@ type FetchObserver = Callable[[str, FetchedDocument | None, FetchError | None, i
 
 class PublicFetcher:
     def __init__(
-        self, client: httpx.Client, timeout: int, *, check_proxy_targets: bool = False,
+        self, client: httpx.Client, timeout: float, *, check_proxy_targets: bool = False,
         deadline: float = float("inf"), observer: FetchObserver | None = None,
     ):
         self.client = client
@@ -125,14 +126,25 @@ class PublicFetcher:
         self.check_proxy_targets = check_proxy_targets
         self.deadline = deadline
         self.observer = observer
+        self.connect_timeout = timeout
+        self.read_timeout = timeout
 
     def limited(self, seconds: float) -> "PublicFetcher":
-        return PublicFetcher(self.client, self.timeout, check_proxy_targets=self.check_proxy_targets,
-                             deadline=min(self.deadline, monotonic() + seconds), observer=self.observer)
+        fetcher = copy(self)
+        fetcher.deadline = min(self.deadline, monotonic() + seconds)
+        return fetcher
+
+    def fast_requests(self, *, connect: float, read: float) -> "PublicFetcher":
+        fetcher = copy(self)
+        fetcher.connect_timeout = min(self.connect_timeout, connect)
+        fetcher.read_timeout = min(self.read_timeout, read)
+        fetcher.timeout = min(self.timeout, read)
+        return fetcher
 
     def observed(self, observer: FetchObserver) -> "PublicFetcher":
-        return PublicFetcher(self.client, self.timeout, check_proxy_targets=self.check_proxy_targets,
-                             deadline=self.deadline, observer=observer)
+        fetcher = copy(self)
+        fetcher.observer = observer
+        return fetcher
 
     def get(
         self, url: str, *, github_token: str = "", api: bool = False, accept: str | None = None
@@ -179,7 +191,9 @@ class PublicFetcher:
                     headers["X-GitHub-Api-Version"] = "2026-03-10"
                     if github_token:
                         headers["Authorization"] = f"Bearer {github_token}"
-                with self.client.stream("GET", url, headers=headers, timeout=timeout) as response:
+                limits = httpx.Timeout(timeout, connect=min(timeout, self.connect_timeout),
+                                       read=min(timeout, self.read_timeout))
+                with self.client.stream("GET", url, headers=headers, timeout=limits) as response:
                     if response.status_code in REDIRECT_STATUSES:
                         location = response.headers.get("location")
                         if not location:

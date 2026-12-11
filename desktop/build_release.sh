@@ -4,24 +4,32 @@ set -euo pipefail
 desktop="$(cd "$(dirname "$0")" && pwd)"
 project="$(cd "$desktop/.." && pwd)"
 assets="$project/assets"
-release="${PROOFVAULT_RELEASE_DIR:-$project/release}"
 python="$project/backend/.venv/bin/python"
-version="${PROOFVAULT_VERSION:-1.0.0}"
+version="${PROOFVAULT_VERSION:-1.2.0}"
 app_name=ProofVault.app
 pkg_name="ProofVault-${version}-Installer.pkg"
 dmg_name="ProofVault-${version}-macOS-arm64.dmg"
 artifacts=("$app_name" "$pkg_name" "$dmg_name" SHA256SUMS.txt)
 
-if [[ ! -x "$python" ]] || ! "$python" -c 'import PyInstaller, dmgbuild'; then
+if [[ "$version" == "0.1" ]]; then
+    channel=trial
+    release="${PROOFVAULT_RELEASE_DIR:-$project/release/local-preview}"
+    artifacts=("$app_name")
+elif [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+    channel=stable
+    release="${PROOFVAULT_RELEASE_DIR:-$project/release}"
+else
+    printf '%s\n' 'Use 0.1 for the local trial, or explicitly supply a three-part release version.' >&2
+    exit 1
+fi
+if [[ ! -x "$python" ]] || ! "$python" -c 'import PyInstaller'; then
     printf '%s\n' 'Install backend/requirements.txt and backend/requirements-build.txt in the arm64 Python 3.13 backend/.venv first.' >&2
     exit 1
 fi
-[[ "$(/usr/bin/uname -m)" == arm64 ]]
-[[ -f "$project/frontend/dist/index.html" ]]
-if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-    printf '%s\n' 'PROOFVAULT_VERSION must be a three-part release version such as 1.0.1.' >&2
-    exit 1
+if [[ "$channel" == stable ]]; then
+    "$python" -c 'import dmgbuild'
 fi
+[[ "$(/usr/bin/uname -m)" == arm64 ]]
 mkdir -p "$release"
 release="$(cd "$release" && pwd)"
 stage="$(mktemp -d "$release/.stage.XXXXXX")"
@@ -46,6 +54,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Compile the checked-out UI into this release's staging directory.
+(
+    cd "$project/frontend"
+    npm run build -- --outDir "$stage/web"
+)
 "$project/backend/build_engine.sh"
 payload="$stage/payload"
 app="$payload/$app_name"
@@ -57,7 +70,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$resources" "$stage/pkg-
 /usr/bin/swiftc -O -target arm64-apple-macos13.0 -swift-version 5 -parse-as-library \
     -module-cache-path "$stage/swift-modules" -o "$app/Contents/Helpers/proofvault-update" \
     "$desktop/ProofVaultUpdater.swift" "$desktop/AppReplacement.swift"
-"$python" - "$desktop" "$assets" "$stage" "$app/Contents/Info.plist" "$version" <<'PY'
+"$python" - "$desktop" "$assets" "$stage" "$app/Contents/Info.plist" "$version" "$channel" <<'PY'
 import plistlib
 import sys
 from pathlib import Path
@@ -67,7 +80,10 @@ version = sys.argv[5]
 info = plistlib.loads((desktop / "Info.plist").read_bytes())
 old_version = info["CFBundleShortVersionString"]
 info["CFBundleShortVersionString"] = info["CFBundleVersion"] = version
+info["ProofVaultReleaseChannel"] = sys.argv[6]
 info_path.write_bytes(plistlib.dumps(info))
+if sys.argv[6] == "trial":
+    sys.exit(0)
 template = (desktop / "InstallerDistribution.xml").read_text()
 (stage / "Distribution.xml").write_text(template.replace(old_version, version))
 for name in ("pkg-welcome.html", "pkg-conclusion.html"):
@@ -76,7 +92,7 @@ for name in ("pkg-welcome.html", "pkg-conclusion.html"):
 PY
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
 /bin/cp "$assets/ProofVault.icns" "$resources/ProofVault.icns"
-/usr/bin/ditto "$project/frontend/dist" "$resources/web"
+/usr/bin/ditto "$stage/web" "$resources/web"
 /usr/bin/ditto "$project/backend/dist/proofvault-engine" "$resources/engine"
 
 printf '%s\n' 'Signing arm64 executables and libraries'
@@ -92,6 +108,25 @@ while IFS= read -r -d '' framework; do
 done < <(/usr/bin/find "$resources/engine" -depth -type d -name '*.framework' -print0)
 /usr/bin/codesign --force --deep --sign - --timestamp=none "$app"
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
+
+publish_artifacts() {
+    publishing=1
+    for artifact in "${artifacts[@]}"; do
+        if [[ -e "$release/$artifact" ]]; then
+            mv "$release/$artifact" "$stage/previous/$artifact"
+        fi
+        published+=("$artifact")
+        mv "$stage/$artifact" "$release/$artifact"
+    done
+    publishing=0
+}
+
+if [[ "$channel" == trial ]]; then
+    mv "$app" "$stage/$app_name"
+    publish_artifacts
+    printf 'Local preview built in %s\n' "$release"
+    exit 0
+fi
 
 component_plist="$stage/Components.plist"
 /usr/bin/pkgbuild --analyze --root "$payload" "$component_plist"
@@ -129,13 +164,5 @@ mv "$app" "$stage/$app_name"
     /usr/bin/shasum -a 256 "${files[@]}"
 ) >"$stage/SHA256SUMS.txt"
 
-publishing=1
-for artifact in "${artifacts[@]}"; do
-    if [[ -e "$release/$artifact" ]]; then
-        mv "$release/$artifact" "$stage/previous/$artifact"
-    fi
-    published+=("$artifact")
-    mv "$stage/$artifact" "$release/$artifact"
-done
-publishing=0
+publish_artifacts
 printf 'Release built in %s\n' "$release"

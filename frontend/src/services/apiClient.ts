@@ -15,6 +15,7 @@ import {
   LeaderboardSource,
   LeaderboardWindow,
   LinkVerifyReport,
+  LiveSearchResponse,
   LocalModelsProbeResponse,
   ObsidianStatusResponse,
   ObsidianSyncResponse,
@@ -40,6 +41,7 @@ declare global {
     __onProofVaultDirectoryChosen?: (selectedPath: string) => void;
     webkit?: {
       messageHandlers?: {
+        saveViewPreference?: { postMessage: (value: Record<string, string>) => void };
         saveFile?: {
           postMessage: (payload: { filename: string; content: string; encoding?: "utf-8" | "base64" }) => void;
         };
@@ -52,6 +54,11 @@ declare global {
       };
     };
   }
+}
+
+export function saveViewPreference(key: string, value: string): void {
+  localStorage.setItem(key, value);
+  window.webkit?.messageHandlers?.saveViewPreference?.postMessage({ [key]: value });
 }
 
 export const DEFAULT_GITHUB_UPDATE_REPO = "suiyisuixing/ProofVault";
@@ -125,6 +132,7 @@ export async function checkBackendHealth(): Promise<HealthStatus> {
     const data = await res.json();
     return {
       online: data.status === "ok",
+      releaseChannel: data.releaseChannel === "trial" ? "trial" : "stable",
       version: typeof data.version === "string" && data.version ? data.version : "1.0.0",
       dbProjectsCount: data.dbProjectsCount ?? 0,
       activeSchedulesCount: data.activeSchedulesCount ?? 0,
@@ -134,6 +142,7 @@ export async function checkBackendHealth(): Promise<HealthStatus> {
   } catch {
     return {
       online: false,
+      releaseChannel: "stable",
       version: "1.0.0",
       dbProjectsCount: 0,
       activeSchedulesCount: 0,
@@ -152,6 +161,7 @@ export async function fetchProjects(params: {
   section?: ContentSection;
   date?: string;
   dates?: string[];
+  signal?: AbortSignal;
 }): Promise<ProjectsListResponse> {
   const sp = new URLSearchParams();
   sp.set("region", params.region);
@@ -163,8 +173,22 @@ export async function fetchProjects(params: {
   if (params.date) sp.set("date", params.date);
   if (params.dates && params.dates.length > 0) sp.set("dates", params.dates.join(","));
 
-  const res = await fetch(`${resolveApiBase()}/projects?${sp.toString()}`);
+  const res = await fetch(`${resolveApiBase()}/projects?${sp.toString()}`, { signal: params.signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function searchLive(
+  params: { query: string; region: RegionScope; section: ContentSection; limit?: number; forceRefresh?: boolean },
+  signal?: AbortSignal
+): Promise<LiveSearchResponse> {
+  const res = await fetch(`${resolveApiBase()}/search/live`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal,
+    body: JSON.stringify({ limit: 50, ...params })
+  });
+  if (!res.ok) throw await requestError(res);
   return res.json();
 }
 
@@ -194,16 +218,14 @@ export async function createManualProject(payload: {
   extraUrls?: string[];
   region: "auto" | "cn" | "global";
   topic?: string;
+  section?: ConcreteSection;
 }): Promise<IntelligenceRecord> {
   const res = await fetch(`${resolveApiBase()}/projects/manual`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
-    throw new Error(err.detail || `HTTP ${res.status}`);
-  }
+  if (!res.ok) throw await requestError(res);
   return res.json();
 }
 
@@ -223,53 +245,88 @@ export async function startCollectJob(
     mode: payload.mode,
     region: payload.region,
     query: payload.query,
-    maxItems: payload.maxItems ?? 8,
+    maxItems: payload.maxItems ?? 18,
     ...(payload.section ? { section: payload.section } : {}),
     ...(payload.sections ? { sections: payload.sections } : {}),
     ...(payload.language ? { language: payload.language } : {})
   };
-  let res = await fetch(`${resolveApiBase()}/collect/jobs`, {
+  const res = await fetch(`${resolveApiBase()}/collect/jobs`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(fullBody)
   });
-  if (res.status === 422) {
-    // Graceful compatibility if talking to pre-v2.0 engine
-    res = await fetch(`${resolveApiBase()}/collect/jobs`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        mode: payload.mode,
-        region: payload.region,
-        query: payload.query,
-        maxItems: payload.maxItems ?? 8
-      })
-    });
-  }
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const job = await res.json();
-  const jobId: string = job.jobId;
+  if (!res.ok) throw await requestError(res);
+  const { jobId } = await res.json();
+  await followCollectJob(jobId, onProgress);
+  return jobId;
+}
 
+async function requestError(res: Response): Promise<Error> {
+  const { detail } = await res.json().catch(() => ({}));
+  const message = Array.isArray(detail) ? detail.map(item => item.msg).join("；") : detail;
+  return new Error(typeof message === "string" && message ? message : `HTTP ${res.status}`);
+}
+
+export async function runScheduleNow(id: string, onProgress: (ev: CollectJobProgress) => void): Promise<void> {
+  const res = await fetch(`${resolveApiBase()}/schedules/${encodeURIComponent(id)}/run-now`, { method: "POST" });
+  if (!res.ok) throw await requestError(res);
+  const { jobId } = await res.json();
+  await followCollectJob(jobId, onProgress);
+}
+
+export class CollectProgressUnavailableError extends Error {
+  constructor(readonly jobId: string) {
+    super(`任务 ${jobId} 已提交，暂时无法确认进度。请在「运行审计记录」查看结果。`);
+  }
+}
+
+async function followCollectJob(jobId: string, onProgress: (ev: CollectJobProgress) => void): Promise<void> {
+  const url = `${resolveApiBase()}/collect/jobs/${encodeURIComponent(jobId)}/stream`;
   await new Promise<void>((resolve, reject) => {
-    const es = new EventSource(`${resolveApiBase()}/collect/jobs/${encodeURIComponent(jobId)}/stream`);
-    es.onmessage = e => {
-      try {
-        const data: CollectJobProgress = JSON.parse(e.data);
+    let lastId = "0";
+    let retries = 0;
+    function connect() {
+      const es = new EventSource(`${url}?after=${lastId}`);
+      let timer = setTimeout(disconnected, 6000);
+      function stop() {
+        clearTimeout(timer);
+        es.onerror = null;
+        es.onopen = null;
+        es.onmessage = null;
+        es.close();
+      }
+      function disconnected() {
+        stop();
+        if (retries >= 3) {
+          reject(new CollectProgressUnavailableError(jobId));
+          return;
+        }
+        setTimeout(connect, 500 * 2 ** retries++);
+      }
+      function keepAlive() {
+        clearTimeout(timer);
+        // The server sends a heartbeat every ten seconds, even during slow fetches.
+        timer = setTimeout(disconnected, 25000);
+      }
+      es.onopen = keepAlive;
+      es.addEventListener("heartbeat", () => { retries = 0; keepAlive(); });
+      es.onmessage = e => {
+        let data: CollectJobProgress;
+        try { data = JSON.parse(e.data); } catch { return; }
+        if (e.lastEventId) lastId = e.lastEventId;
+        retries = 0;
+        keepAlive();
         onProgress(data);
         if (data.status === "done" || data.status === "failed") {
-          es.close();
-          resolve();
+          stop();
+          if (data.status === "failed") reject(new Error(data.message));
+          else resolve();
         }
-      } catch {
-        // ignore ping frames
-      }
-    };
-    es.onerror = () => {
-      es.close();
-      reject(new Error("SSE 连接中断"));
-    };
+      };
+      es.onerror = disconnected;
+    }
+    connect();
   });
-  return jobId;
 }
 
 export async function fetchSchedules(): Promise<ScheduleRule[]> {
@@ -285,7 +342,7 @@ export async function toggleScheduleRule(id: string, enabled: boolean): Promise<
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ enabled })
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw await requestError(res);
   return res.json();
 }
 
@@ -300,7 +357,7 @@ export async function createScheduleRule(payload: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...payload, enabled: true })
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw await requestError(res);
   return res.json();
 }
 
@@ -337,6 +394,7 @@ export function createDefaultSettings(): SystemSettingsView {
     autoUpdateCheck: false,
     autoUpdateDownload: false,
     defaultRegionScope: "all",
+    defaultUpdateMaxItems: 18,
     outputLanguage: "zh",
     enabledSections: ["papers", "awards", "github"],
     confirmBeforeUpdate: true,
@@ -398,6 +456,10 @@ function normalizeSettingsView(raw: Partial<SystemSettingsView>): SystemSettings
     autoUpdateDownload: Boolean(raw.autoUpdateDownload),
     defaultRegionScope:
       raw.defaultRegionScope === "cn" || raw.defaultRegionScope === "global" ? raw.defaultRegionScope : "all",
+    defaultUpdateMaxItems:
+      typeof raw.defaultUpdateMaxItems === "number" && Number.isInteger(raw.defaultUpdateMaxItems)
+      && raw.defaultUpdateMaxItems >= 1 && raw.defaultUpdateMaxItems <= 40
+        ? raw.defaultUpdateMaxItems : defaults.defaultUpdateMaxItems,
     outputLanguage:
       raw.outputLanguage === "en" || raw.outputLanguage === "original" ? raw.outputLanguage : "zh",
     enabledSections: validSections.length > 0 ? validSections : defaults.enabledSections,
@@ -431,50 +493,30 @@ export async function updateSettings(payload: SettingsUpdatePayload): Promise<Sy
   if (res.ok) {
     return normalizeSettingsView(await res.json());
   }
-  if (res.status === 422) {
-    const {
-      autoTryModelVersions: _v1,
-      deepseekCandidateModels: _v2,
-      googleCandidateModels: _v3,
-      localLlmBaseUrl: _v4,
-      localLlmModel: _v5,
-      localLlmApiKey: _v6,
-      defaultRegionScope: _v7,
-      outputLanguage: _v8,
-      enabledSections: _v9,
-      confirmBeforeUpdate: _v10,
-      auditDefaultExpanded: _v11,
-      obsidianEnabled: _v12,
-      obsidianVaultPath: _v13,
-      obsidianSubfolder: _v14,
-      ...legacyPayload
-    } = payload;
-    const safeMode =
-      legacyPayload.aiProviderMode === "local_only" || legacyPayload.aiProviderMode === "local_primary"
-        ? "rules_only"
-        : legacyPayload.aiProviderMode;
-    const cleaned = { ...legacyPayload, ...(safeMode ? { aiProviderMode: safeMode } : {}) };
-    if (Object.keys(cleaned).length > 0) {
-      const retry = await fetch(`${resolveApiBase()}/settings`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(cleaned)
-      });
-      if (retry.ok) {
-        const view = normalizeSettingsView(await retry.json());
-        return { ...view, ...payload } as SystemSettingsView;
-      }
-    }
-    const err = await res.json().catch(() => ({ detail: "设置参数无效（HTTP 422）" }));
-    throw new Error(typeof err.detail === "string" ? err.detail : "设置参数无效（HTTP 422）");
-  }
-  const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
-  throw new Error(typeof err.detail === "string" ? err.detail : `HTTP ${res.status}`);
+  throw await requestError(res);
 }
 
 // ============================================================================
 // v2.0 Local LLM Probing & Obsidian Vault Sync APIs
 // ============================================================================
+
+interface ModelPrice {
+  id: string;
+  note: string;
+  prices: { label: string; inputUsdPerMillion: number; outputUsdPerMillion: number }[];
+}
+
+export async function fetchModelPrices(): Promise<Record<string, string>> {
+  const res = await fetch(`${resolveApiBase()}/llm/catalog`);
+  if (!res.ok) throw await requestError(res);
+  const catalog: { deepseek: ModelPrice[]; google: ModelPrice[] } = await res.json();
+  return Object.fromEntries([...catalog.deepseek, ...catalog.google].map(model => [
+    model.id,
+    model.prices.length ? model.prices.map(rate =>
+      `${rate.label}：输入 $${rate.inputUsdPerMillion} / 输出 $${rate.outputUsdPerMillion}（每百万 tokens）`
+    ).join("；") : model.note
+  ]));
+}
 
 export async function probeLocalLlmModels(baseUrl: string): Promise<LocalModelsProbeResponse> {
   try {
@@ -536,18 +578,31 @@ export async function syncObsidianVault(payload?: {
 // Daily Archives, Audit Trail & GitHub Leaderboard APIs
 // ============================================================================
 
-export async function fetchDailyArchives(): Promise<DailyArchivesResponse> {
-  const res = await fetch(`${resolveApiBase()}/archives/daily`);
+function archiveFilters(section: ContentSection, region: RegionScope, sections?: ConcreteSection[]): string {
+  const filters = new URLSearchParams({ section, region });
+  if (section === "all" && sections) filters.set("sections", sections.join(","));
+  return filters.toString();
+}
+
+export async function fetchDailyArchives(
+  section: ContentSection = "all", region: RegionScope = "all", sections?: ConcreteSection[]
+): Promise<DailyArchivesResponse> {
+  const res = await fetch(`${resolveApiBase()}/archives/daily?${archiveFilters(section, region, sections)}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
 export async function fetchDailyArchiveDetail(
   date: string,
-  section: ContentSection = "all"
+  section: ContentSection = "all",
+  region: RegionScope = "all",
+  sections?: ConcreteSection[]
 ): Promise<DailyArchiveDetail> {
-  const qs = section !== "all" ? `?section=${encodeURIComponent(section)}` : "";
-  const res = await fetch(`${resolveApiBase()}/archives/daily/${encodeURIComponent(date)}${qs}`);
+  const filters = archiveFilters(section, region, sections);
+  const res = await fetch(`${resolveApiBase()}/archives/daily/${encodeURIComponent(date)}?${filters}`);
+  if (res.status === 404) {
+    return { date, mdPath: "", updatedAt: "", projectCount: 0, runCount: 0, markdown: "", projectIds: [], articles: [], runs: [] };
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -572,10 +627,22 @@ export async function fetchProjectAudit(projectId: string): Promise<ProjectAudit
   return res.json();
 }
 
-export async function fetchRawSnapshot(url: string): Promise<RawSnapshotView> {
-  const res = await fetch(`${resolveApiBase()}/snapshots/raw?url=${encodeURIComponent(url)}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+export async function fetchRawSnapshot(url: string, sha256?: string): Promise<RawSnapshotView> {
+  const query = new URLSearchParams({ url });
+  if (sha256) query.set("sha256", sha256);
+  const res = await fetch(`${resolveApiBase()}/snapshots/raw?${query}`);
+  if (!res.ok) throw await requestError(res);
+  const result: RawSnapshotView = await res.json();
+  if (sha256 && (result.snapshotMatch !== "exact" || result.snapshotSha256 !== sha256)) {
+    throw new Error("本次抓取对应的快照版本未能确认。");
+  }
+  return result;
+}
+
+export function runSnapshotLabel(snapshot: RawSnapshotView): string {
+  return snapshot.snapshotMatch === "exact"
+    ? "本次抓取留存的快照"
+    : "该网址最新留存版本，无法确认是本次抓取";
 }
 
 export async function fetchGithubLeaderboard(params: {
@@ -596,6 +663,7 @@ export async function fetchGithubLeaderboard(params: {
 
 export async function refreshGithubLeaderboard(params: {
   board: LeaderboardBoard;
+  source: LeaderboardSource;
   window: LeaderboardWindow;
   language: string;
 }): Promise<GithubLeaderboardResponse> {
@@ -616,6 +684,7 @@ export function createDefaultUpdaterStatus(settings?: SystemSettingsView, curren
   const repo = settings ? settings.githubUpdateRepo : DEFAULT_GITHUB_UPDATE_REPO;
   return {
     currentVersion,
+    releaseChannel: "stable",
     latestVersion: currentVersion,
     releaseTag: "",
     updateAvailable: false,
@@ -645,6 +714,7 @@ function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "
   const currentVersion = raw.currentVersion || fallbackVersion;
   return {
     currentVersion,
+    releaseChannel: raw.releaseChannel === "trial" ? "trial" : "stable",
     latestVersion: raw.latestVersion || currentVersion,
     releaseTag: raw.releaseTag ?? "",
     updateAvailable: Boolean(raw.updateAvailable),
@@ -1052,12 +1122,19 @@ export function saveClientFile(
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export function localCalendarDay(value?: string): string {
+  if (value && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = value ? new Date(value) : new Date();
+  if (Number.isNaN(date.getTime())) return value?.slice(0, 10) || "";
+  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+}
+
 export function generateLocalMarkdownBriefing(
   records: IntelligenceRecord[],
   groupByDate = false,
-  options?: { language?: OutputLanguage; auditDefaultExpanded?: boolean; runs?: RunAuditSummary[] }
+  options?: { language?: OutputLanguage; auditDefaultExpanded?: boolean; runs?: RunAuditSummary[]; date?: string; includeNotes?: boolean }
 ): { filename: string; content: string } {
-  const dateStr = new Date().toISOString().slice(0, 10);
+  const dateStr = localCalendarDay(options?.date);
   const lang = options?.language ?? "zh";
   const lines: string[] = [
     lang === "en"
@@ -1090,13 +1167,16 @@ export function generateLocalMarkdownBriefing(
         const formattedLinks = card.links.map(l => `[${l.label}](${l.url})`).join(" · ");
         lines.push(`${lang === "en" ? "Links: " : "相关链接："}${formattedLinks}`, "");
       }
+      if (options?.includeNotes && r.curation?.notes) {
+        lines.push(lang === "en" ? "Reading notes" : "研读批注", "", ...r.curation.notes.split(/\r?\n/).map(line => "    " + line), "");
+      }
     });
   };
 
   if (groupByDate) {
     const map = new Map<string, IntelligenceRecord[]>();
     for (const r of records) {
-      const d = (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || dateStr).slice(0, 10);
+      const d = localCalendarDay(r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || dateStr);
       const arr = map.get(d) || [];
       arr.push(r);
       map.set(d, arr);
@@ -1143,6 +1223,7 @@ export async function exportRecordsFile(
   options?: {
     dates?: string[];
     section?: ContentSection;
+    sections?: ConcreteSection[];
     region?: RegionScope;
     groupByDate?: boolean;
     includeAuditTrail?: boolean;
@@ -1151,57 +1232,56 @@ export async function exportRecordsFile(
   }
 ): Promise<void> {
   if (backendOnline) {
-    try {
-      const res = await fetch(`${resolveApiBase()}/export`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          projectIds: options?.dates?.length ? [] : records.map(r => r.id),
-          dates: options?.dates ?? [],
-          section: options?.section,
-          region: options?.region,
-          groupByDate: options?.groupByDate ?? Boolean(options?.dates?.length),
-          includeAuditTrail: options?.includeAuditTrail ?? false,
-          format
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        saveClientFile(
-          data.filename,
-          data.content,
-          data.mimeType || "text/plain;charset=utf-8",
-          data.encoding === "base64" ? "base64" : "utf-8"
-        );
-        return;
-      }
-    } catch {
-      // fall back below
-    }
+    const res = await fetch(`${resolveApiBase()}/export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        projectIds: options?.dates?.length ? [] : records.map(r => r.id),
+        dates: options?.dates ?? [],
+        section: options?.section,
+        sections: options?.sections,
+        region: options?.region,
+        groupByDate: options?.groupByDate ?? Boolean(options?.dates?.length),
+        includeAuditTrail: options?.includeAuditTrail ?? false,
+        format
+      })
+    });
+    if (!res.ok) throw await requestError(res);
+    const data = await res.json();
+    saveClientFile(
+      data.filename,
+      data.content,
+      data.mimeType || "text/plain;charset=utf-8",
+      data.encoding === "base64" ? "base64" : "utf-8"
+    );
+    return;
   }
 
-  const dateStr = new Date().toISOString().slice(0, 10);
+  const dateStr = localCalendarDay();
   if (options?.dates?.length) {
     const dates = new Set(options.dates);
-    records = records.filter(r => dates.has((r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || dateStr).slice(0, 10)));
+    records = records.filter(r => dates.has(localCalendarDay(r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || dateStr)));
   }
-  if (format === "markdown" || format === "zip") {
+  if (format === "zip") throw new Error("ZIP 导出需要连接本地引擎。");
+  const includeNotes = !options?.dates?.length && !options?.groupByDate;
+  if (format === "markdown") {
     const md = generateLocalMarkdownBriefing(records, options?.groupByDate ?? false, {
       language: options?.language,
-      auditDefaultExpanded: options?.auditDefaultExpanded
+      auditDefaultExpanded: options?.auditDefaultExpanded,
+      includeNotes
     });
-    saveClientFile(md.filename, md.content, "text/markdown;charset=utf-8", "utf-8");
+    saveClientFile(`演示样本_${md.filename}`, "# 演示样本预览\n\n" + md.content, "text/markdown;charset=utf-8", "utf-8");
   } else if (format === "json") {
     saveClientFile(
-      `ProofVault_Export_${dateStr}.json`,
+      `ProofVault_演示样本_${dateStr}.json`,
       JSON.stringify(records, null, 2),
       "application/json;charset=utf-8",
       "utf-8"
     );
   } else {
-    const header = "日期,板块,项目或论文标题,赛区,课题,奖项或论文版本,GitHub仓库,主链接,Stars";
+    const header = "日期,板块,项目或论文标题,赛区,课题,奖项或论文版本,GitHub仓库,主链接,Stars" + (includeNotes ? ",研读批注" : "");
     const rows = records.map(r => {
-      const d = (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || dateStr).slice(0, 10);
+      const d = localCalendarDay(r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || dateStr);
       const sec = inferRecordSection(r);
       const badge = r.paper
         ? `arXiv ${r.paper.arxivId} ${r.paper.version}`
@@ -1215,11 +1295,15 @@ export async function exportRecordsFile(
         badge,
         r.github.repo,
         r.paper?.absUrl || r.github.url || r.sources[0]?.url || "",
-        String(r.github.stars)
+        String(r.github.stars),
+        ...(includeNotes ? [r.curation?.notes || ""] : [])
       ]
-        .map(cell => `"${String(cell).replace(/"/g, '""')}"`)
+        .map(cell => {
+          const value = /^\s*[=+@-]/.test(cell) ? "'" + cell : cell;
+          return `"${value.replace(/"/g, '""')}"`;
+        })
         .join(",");
     });
-    saveClientFile(`ProofVault_Export_${dateStr}.csv`, "\uFEFF" + [header, ...rows].join("\n"), "text/csv;charset=utf-8");
+    saveClientFile(`ProofVault_演示样本_${dateStr}.csv`, "\uFEFF" + [header, ...rows].join("\n"), "text/csv;charset=utf-8");
   }
 }

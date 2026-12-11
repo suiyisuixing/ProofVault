@@ -3,12 +3,11 @@ from time import monotonic
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.extractor.catalog import CATALOG, ModelCatalog
 from app.local_endpoints import DEFAULT_LOCAL_URL, LocalTransport, local_endpoint
 from app.routers.dependencies import SettingsDep
-from app.routers.updater import require_local_update_origin
 from app.schemas import WireModel
 
 router = APIRouter(prefix="/llm")
@@ -46,7 +45,7 @@ def model_list(client: httpx.Client, url: str, deadline: float, headers: dict[st
     return 200, document
 
 
-@router.get("/local-models", dependencies=[Depends(require_local_update_origin)])
+@router.get("/local-models")
 def probe_models(request: Request, settings: SettingsDep, base_url: str = Query(DEFAULT_LOCAL_URL, alias="baseUrl")) -> LocalModels:
     try:
         base = local_endpoint(base_url, probe=True)

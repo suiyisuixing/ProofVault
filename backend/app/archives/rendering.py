@@ -86,7 +86,7 @@ def make_article(record: IntelligenceRecord, default_language: OutputLanguage = 
     )
 
 
-def render_articles(articles: list[DailyArticleCard]) -> list[str]:
+def render_articles(articles: list[DailyArticleCard], *, notes: dict[str, str] | None = None) -> list[str]:
     lines = []
     for i, item in enumerate(articles, 1):
         title = markdown_link(item.title, item.primary_url) if item.primary_url else markdown_text(item.title)
@@ -100,6 +100,10 @@ def render_articles(articles: list[DailyArticleCard]) -> list[str]:
         if item.links:
             label = "Links: " if english else "相关链接："
             lines.extend((label + " · ".join(markdown_link(link.label, link.url) for link in item.links), ""))
+        if notes and (note := notes.get(item.id)):
+            lines.extend(("Reading notes" if english else "研读批注", ""))
+            lines.extend(f"    {line}" for line in note.splitlines())
+            lines.append("")
     return lines
 
 
@@ -145,7 +149,7 @@ def render_audit(records: list[IntelligenceRecord], audits: list[AuditDetail], *
 def render_markdown(records: list[IntelligenceRecord], *, language: OutputLanguage = "zh", opened: bool = False) -> str:
     title = "ProofVault Intelligence Brief" if language == "en" else "ProofVault 科技情报核验简报"
     cards = [make_article(record, language) for record in records]
-    return "\n".join([f"# {title}", "", *render_articles(cards),
+    return "\n".join([f"# {title}", "", *render_articles(cards, notes={r.id: r.curation.notes for r in records}),
                       *render_audit(records, [], opened=opened, english=language == "en")]).rstrip() + "\n"
 
 
@@ -155,13 +159,13 @@ def csv_cell(value: str | int) -> str | int:
     return value
 
 
-def render_csv(records: list[IntelligenceRecord]) -> str:
+def render_csv(records: list[IntelligenceRecord], *, include_notes: bool = False) -> str:
     output = StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow((
         "项目ID", "项目名称", "赛区", "课题", "赛事全称", "奖项等级", "年份", "仓库链接",
         "Stars", "Forks", "Issues", "赛后活跃", "来源序号", "来源标题", "来源链接",
-        "抓取时间", "状态", "原文引文", "快照路径",
+        "抓取时间", "状态", "原文引文", "快照路径", *(("研读批注",) if include_notes else ()),
     ))
     for record in records:
         for idx, source in enumerate(record.sources, start=1):
@@ -170,7 +174,7 @@ def render_csv(records: list[IntelligenceRecord]) -> str:
                 record.award.tier, record.award.year, record.github.url, record.github.stars,
                 record.github.forks, record.github.issues, "是" if record.github.post_award_active else "否",
                 idx, source.title, source.url, source.fetched_at, source.status, source.quote,
-                source.snapshot_path,
+                source.snapshot_path, *((record.curation.notes,) if include_notes else ()),
             )))
     return "\ufeff" + output.getvalue()
 

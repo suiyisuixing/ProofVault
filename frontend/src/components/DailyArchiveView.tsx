@@ -4,7 +4,7 @@ import {
   exportRecordsFile,
   fetchDailyArchiveDetail,
   fetchDailyArchives,
-  generateLocalMarkdownBriefing,
+  generateLocalMarkdownBriefing, localCalendarDay,
   saveClientFile
 } from "../services/apiClient";
 import { IconCalendar, IconCheck, IconDownload } from "./Icons";
@@ -33,10 +33,10 @@ export const DailyArchiveView: React.FC<Props> = ({
 
   // Derive fallback daily groups from current records if backend v1.1 endpoint hasn't run yet
   const fallbackArchives = useMemo<DailyArchiveSummary[]>(() => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localCalendarDay();
     const byDate = new Map<string, IntelligenceRecord[]>();
     for (const r of records) {
-      const d = (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || today).slice(0, 10);
+      const d = localCalendarDay(r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || today);
       const list = byDate.get(d) || [];
       list.push(r);
       byDate.set(d, list);
@@ -115,15 +115,15 @@ export const DailyArchiveView: React.FC<Props> = ({
         }
       }
       const dayRecords = records.filter(
-        r => (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || activeDate).slice(0, 10) === activeDate
+        r => localCalendarDay(r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || activeDate) === activeDate
       );
-      const md = generateLocalMarkdownBriefing(dayRecords.length ? dayRecords : records, false);
+      const md = generateLocalMarkdownBriefing(dayRecords, false, { date: activeDate });
       if (!cancelled) {
         setDetail({
           date: activeDate,
           mdPath: `daily_archives/${activeDate.slice(0, 7)}/${activeDate}.md`,
           updatedAt: `${activeDate} 20:20:07`,
-          projectCount: dayRecords.length || records.length,
+          projectCount: dayRecords.length,
           runCount: 1,
           markdown: `# ${activeDate} ProofVault 每日真实运行归档 (.md)\n\n` + md.content,
           projectIds: dayRecords.map(x => x.id)

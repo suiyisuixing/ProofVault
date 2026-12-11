@@ -27,6 +27,8 @@ GLOBAL_QUOTE = ("In the 2026 Open Software Challenge, Crawler won first prize. "
 def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "proofvault-data"
     monkeypatch.setenv("PROOFVAULT_DATA_DIR", str(path))
+    # Starlette's in-process TestClient uses the reserved testserver hostname.
+    monkeypatch.setattr("app.main.LOCAL_HTTP_HOSTS", ("localhost", "127.0.0.1", "[::1]", "testserver"))
     return path
 
 

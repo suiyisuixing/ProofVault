@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
-from itertools import zip_longest
+from itertools import islice, zip_longest
 from urllib.parse import urlsplit
 
 import httpx
@@ -20,21 +20,25 @@ from app.connectors.cn_sources.gitee_bilibili_connector import bilibili_article,
 from app.connectors.cn_sources.portal import PortalHomepage
 from app.connectors.common import Article, Candidate, Capture, valid_link
 from app.connectors.global_sources.devpost_community_connector import (
-    devpost_article, discover_arxiv, discover_devpost, discover_hn, is_devpost_project,
+    devpost_article, discover_arxiv, discover_devpost, discover_hf_sources, discover_hn, is_devpost_project,
 )
-from app.connectors.global_sources.github_connector import RepoDetails, discover_github, enrich_repo
+from app.connectors.global_sources.github_connector import (
+    RepoDetails, RepositoryPageCache, discover_github, enrich_repo, search_repo_details, site_repo_details,
+)
 from app.connectors.papers import discover_papers
 from app.db.entity_merge import metric_key, project_name_key, project_repo_key
 from app.db.repository import Repository
 from app.editorial import classified_record
 from app.extractor.refinement import refine_record
 from app.fetching import FetchError, FetchedDocument, PublicFetcher, open_fetcher
+from app.manual_ingest import region_for_url
 from app.provenance_gate import ProvenanceError, metric_occurs, normalize_text, repo_identity
 from app.schemas import DEFAULT_SECTIONS, CollectJobCreate, ConcreteSection, GithubTelemetry, IntelligenceRecord, JobEvent, JobStage, MetricItem, Region
+from app.search.queries import expand_queries
 
 LOGGER = logging.getLogger(__name__)
 TECH_CONTEXT = re.compile(
-    r"(?:framework|repository|software|open.source|github|release)|开源|框架|软件|获奖|大赛",
+    r"\b(?:framework|repository|software|open[ -]source|github|release)\b|开源|框架|软件|获奖|大赛",
     re.I,
 )
 
@@ -48,20 +52,17 @@ class Group:
     repo: RepoDetails | None = None
 
 
-def region_for_url(url: str) -> Region:
-    host = (urlsplit(url).hostname or "").rstrip(".")
-    if host.endswith((".cn", ".中国")) or host in {"gitee.com", "www.gitee.com", "bilibili.com", "www.bilibili.com"}:
-        return "cn"
-    return "global"
-
-
 def extract_candidate(
     fetcher: PublicFetcher, candidate: Candidate, query: str, *, direct: bool = False,
-    recorder: RunRecorder | None = None,
+    recorder: RunRecorder | None = None, repo_pages: RepositoryPageCache | None = None,
 ) -> tuple[list[Article], FetchedDocument | None]:
     document = None
     try:
-        document = fetcher.get(candidate.url)
+        repo = repo_identity(candidate.url)
+        if repo_pages and repo and repo[0] == "github.com":
+            document = repo_pages.read(fetcher, candidate.url)
+        else:
+            document = fetcher.get(candidate.url)
         if is_devpost_project(document.url):
             articles = [devpost_article(document)]
         elif is_bilibili_video(document.url):
@@ -144,8 +145,10 @@ def belongs_to_target(article: Article, name: str, repo: str) -> bool:
         return True
 
     proof = "\n".join(item.source.quote for item in article.evidence)
-    if requested_repo and requested_repo.split("/", 1)[-1] in proof.casefold():
-        return True
+    if requested_repo:
+        coordinates = re.escape(requested_repo.split("/", 1)[1])
+        if re.search(rf"(?<![\w.-]){coordinates}(?![\w-]|\.[\w-])", proof, re.I):
+            return True
     # A common term in a scholarly abstract is not a repository match.
     if any(item.source.domain == "export.arxiv.org" for item in article.evidence):
         return False
@@ -211,6 +214,12 @@ def stage_budget(timeout: int, ceiling: int) -> int:
     return min(ceiling, max(8, timeout * 2))
 
 
+def catalog_result(domain: str, hit: Candidate) -> bool:
+    parts = urlsplit(hit.url)
+    host = parts.hostname or ""
+    return (host == domain or host.endswith("." + domain)) and len(parts.path.strip("/").split("/")) >= 2
+
+
 def discover(
     fetcher: PublicFetcher, scopes: list[Region], query: str, limit: int, settings: Settings,
     *, radar: bool, target: bool, channels: tuple[ConcreteSection, ...] | None = None,
@@ -220,18 +229,36 @@ def discover(
     github = channels is None or "github" in channels
     if "cn" in scopes:
         if github and (radar or channels is not None):
-            work.append(("cn", partial(discover_gitee, fetcher, limit)))
+            work.append(("cn", partial(discover_gitee, fetcher, limit, query=query)))
+            if channels is not None:
+                for domain in ("oschina.net", "juejin.cn", "bilibili.com"):
+                    terms = f"{query or '人工智能'} site:{domain} 开源 项目"
+                    work.append(("cn", partial(search_public_web, fetcher, terms, min(limit, 6),
+                                               accept=partial(catalog_result, domain))))
         if awards:
-            year_suffix = str(datetime.now(UTC).year) if radar else ""
+            year_suffix = str(datetime.now(UTC).year) if radar and channels is None else ""
             cn_query = normalize_text(f"{query} {year_suffix}")
-            work.append(("cn", partial(discover_domestic, fetcher, cn_query, limit, radar=radar)))
+            work.append(("cn", partial(discover_domestic, fetcher, cn_query, limit,
+                                       radar=radar, awards_only=channels is not None)))
     if "global" in scopes:
         if github:
             token = settings.github_token.get_secret_value()
-            work.append(("global", partial(discover_github, fetcher, query, limit, token, radar=radar)))
+            terms = expand_queries(query, "global")
+            work.extend(("global", partial(discover_github, fetcher, term, limit, token, radar=radar,
+                                          expanded=channels is not None or not target))
+                        for term in reversed(terms))
+            if channels is not None:
+                term = terms[-1]
+                work.append(("global", partial(discover_hn, fetcher, term, min(limit, 15), show_hn=True)))
+                work.extend(("global", partial(discover_hf_sources, fetcher, term, limit, kind=kind))
+                            for kind in ("models", "spaces"))
         if awards:
             work.append(("global", partial(discover_devpost, fetcher, query, limit,
                                            winners_only=radar or channels is not None)))
+            if channels is not None:
+                terms = f"{expand_queries(query, 'global')[-1]} site:kaggle.com/competitions winner solution".strip()
+                work.append(("global", partial(search_public_web, fetcher, terms, min(limit, 6),
+                                               accept=partial(catalog_result, "kaggle.com"))))
         if query and channels is None:
             work.extend([
                 ("global", partial(discover_hn, fetcher, query, limit)),
@@ -240,7 +267,7 @@ def discover(
         if target and awards:
             work.append(("global", partial(search_public_web, fetcher, f"{query} open source award", min(4, limit))))
     batches: list[list[tuple[Region, Candidate]]] = []
-    with ThreadPoolExecutor(max_workers=6) as workers:
+    with ThreadPoolExecutor(max_workers=12) as workers:
         pending = [(region, workers.submit(task)) for region, task in work]
         for region, future in pending:
             try:
@@ -270,6 +297,7 @@ class CollectionRunner:
         self.settings = settings
         self.transport = transport
         self.model_transport = model_transport
+        self.repo_pages = RepositoryPageCache()
 
     def run(self, job_id: str) -> None:
         payload = self.repository.job_request(job_id)
@@ -292,22 +320,30 @@ class CollectionRunner:
             ))
             channels = tuple(section for section in selected if section != "papers") if planned else None
             paper_records = []
-            with open_fetcher(settings, self.transport) as fetcher:
+            with open_fetcher(settings, self.transport) as fetcher, ThreadPoolExecutor(max_workers=2) as workers:
                 query = payload.query if payload.mode != "radar" or payload.sections is None else ""
-                if planned and "papers" in selected and "global" in scopes:
-                    paper_fetcher = recorder.fetcher(fetcher, "discover").limited(
-                        stage_budget(settings.request_timeout_sec, 45)
+                paper_tasks = []
+                if planned and "papers" in selected:
+                    paper_fetcher = recorder.fetcher(fetcher, "discover").fast_requests(connect=3.5, read=6.0).limited(
+                        stage_budget(settings.request_timeout_sec, 20)
                     )
-                    papers = discover_papers(paper_fetcher, query, min(16, max(4, payload.max_items)))
-                    for paper in papers:
-                        recorder.found([entry.source.url for entry in paper.evidence])
-                        paper_records.append(paper.record(query or "论文迭代"))
+                    paper_tasks = [workers.submit(discover_papers, paper_fetcher, query, payload.max_items, region)
+                                   for region in scopes]
                 if channels == ():
-                    self.stage(job_id, 2, "extract", 25, f"已提取 {len(paper_records)} 篇论文的公开元数据")
-                    self.stage(job_id, 3, "github_telemetry", 60, "正在整理论文版本和原始链接")
                     groups, topic = [], query
                 else:
                     groups, topic = self.prepare(job_id, payload, scopes, settings, fetcher, recorder, channels=channels)
+                collected_papers = {}
+                for candidates in zip_longest(*(task.result() for task in paper_tasks)):
+                    for paper in candidates:
+                        if paper and paper.record_id not in collected_papers:
+                            collected_papers[paper.record_id] = paper
+                for paper in collected_papers.values():
+                    recorder.found([entry.source.url for entry in paper.evidence])
+                    paper_records.append(paper.record(query or "论文迭代"))
+                if channels == ():
+                    self.stage(job_id, 2, "extract", 25, f"已提取 {len(paper_records)} 篇论文的公开元数据")
+                    self.stage(job_id, 3, "github_telemetry", 60, "正在整理论文版本和原始链接")
             self.stage(job_id, 4, "verify_persist", 80, "正在执行原文锚点核验与模型精炼入库")
             records = []
             for group in groups:
@@ -330,28 +366,7 @@ class CollectionRunner:
                 buckets = [[item for item in [*paper_records, *records] if item[0].section == section]
                            for section in selected]
                 records = [item for row in zip_longest(*buckets) for item in row if item is not None]
-            for record, captures in records:
-                if len(added) + len(updated) >= payload.max_items:
-                    break
-                audit = AiAudit(project_id=record.id, project_name=record.name)
-                try:
-                    refined = refine_record(
-                        record, captures, settings, self.repository.snapshots, self.model_transport,
-                        audit=audit, language=payload.language,
-                    )
-                    refreshed = {field for field in ("summary", "subtitle")
-                                 if getattr(refined, field) != getattr(record, field)}
-                    saved, inserted = self.repository.merge_project(
-                        refined, captures=captures, refresh_prose=refreshed, run=recorder.with_project(audit),
-                        separate_section=planned,
-                    )
-                except ProvenanceError as error:
-                    recorder.rejected_project(audit, str(error))
-                    continue
-                if inserted:
-                    added.append(saved.id)
-                elif saved.id not in added:
-                    updated.add(saved.id)
+            self.persist(records, added, updated, payload, settings, recorder, separate_section=planned)
             success = bool(added or updated)
             detail = f"已核验入库 {len(added)} 个新项目，合并更新 {len(updated)} 个项目"
             if not success:
@@ -361,6 +376,44 @@ class CollectionRunner:
             LOGGER.error("采集任务 %s 执行失败（%s）", job_id, type(error).__name__)
             self.final(job_id, added, "采集执行失败，已提交的项目仍可查看", success=False)
 
+    def persist(
+        self, records: list[tuple[IntelligenceRecord, dict[str, str]]], added: list[str], updated: set[str],
+        payload: CollectJobCreate, settings: Settings, recorder: RunRecorder, *, separate_section: bool,
+    ) -> None:
+        def refine(record: IntelligenceRecord, captures: dict[str, str], audit: AiAudit) -> IntelligenceRecord:
+            return refine_record(
+                record, captures, settings, self.repository.snapshots, self.model_transport,
+                audit=audit, language=payload.language,
+            )
+
+        ordered = iter(records)
+        with ThreadPoolExecutor(max_workers=6) as workers:
+            while remaining := payload.max_items - len(added) - len(updated):
+                # Limit calls to the remaining budget and leave merge/audit writes on this thread.
+                batch = list(islice(ordered, min(6, remaining)))
+                if not batch:
+                    break
+                pending = []
+                for record, captures in batch:
+                    audit = AiAudit(project_id=record.id, project_name=record.name)
+                    pending.append((record, captures, audit, workers.submit(refine, record, captures, audit)))
+                for record, captures, audit, future in pending:
+                    try:
+                        refined = future.result()
+                        refreshed = {name for name in ("summary", "subtitle")
+                                     if getattr(refined, name) != getattr(record, name)}
+                        saved, inserted = self.repository.merge_project(
+                            refined, captures=captures, refresh_prose=refreshed,
+                            run=recorder.with_project(audit), separate_section=separate_section,
+                        )
+                    except ProvenanceError as error:
+                        recorder.rejected_project(audit, str(error))
+                        continue
+                    if inserted:
+                        added.append(saved.id)
+                    elif saved.id not in added:
+                        updated.add(saved.id)
+
     def prepare(
         self, job_id: str, payload: CollectJobCreate, scopes: list[Region],
         settings: Settings, fetcher: PublicFetcher, recorder: RunRecorder,
@@ -369,8 +422,9 @@ class CollectionRunner:
         query = normalize_text(payload.query)
         target = payload.mode == "target"
         radar = payload.mode == "radar"
-        limit = min(16, max(4, payload.max_items * 2))
-        discover_fetcher = recorder.fetcher(fetcher, "discover").limited(stage_budget(settings.request_timeout_sec, 35))
+        limit = min(48, max(4, payload.max_items + 8))
+        batch_fetcher = fetcher if target else fetcher.fast_requests(connect=3.5, read=6.0)
+        discover_fetcher = recorder.fetcher(batch_fetcher, "discover").limited(stage_budget(settings.request_timeout_sec, 20))
         primary_articles: list[Article] = []
         primary_page = None
         url_like = target and bool(re.match(r"https?://", query, re.I))
@@ -404,12 +458,16 @@ class CollectionRunner:
         documents = {}
         if primary_page:
             documents[project_repo_key(primary_page.url)] = primary_page
-        extraction = recorder.fetcher(fetcher, "extract").limited(stage_budget(settings.request_timeout_sec, 40))
+        extraction = recorder.fetcher(batch_fetcher, "extract").limited(stage_budget(settings.request_timeout_sec, 20))
         selected = [(scope, candidate) for scope, candidate in candidates if candidate.url != direct]
-        with ThreadPoolExecutor(max_workers=5) as workers:
+        github_candidates = {
+            key: candidate for _, candidate in selected if not target and candidate.repo_metadata
+            and (key := project_repo_key(candidate.url))
+        }
+        with ThreadPoolExecutor(max_workers=8) as workers:
             pending = [
                 (scope, candidate, workers.submit(extract_candidate, extraction, candidate, seed if not radar else "",
-                                                  recorder=recorder))
+                                                  recorder=recorder, repo_pages=None if target else self.repo_pages))
                 for scope, candidate in selected
             ]
             for scope, candidate, task in pending:
@@ -424,24 +482,43 @@ class CollectionRunner:
                         article.name = seed or article.name
                     add_to_groups(groups, article, scope)
 
-        groups = groups[: min(limit, payload.max_items + 2)]
+        groups = groups[: min(limit, payload.max_items + 6)]
+        followups = []
         for group in groups:
-            links = list(dict.fromkeys(link for article in group.articles for link in article.links))
-            for link in links[:4]:
-                if project_repo_key(link) or any(item.source.url == link for a in group.articles for item in a.evidence):
-                    continue
-                recorder.found([link])
-                related, _ = extract_candidate(extraction, Candidate(link), group.name, recorder=recorder)
-                group.articles.extend(article for article in related if belongs_to_target(article, group.name, group.repo_url))
+            if not target and (group.repo_url or any(article.evidence and article.summary for article in group.articles)):
+                continue
+            covered = {item.source.url for article in group.articles for item in article.evidence}
+            links = list(dict.fromkeys(link for article in group.articles for link in article.links
+                                       if not project_repo_key(link) and link not in covered))
+            followups.extend((group, link) for link in links[:4])
+        if followups:
+            recorder.found(list(dict.fromkeys(link for _, link in followups)))
+            with ThreadPoolExecutor(max_workers=8) as workers:
+                pending = [(group, workers.submit(extract_candidate, extraction, Candidate(link), group.name,
+                                                   recorder=recorder)) for group, link in followups]
+                for group, future in pending:
+                    related, _ = future.result()
+                    group.articles.extend(a for a in related if belongs_to_target(a, group.name, group.repo_url))
 
         self.stage(job_id, 3, "github_telemetry", 60, f"已提取 {len(groups)} 个候选项目，正在对账仓库及最新提交")
-        telemetry = recorder.fetcher(fetcher, "github_telemetry").limited(stage_budget(settings.request_timeout_sec, 50))
-        with ThreadPoolExecutor(max_workers=4) as workers:
-            pending = [
-                (group, workers.submit(enrich_repo, telemetry, settings, group.repo_url,
-                                       site_document=documents.get(project_repo_key(group.repo_url))))
-                for group in groups if group.repo_url
-            ]
+        telemetry = recorder.fetcher(batch_fetcher, "github_telemetry").limited(stage_budget(settings.request_timeout_sec, 20))
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            pending = []
+            for group in groups:
+                if not group.repo_url:
+                    continue
+                key = project_repo_key(group.repo_url)
+                document = documents.get(key)
+                if document and not target:
+                    candidate = github_candidates.get(key)
+                    identity = repo_identity(document.url)
+                    if candidate:
+                        group.repo = search_repo_details(candidate, document)
+                    elif identity and identity[0] == "github.com" and key == project_repo_key(document.url):
+                        group.repo = site_repo_details(document, identity)
+                if group.repo is None:
+                    pending.append((group, workers.submit(enrich_repo, telemetry, settings, group.repo_url,
+                                                         site_document=document, deep=target)))
             for group, task in pending:
                 try:
                     group.repo = task.result()

@@ -28,6 +28,7 @@ from app.schemas import (
     REGION_LABELS,
     CollectJob,
     CollectJobCreate,
+    MAX_UPDATE_ITEMS,
     ContentSection,
     CurationPatch,
     GithubTelemetry,
@@ -472,8 +473,11 @@ class Repository:
         )
 
     def start_job(self, payload: CollectJobCreate) -> CollectJob:
-        if "region" not in payload.model_fields_set:
-            payload = payload.model_copy(update={"region": self.settings.read().default_region_scope})
+        default_fields = {"region", "max_items"} - payload.model_fields_set
+        if default_fields:
+            config = self.settings.read()
+            defaults = {"region": config.default_region_scope, "max_items": config.default_update_max_items}
+            payload = payload.model_copy(update={field: defaults[field] for field in default_fields})
         with self.db.transaction(write=True) as db:
             return self._insert_job(db, payload, schedule_id=None)
 
@@ -492,7 +496,9 @@ class Repository:
                 return ScheduleDispatch(running["job_id"], created=False)
             config = self.settings.read()
             scope = config.default_region_scope if rule.region == "all" else rule.region
-            payload = CollectJobCreate(mode="radar", region=scope, query="；".join(rule.topics),
+            topics = [term.strip() for term in rule.topics if term.strip() and term.strip() != ALL_TOPICS]
+            payload = CollectJobCreate(mode="radar", region=scope, query="；".join(topics),
+                                       max_items=config.default_update_max_items,
                                        section="all", language=config.output_language)
             job = self._insert_job(db, payload, schedule_id=rule.id)
             rule.last_run_at = now.strftime("%Y-%m-%d %H:%M")
@@ -577,7 +583,10 @@ class Repository:
         if row is None:
             return None
         values = dict(row)
-        return CollectJobCreate.model_validate(values | json.loads(values.pop("options_json") or "{}"))
+        options = json.loads(values.pop("options_json") or "{}")
+        # A pre-upgrade queued job can have a larger historical limit.
+        values["max_items"] = min(values["max_items"], MAX_UPDATE_ITEMS)
+        return CollectJobCreate.model_validate(values | options)
 
     def job_exists(self, job_id: str) -> bool:
         with self.db.transaction() as db:

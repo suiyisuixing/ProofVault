@@ -35,6 +35,7 @@ for current in "$local_tag" "$remote_tag"; do
 done
 
 "$python" desktop/audit_release_source.py --tree "$revision"
+(cd frontend && pnpm test)
 (
     unset PROOFVAULT_VERSION PROOFVAULT_APP_BUNDLE
     cd backend

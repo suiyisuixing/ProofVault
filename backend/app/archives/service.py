@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -10,11 +11,11 @@ from app.archives.models import DailyDetail, DailyIndex, DailySummary
 from app.archives.rendering import make_article, render_articles, render_audit
 from app.audit.models import AuditDetail, RunSummary
 from app.audit.store import AuditStore, Redactor
-from app.config import Settings, SettingsStore
+from app.config import SettingsStore
 from app.editorial import SECTION_NAMES, classified_record
 from app.filesystem import write_text_atomically
 from app.provenance_gate import SnapshotStore
-from app.schemas import DEFAULT_SECTIONS, ContentSection, IntelligenceRecord, OutputLanguage
+from app.schemas import DEFAULT_SECTIONS, ConcreteSection, ContentSection, IntelligenceRecord, OutputLanguage, RegionScope
 
 LOGGER = logging.getLogger(__name__)
 
@@ -26,6 +27,19 @@ class ArchiveBatch:
     positions: dict[str, tuple[str, int]] = field(default_factory=dict)
 
 
+# Earlier collectors used the bare ID; section-aware collectors append the section to that same digest.
+COLLECT_ID = re.compile(r"(collect-[0-9a-f]{24})(?:-(?:papers|awards|github))?")
+
+
+def collect_base_id(project_id: str) -> str:
+    match = COLLECT_ID.fullmatch(project_id)
+    return match[1] if match else project_id
+
+
+def article_key(record: IntelligenceRecord) -> tuple[str, str | None]:
+    return collect_base_id(record.id), record.section
+
+
 def latest_projects(batches: list[ArchiveBatch]) -> list[IntelligenceRecord]:
     latest = {}
     for batch in batches:
@@ -34,7 +48,34 @@ def latest_projects(batches: list[ArchiveBatch]) -> list[IntelligenceRecord]:
             previous = latest.get(record.id)
             if previous is None or position >= previous[0]:
                 latest[record.id] = position, record
-    return [entry[1] for entry in latest.values()]
+    articles = {}
+    for position, record in latest.values():
+        key = article_key(record)
+        if key not in articles or position >= articles[key][0]:
+            articles[key] = position, record
+    return [record for _, record in articles.values()]
+
+
+@dataclass(frozen=True)
+class ArchiveScope:
+    section: ContentSection = "all"
+    region: RegionScope = "all"
+    sections: tuple[ConcreteSection, ...] | None = None
+    project_ids: frozenset[str] = frozenset()
+
+    @property
+    def filtered(self) -> bool:
+        return (self.section != "all" or self.region != "all" or bool(self.project_ids)
+                or (self.sections is not None and not set(DEFAULT_SECTIONS).issubset(self.sections)))
+
+    def matches(self, record: IntelligenceRecord) -> bool:
+        if self.region != "all" and self.region != record.region:
+            return False
+        if self.project_ids and record.id not in self.project_ids:
+            return False
+        if self.section != "all":
+            return record.section == self.section
+        return self.sections is None or record.section is None or record.section in self.sections
 
 
 def nested_markdown(text: str, levels: int) -> list[str]:
@@ -69,6 +110,13 @@ class Archives:
         base = Path("daily_archives")
         return (base / day[:7] if section == "all" else base / "sections" / section) / f"{day}.md"
 
+    def document(self, day: str, section: ContentSection = "all") -> Path:
+        relative = self.relative_path(day, section)
+        document = self.data_dir / relative
+        if document.is_symlink() or any((self.data_dir / parent).is_symlink() for parent in relative.parents):
+            raise OSError("归档路径包含符号链接")
+        return document
+
     def invalidate(self) -> None:
         with self.db.transaction(write=True) as db:
             db.execute("INSERT OR IGNORE INTO archive_dirty SELECT DISTINCT local_date FROM archive_run_projects")
@@ -89,11 +137,11 @@ class Archives:
             self.sync(day)
         return days
 
-    def sync(self, day: str, *, section: ContentSection = "all") -> bool:
-        path = self.data_dir / self.relative_path(day, section)
+    def sync(self, day: str, *, section: ContentSection = "all", strict: bool = False) -> bool:
         config = self.settings.read()
         redactor = Redactor(config)
         try:
+            path = self.document(day, section)
             # Commit the dirty flag only after all generated files agree with the same SQLite snapshot.
             with self.db.transaction(write=True) as db:
                 dirty = db.execute("SELECT 1 FROM archive_dirty WHERE local_date = ?", (day,)).fetchone()
@@ -105,15 +153,13 @@ class Archives:
                 audits = [self.audit._detail(db, row) for row in self.audit.run_rows(db, day)]
                 keys = ("all", *DEFAULT_SECTIONS) if dirty or section == "all" else (section,)
                 for key in keys:
-                    chosen, records = self.select(batches, key)
-                    document = self.data_dir / self.relative_path(day, key)
-                    if key == "awards" and any(folder.is_symlink() for folder in list(document.parents)[:3]):
-                        raise OSError("赛事分章目录包含符号链接")
+                    chosen, records = self.select(batches, ArchiveScope(section=key))
+                    document = self.document(day, key)
                     if not records:
-                        if key == "awards":
+                        if key != "all":
                             document.unlink(missing_ok=True)
                         continue
-                    visible = self.relevant_audits(audits, chosen, key)
+                    visible = self.relevant_audits(audits, chosen, filtered=key != "all")
                     markdown = redactor.text(render_day(
                         day, records, visible, language=config.output_language, opened=config.audit_default_expanded,
                         section=key, evidence_records=[record for batch in chosen for record in batch.records],
@@ -126,21 +172,32 @@ class Archives:
                     db.execute("DELETE FROM archive_dirty WHERE local_date = ?", (day,))
                 return path.is_file()
         except OSError as error:
+            if strict:
+                raise
             LOGGER.warning("每日归档 %s 暂未生成（%s）", day, type(error).__name__)
             return False
 
     @staticmethod
-    def select(batches: list[ArchiveBatch], section: ContentSection) -> tuple[list[ArchiveBatch], list[IntelligenceRecord]]:
+    def select(batches: list[ArchiveBatch], scope: ArchiveScope) -> tuple[list[ArchiveBatch], list[IntelligenceRecord]]:
+        if scope.project_ids:
+            batches = [ArchiveBatch(batch.summary, [r for r in batch.records if r.id in scope.project_ids],
+                                    batch.positions) for batch in batches]
+        records = [record for record in latest_projects(batches) if scope.matches(record)]
+        if not scope.filtered:
+            return batches, records
+        ids = {record.id for record in records}
+        articles = {article_key(record) for record in records}
         chosen = []
         for batch in batches:
-            rows = [record for record in batch.records if section == "all" or record.section == section]
+            rows = [record for record in batch.records if scope.matches(record)
+                    and (record.id in ids or article_key(record) in articles)]
             if rows:
                 chosen.append(ArchiveBatch(batch.summary, rows, batch.positions))
-        return chosen, latest_projects(chosen)
+        return chosen, records
 
     @staticmethod
-    def relevant_audits(audits: list[AuditDetail], batches: list[ArchiveBatch], section: ContentSection) -> list[AuditDetail]:
-        if section == "all":
+    def relevant_audits(audits: list[AuditDetail], batches: list[ArchiveBatch], *, filtered: bool) -> list[AuditDetail]:
+        if not filtered:
             return audits
         records_by_job = {batch.summary.job_id: batch.records for batch in batches}
         visible = []
@@ -148,15 +205,19 @@ class Archives:
             records = records_by_job.get(entry.summary.job_id)
             if not records:
                 continue
-            if section == "awards":
-                ids = {record.id for record in records}
-                urls = {urldefrag(source.url).url for record in records for source in record.sources}
-                entry = entry.model_copy(update={
-                    "ai_audits": [item for item in entry.ai_audits if item.project_id in ids],
-                    "url_logs": [item for item in entry.url_logs if urldefrag(item.url).url in urls],
-                })
-            visible.append(entry)
+            ids = {record.id for record in records}
+            urls = {urldefrag(source.url).url for record in records for source in record.sources}
+            visible.append(entry.model_copy(update={
+                "ai_audits": [item for item in entry.ai_audits if item.project_id in ids],
+                "url_logs": [item for item in entry.url_logs if urldefrag(item.url).url in urls],
+            }))
         return visible
+
+    def dates(self) -> list[str]:
+        with self.db.transaction() as db:
+            return [row[0] for row in db.execute(
+                "SELECT DISTINCT local_date FROM archive_run_projects ORDER BY local_date DESC"
+            )]
 
     def batches(self, day: str) -> list[ArchiveBatch]:
         with self.db.transaction() as db:
@@ -171,7 +232,7 @@ class Archives:
         ):
             record = IntelligenceRecord.model_validate_json(item["record_json"])
             records[item["job_id"]].append(classified_record(record, self.snapshots))
-            positions[item["job_id"]][item["project_id"]] = item["saved_at"], item["rowid"]
+            positions[item["job_id"]][record.id] = item["saved_at"], item["rowid"]
         rows = db.execute(
             """SELECT a.* FROM audit_runs a WHERE EXISTS (
                    SELECT 1 FROM archive_run_projects p WHERE p.job_id = a.job_id AND p.local_date = ?
@@ -189,9 +250,14 @@ class Archives:
                    SELECT local_date, project_id, region, ROW_NUMBER() OVER (
                        PARTITION BY local_date, project_id ORDER BY saved_at DESC, rowid DESC
                    ) AS position FROM archive_run_projects
+               ), run_days AS (
+                   SELECT local_date, job_id FROM archive_run_projects
+                   UNION SELECT local_date, job_id FROM audit_runs
                ), runs AS (
-                   SELECT local_date, COUNT(DISTINCT job_id) AS run_count, MAX(saved_at) AS stamp
-                   FROM archive_run_projects GROUP BY local_date
+                   SELECT d.local_date, COUNT(*) AS run_count,
+                          MAX(COALESCE(NULLIF(json_extract(a.summary_json, '$.finishedAt'), ''),
+                                       json_extract(a.summary_json, '$.startedAt'))) AS stamp
+                   FROM run_days d JOIN audit_runs a USING (job_id) GROUP BY d.local_date
                )
                SELECT local_date, COUNT(*) AS project_count, SUM(region = 'cn') AS cn_count,
                       SUM(region = 'global') AS global_count, json_group_array(project_id) AS project_ids,
@@ -216,38 +282,65 @@ class Archives:
             md_path=relative.as_posix(), size_bytes=size, project_ids=sorted(json.loads(row["project_ids"])),
         )
 
-    def list(self) -> DailyIndex:
+    def list(self, scope: ArchiveScope = ArchiveScope()) -> DailyIndex:
         self.dirty()
         with self.db.transaction() as db:
             rows = self._index_rows(db)
-        items = [summary for row in rows if (summary := self._summary(row))]
+        items = []
+        for row in rows:
+            summary = self._summary(row)
+            if not summary:
+                continue
+            bases = {collect_base_id(project_id) for project_id in summary.project_ids}
+            if scope.filtered or len(bases) < len(summary.project_ids):
+                batches, records = self.select(self.batches(summary.date), scope)
+                if not records:
+                    continue
+                summary = summary.model_copy(update={
+                    "project_count": len(records),
+                    "cn_count": sum(record.region == "cn" for record in records),
+                    "global_count": sum(record.region == "global" for record in records),
+                    "project_ids": sorted(record.id for record in records),
+                    "run_count": len(batches) if scope.filtered else summary.run_count,
+                    "last_run_at": (max(batch.summary.finished_at or batch.summary.started_at for batch in batches)
+                                    if scope.filtered else summary.last_run_at),
+                })
+            items.append(summary)
         return DailyIndex(archive_dir=str(self.data_dir / "daily_archives"), items=items)
 
-    def get(self, day: str, section: ContentSection = "all") -> DailyDetail | None:
-        if not self.sync(day, section=section):
+    def get(self, day: str, section: ContentSection = "all", *, region: RegionScope = "all",
+            sections: tuple[ConcreteSection, ...] | None = None, strict: bool = False) -> DailyDetail | None:
+        scope = ArchiveScope(section, region, sections)
+        custom = ArchiveScope("all", region, sections if section == "all" else None).filtered
+        if not self.sync(day, section=section, strict=strict):
             return None
         relative = self.relative_path(day, section)
         config = self.settings.read()
         redactor = Redactor(config)
         with self.db.transaction() as db:
-            batches, records = self.select(self._batches(db, day), section)
+            batches, records = self.select(self._batches(db, day), scope)
             if not records:
                 return None
-            path = self.data_dir / relative
-            if not path.is_file():
-                return None
-            markdown = path.read_text(encoding="utf-8")
             audit_rows = self.audit.run_rows(db, day)
-            runs = [self.audit.populate(db, row) for row in audit_rows]
-        ids = {batch.summary.job_id for batch in batches}
-        if section != "all":
-            runs = [run for run in runs if run.job_id in ids]
+            if custom:
+                audits = self.relevant_audits([self.audit._detail(db, row) for row in audit_rows],
+                                             batches, filtered=True)
+                markdown = redactor.text(render_day(
+                    day, records, audits, language=config.output_language, opened=config.audit_default_expanded,
+                    section=section, evidence_records=[record for batch in batches for record in batch.records],
+                ))
+                runs = [entry.summary for entry in audits]
+            else:
+                markdown = (self.data_dir / relative).read_text(encoding="utf-8")
+                ids = {batch.summary.job_id for batch in batches}
+                runs = [self.audit.populate(db, row) for row in audit_rows
+                        if section == "all" or row["job_id"] in ids]
         articles = [make_article(record, config.output_language) for record in records]
         languages = {record.output_language or config.output_language for record in records}
         return DailyDetail(
             date=day, md_path=relative.as_posix(),
-            updated_at=max(batch.summary.finished_at or batch.summary.started_at for batch in batches),
-            project_count=len(records), run_count=len(batches), project_ids=sorted(record.id for record in records),
+            updated_at=max(run.finished_at or run.started_at for run in runs),
+            project_count=len(records), run_count=len(runs), project_ids=sorted(record.id for record in records),
             markdown=markdown, articles=[type(card).model_validate(redactor.data(card.model_dump())) for card in articles],
             runs=runs, archive_language=next(iter(languages)) if len(languages) == 1 else "original",
             archive_sections=[key for key in DEFAULT_SECTIONS if any(record.section == key for record in records)],

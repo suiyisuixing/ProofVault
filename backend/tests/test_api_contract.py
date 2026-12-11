@@ -36,7 +36,7 @@ def test_health_cors_database_pragmas(client, repository, data_dir):
     }
     preflight = client.options(f"{API}/projects/a/curation", headers=headers)
     assert preflight.status_code == 200
-    assert preflight.headers["access-control-allow-origin"] == "*"
+    assert preflight.headers["access-control-allow-origin"] == headers["Origin"]
     assert "PATCH" in preflight.headers["access-control-allow-methods"]
     assert "x-test" in preflight.headers["access-control-allow-headers"]
     with repository.db.transaction(write=True) as db:
@@ -48,6 +48,21 @@ def test_health_cors_database_pragmas(client, repository, data_dir):
             db.execute("INSERT INTO collect_events(job_id, event_json) VALUES ('missing', '{}')")
         fts = db.execute("SELECT sql FROM sqlite_master WHERE name = 'projects_fts'").fetchone()[0]
         assert "fts5" in fts.lower() and "trigram" in fts.lower()
+
+
+def test_api_restricts_browser_origins_and_hosts(client):
+    outside = {"Origin": "https://external.invalid"}
+    preflight = client.options(f"{API}/projects", headers={**outside, "Access-Control-Request-Method": "GET"})
+    assert preflight.status_code == 400 and "access-control-allow-origin" not in preflight.headers
+    for headers in (outside, {"Origin": "null"}, {"Origin": "http://localhost:8088"}, {"Sec-Fetch-Site": "cross-site"}):
+        assert client.get(f"{API}/projects", headers=headers).status_code == 403
+        assert client.post(f"{API}/schedules/missing/run-now", headers=headers).status_code == 403
+    assert client.get(f"{API}/projects", headers={"Host": "external.invalid"}).status_code == 400
+    native = {"Host": "127.0.0.1:32001", "Origin": "http://127.0.0.1:32001"}
+    assert client.get(f"{API}/projects", headers=native).status_code == 200
+    for origin in ("http://localhost:5178", "http://[::1]:5173", "http://127.0.0.1:8788"):
+        local = client.get(f"{API}/projects", headers={"Host": "[::1]:18765", "Origin": origin})
+        assert local.status_code == 200 and local.headers["access-control-allow-origin"] == origin
 
 
 def test_contract_camelcase_and_lists(client, seeded):
@@ -268,6 +283,27 @@ def test_collect_accepts_request_and_replays_honest_terminal_frame(client, mode)
     frame = assert_stream(client.get(f"{path}/{job['jobId']}/stream"), job["jobId"])
     assert "未获得可核验" in frame["message"]
     assert client.get(f"{path}/missing/stream").status_code == 404
+
+
+def test_collection_stream_resumes_after_last_received_id_and_replays_terminal(client):
+    endpoint = f"{API}/collect/jobs"
+    started = client.post(endpoint, json={"mode": "target", "region": "all", "query": "fixture"}).json()
+    url = f"{endpoint}/{started['jobId']}/stream"
+
+    def frames(after):
+        response = client.get(url, params={"after": after})
+        assert response.status_code == 200
+        return [
+            (int(frame.splitlines()[0].removeprefix("id: ")), json.loads(frame.splitlines()[1].removeprefix("data: ")))
+            for frame in response.text.strip().split("\n\n")
+        ]
+
+    history = frames(0)
+    assert len(history) > 2
+    assert frames(history[1][0]) == history[2:]
+    assert frames(history[-1][0]) == [history[-1]]
+    assert history[-1][1]["status"] == "failed"
+    assert [job["jobId"] for job in client.get(endpoint).json()["items"]] == [started["jobId"]]
 
 
 def test_recent_jobs_and_recovery_after_interruption(client, repository):

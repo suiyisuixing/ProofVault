@@ -1,7 +1,7 @@
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.audit.models import AiAudit
 from app.audit.recording import RunRecorder
@@ -12,7 +12,6 @@ from app.local_time import validate_day
 from app.manual_ingest import build_manual_record
 from app.provenance_gate import ProvenanceError
 from app.routers.dependencies import Repo, SettingsDep
-from app.routers.updater import require_local_update_origin
 from app.schemas import (
     ContentSection,
     CurationPatch,
@@ -51,7 +50,7 @@ def list_projects(
     )
 
 
-@router.post("/manual", dependencies=[Depends(require_local_update_origin)])
+@router.post("/manual")
 def create_manual_project(
     payload: ManualProject, request: Request, repository: Repo, settings: SettingsDep
 ) -> IntelligenceRecord:

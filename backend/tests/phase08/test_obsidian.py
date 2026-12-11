@@ -100,3 +100,29 @@ def test_explicit_sync_can_write_empty_index_without_editing_saved_preferences(t
         assert result.status_code == 200 and result.json()["syncedFilesCount"] == 1
         status = client.get(f"{API}/obsidian/status").json()
         assert status["vaultPath"] == "" and not status["enabled"]
+
+
+@pytest.mark.parametrize("selected", [True, False])
+def test_sync_reports_unwritable_source_archive_then_recovers(tmp_path, data_dir, monkeypatch, selected):
+    from app.archives import service
+
+    vault = tmp_path / "Vault"
+    vault.mkdir()
+    app = create_app(enable_scheduler=False, outbound_transport=httpx.MockTransport(content),
+                     schedule_clock=lambda: time_at(NOTE_DAY))
+    with TestClient(app) as client:
+        payload = {"vaultPath": str(vault)}
+        if selected:
+            payload["dates"] = [NOTE_DAY]
+        with monkeypatch.context() as overrides:
+            def unavailable(*args):
+                raise OSError("fixture disk unavailable")
+
+            overrides.setattr(service, "write_text_atomically", unavailable)
+            result = client.post(f"{API}/projects/manual", json={"url": "https://www.pku.edu.cn/project"})
+            assert result.status_code == 200
+            assert client.post(f"{API}/obsidian/sync", json=payload).status_code == 422
+            assert not (vault / "ProofVault" / INDEX).exists()
+        retry = client.post(f"{API}/obsidian/sync", json=payload)
+        assert retry.status_code == 200 and retry.json()["syncedFilesCount"] == 3
+        assert NOTE_DAY in (vault / "ProofVault" / INDEX).read_text()

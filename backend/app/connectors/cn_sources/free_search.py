@@ -1,5 +1,8 @@
 import base64
 import re
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from itertools import zip_longest
 from urllib.parse import parse_qs, urlsplit
 from xml.etree import ElementTree
 
@@ -7,6 +10,7 @@ from bs4 import BeautifulSoup
 
 from app.connectors.common import Candidate, RequestPacer, query_url, valid_link
 from app.fetching import FetchError, FetchedDocument, PublicFetcher
+from app.manual_ingest import region_for_url
 
 SEARCH_PACER = RequestPacer(0.2)
 BING = "https://cn.bing.com/search"
@@ -66,41 +70,66 @@ def parse_results(document: FetchedDocument) -> list[Candidate]:
     ]
 
 
-def search_public_web(fetcher: PublicFetcher, query: str, limit: int) -> list[Candidate]:
-    results: dict[str, Candidate] = {}
-    for url in (
-        query_url(BING, q=query, format="rss"),
-        query_url(BING, q=query),
-        query_url(DUCK, q=query),
-        query_url("https://lite.duckduckgo.com/lite/", q=query),
-    ):
-        SEARCH_PACER.wait()
+def search_public_web(
+    fetcher: PublicFetcher, query: str, limit: int, *, accept: Callable[[Candidate], bool] | None = None,
+) -> list[Candidate]:
+    bing = (query_url(BING, q=query, format="rss"), query_url(BING, q=query))
+    urls = (
+        *(reversed(bing) if accept else bing),
+        query_url(DUCK, q=query), query_url("https://lite.duckduckgo.com/lite/", q=query),
+    )
+    fast = fetcher.fast_requests(connect=3.5, read=5.5)
+
+    def search(url: str) -> list[Candidate]:
         try:
-            document = fetcher.get(url)
+            SEARCH_PACER.wait(url, deadline=fast.deadline)
+            return parse_results(fast.get(url))
         except FetchError:
-            continue
-        for hit in parse_results(document):
-            results.setdefault(hit.url, hit)
-            if len(results) == limit:
-                return list(results.values())
-        if results:
-            break
+            return []
+
+    results: dict[str, Candidate] = {}
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        batches = list(workers.map(search, urls))
+    for siblings in zip_longest(*batches):
+        for hit in siblings:
+            if hit and (accept is None or accept(hit)):
+                results.setdefault(hit.url, hit)
+                if len(results) >= limit:
+                    return list(results.values())
     return list(results.values())
 
 
-def discover_domestic(fetcher: PublicFetcher, query: str, limit: int, *, radar: bool) -> list[Candidate]:
+def award_result(hit: Candidate) -> bool:
+    return bool(re.search(r"获奖|奖项|金奖|银奖|铜奖|等奖|评审结果|竞赛结果|冠军", hit.title))
+
+
+def discover_domestic(
+    fetcher: PublicFetcher, query: str, limit: int, *, radar: bool, awards_only: bool = False,
+) -> list[Candidate]:
     bucket: dict[str, Candidate] = {}
     templates = DOMESTIC_TEMPLATES
     if radar:
         templates = ("site:gitee.com 开源 热门", *templates[:4], templates[-1])
     if query and not radar:
         templates = ("获奖 开源 项目", *templates)
-    # Bound both the query fan-out and candidates per query.
-    for suffix in templates:
-        for hit in search_public_web(fetcher, f"{query} {suffix}".strip(), min(limit, 4)):
-            host = urlsplit(hit.url).hostname or ""
-            if host.endswith((".cn", "gitee.com", "bilibili.com")) or re.search(r"[\u3400-\u9fff]", hit.title):
+    if awards_only:
+        templates = (
+            "计算机设计大赛 获奖名单", "挑战杯 获奖作品", "中国国际大学生创新大赛 获奖名单",
+            "天池 DataFountain 冠军 方案", "飞桨 昇腾 赛事 获奖 通报", "site:edu.cn 竞赛 获奖公告",
+        )
+    terms = [(f"{suffix} {query}" if radar and awards_only else f"{query} {suffix}").strip()
+             for suffix in templates]
+    accept = award_result if awards_only else None
+
+    def query_engines(phrase: str) -> list[Candidate]:
+        return search_public_web(fetcher, phrase, limit, accept=accept)
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        batches = list(workers.map(query_engines, terms))
+    for siblings in zip_longest(*batches):
+        for hit in siblings:
+            if hit and (region_for_url(hit.url) == "cn" or re.search(r"[\u3400-\u9fff]", hit.title)):
                 bucket.setdefault(hit.url, hit)
-            if len(bucket) == limit:
-                return list(bucket.values())
+                if len(bucket) >= limit:
+                    return list(bucket.values())
     return list(bucket.values())

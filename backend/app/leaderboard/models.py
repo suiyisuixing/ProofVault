@@ -30,6 +30,10 @@ class BoardQuery(WireModel):
         return self.board, window, self.language.casefold()
 
 
+class RefreshBoardQuery(BoardQuery):
+    source: BoardSource = "live"
+
+
 class LeaderboardItem(WireModel):
     rank: int = 0
     repo: str

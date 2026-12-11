@@ -205,6 +205,38 @@ def test_reject_non_semver(invalid):
         parse_version(invalid)
 
 
+def test_local_trial_preserves_display_version_and_stored_preferences(tmp_path, monkeypatch):
+    bundle = tmp_path / "ProofVault.app"
+    (bundle / "Contents").mkdir(parents=True)
+    (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleShortVersionString": "0.1", "ProofVaultReleaseChannel": "trial",
+    }))
+    network = ReleaseServer()
+    with TestClient(app_with(network)) as previous:
+        preferences = {"githubUpdateRepo": REPO, "autoUpdateCheck": True, "autoUpdateDownload": True}
+        assert previous.put(f"{API}/settings", json=preferences).status_code == 200
+        settings_file = previous.app.state.settings_store.path
+        saved = settings_file.read_bytes()
+    monkeypatch.setenv("PROOFVAULT_VERSION", "1.1.4")
+    with TestClient(app_with(network, app_bundle=bundle)) as client:
+        health = client.get(f"{API}/health").json()
+        assert health["version"] == "0.1" and health["releaseChannel"] == "trial"
+        current = status(client)
+        assert current["currentVersion"] == current["latestVersion"] == "0.1"
+        assert current["releaseChannel"] == "trial" and not current["updateAvailable"]
+        assert current["autoUpdateCheck"] and current["autoUpdateDownload"]
+        assert "试用版 0.1" in current["message"] and not current["canSelfReplace"]
+        updater = client.app.state.updater
+        assert not updater.due(datetime.now(UTC))
+        assert updater.check(automatic=True).state == "idle"
+        for endpoint in ("check", "download", "install"):
+            body = {"repo": "somewhere/else"} if endpoint == "check" else {}
+            response = client.post(f"{UPDATE}/{endpoint}", json=body)
+            assert response.status_code == 409 and response.json()["detail"] == current["message"]
+        assert settings_file.read_bytes() == saved
+        assert not network.calls
+
+
 def test_running_version_from_info_plist_and_environment(tmp_path, monkeypatch):
     bundle = tmp_path / "ProofVault.app"
     (bundle / "Contents").mkdir(parents=True)

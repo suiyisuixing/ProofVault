@@ -314,30 +314,47 @@ def complete_with_compatibility(
     return None
 
 
+def deepseek_request_model(base: str, selection: str) -> tuple[str, str | None]:
+    # The retired chat/reasoner IDs used non-thinking/thinking Flash on this official endpoint.
+    mode = {"deepseek-chat": "disabled", "deepseek-reasoner": "enabled"}.get(selection)
+    endpoint = urlsplit(base)
+    if (mode and endpoint.scheme == "https" and endpoint.netloc.lower() in {"api.deepseek.com", "api.deepseek.com:443"}
+            and endpoint.path.rstrip("/") in {"", "/v1"} and not endpoint.query and not endpoint.fragment):
+        return "deepseek-flash", mode
+    return selection, None
+
+
 def openai_completion(
     settings: Settings, base: str, key: str, model: str, context: str,
     transport: httpx.BaseTransport | None, prompt: str, *, provider: str = "deepseek",
     on_response: Callable[[ProviderResponse], None] | None = None,
 ) -> str | None:
-    maximum = 8192 if REASONING_MODEL.search(model) or model == "deepseek-flash" else 2500
+    selected = model
+    thinking = None
+    if provider == "deepseek":
+        model, thinking = deepseek_request_model(base, selected)
+    maximum = 8192 if REASONING_MODEL.search(selected) or selected == "deepseek-flash" else 2500
     body = {
         "model": model,
         "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": context}],
         "temperature": 0.1,
         "max_tokens": maximum,
     }
+    if thinking:
+        body["thinking"] = {"type": thinking}
     endpoint = urlsplit(base)
     official_pro = (provider == "deepseek" and model == "deepseek-v4-pro"
                     and endpoint.scheme == "https" and endpoint.hostname == "api.deepseek.com")
     if official_pro:
         # A live request exhausted all 8192 tokens on reasoning before emitting the JSON.
         body.update(reasoning_effort="low", max_tokens=12288)
+    timeout_floor = 150 if official_pro else 90 if thinking == "enabled" else 0
     return complete_with_compatibility(
         provider=provider, model=model,
         url=base.rstrip("/") + "/chat/completions",
         headers={"Authorization": f"Bearer {key}"} if key else {},
         payload={**body, "response_format": {"type": "json_object"}}, fallback=body,
-        settings=settings, transport=transport, on_response=on_response, timeout_floor=150 if official_pro else 0,
+        settings=settings, transport=transport, on_response=on_response, timeout_floor=timeout_floor,
     )
 
 
@@ -411,9 +428,21 @@ def request_refinement(
             versions = [getattr(settings, f"{provider}_model")]
             if settings.auto_try_model_versions:
                 versions.extend(getattr(settings, f"{provider}_candidate_models"))
+        seen_flash_modes = set()
         for version in dict.fromkeys(versions):
+            label = version
+            if provider == "deepseek":
+                wire_model, thinking = deepseek_request_model(settings.deepseek_base_url, version)
+                if wire_model == "deepseek-flash":
+                    # Flash already defaults to thinking when no mode is specified.
+                    mode = thinking or "enabled"
+                    if mode in seen_flash_modes:
+                        continue
+                    seen_flash_modes.add(mode)
+                if thinking:
+                    label = f"{wire_model}（{'思考' if thinking == 'enabled' else '非思考'}）"
             if on_attempt:
-                on_attempt(f"{provider}:{version}")
+                on_attempt(f"{provider}:{label}")
             if provider == "local":
                 text = LocalOpenAiProvider(settings, transport).complete(context, prompt, on_response=on_response)
             else:

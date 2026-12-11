@@ -16,6 +16,12 @@ HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.I | re.ASCII
 REPO_PART = re.compile(r"[a-z0-9_][a-z0-9._-]*", re.I | re.ASCII)
 PLACEHOLDER_DOMAINS = ("example.com", "example.net", "example.org")
 LOCAL_SUFFIXES = (".example", ".invalid", ".test", ".localhost", ".local")
+SENTENCE_BOUNDARY = re.compile(r"(?<=[。！？!?])|(?<=\.)\s+(?=\D)")
+UNVERIFIED_NOTE = re.compile(
+    r"[^：:]{0,45}(?:非(?:公告|报道|论文)正文|未经(?:核实|证实|验证)|虚构(?:数据|示例)|"
+    r"(?:示例|演示)数据|仅供演示|(?:unverified|fabricated|synthetic|illustrative) (?:example|data))"
+    r"[^：:]{0,24}[：:]", re.I,
+)
 
 
 class ProvenanceError(ValueError):
@@ -24,6 +30,22 @@ class ProvenanceError(ValueError):
 
 def normalize_text(value: str) -> str:
     return " ".join(value.split())
+
+
+def assertion_text(text: str) -> str:
+    """Keep the original layout for award tables and omit explicitly labelled examples."""
+    verified = []
+    for line in text.splitlines():
+        start = 0
+        for boundary in SENTENCE_BOUNDARY.finditer(line):
+            if UNVERIFIED_NOTE.match(line, start, boundary.start()):
+                break
+            start = boundary.end()
+        else:
+            if not UNVERIFIED_NOTE.match(line, start):
+                start = len(line)
+        verified.append(line[:start])
+    return "\n".join(verified)
 
 
 def validate_source_url(url: str) -> SplitResult:
@@ -122,13 +144,17 @@ def compute_post_award_vitality(
     return commit - award > timedelta(days=30)
 
 
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 class SnapshotStore:
     def __init__(self, data_dir: Path):
         self.data_dir = data_dir
 
     @staticmethod
     def path_for(url: str, *, raw: bool = False) -> str:
-        digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
+        digest = sha256_text(url)
         directory = "audit_snapshots" if raw else "snapshots"
         return f"{directory}/{digest}.json"
 

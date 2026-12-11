@@ -21,8 +21,12 @@ from zipfile import ZipFile
 from ds_store import DSStore
 
 PROJECT = Path(__file__).resolve().parents[1]
-RELEASE = Path(os.environ.get("PROOFVAULT_RELEASE_DIR") or PROJECT / "release").resolve()
-VERSION = os.environ.get("PROOFVAULT_VERSION") or "1.0.0"
+VERSION = os.environ.get("PROOFVAULT_VERSION") or "1.2.0"
+TRIAL = VERSION == "0.1"
+DEFAULT_RELEASE = PROJECT / "release"
+if TRIAL:
+    DEFAULT_RELEASE = DEFAULT_RELEASE / "local-preview"
+RELEASE = Path(os.environ.get("PROOFVAULT_RELEASE_DIR") or DEFAULT_RELEASE).resolve()
 ASSETS = PROJECT / "assets"
 APP = "ProofVault.app"
 PKG = f"ProofVault-{VERSION}-Installer.pkg"
@@ -104,6 +108,8 @@ def verify_relocation(work):
             assert content_type == "application/json"
             health = json.loads(body)
             assert (health["status"], health["version"], health["activeSchedulesCount"]) == ("ok", VERSION, 1)
+            if TRIAL:
+                assert health["releaseChannel"] == "trial"
             assert health["dbProjectsCount"] == 0 and not health["llmConfigured"]
             print(f"Relocated engine /api/v1/health HTTP 200 in {time.monotonic() - started:.3f}s: {health}")
 
@@ -140,6 +146,7 @@ def verify_relocation(work):
             verify_phase_05(work, request)
             verify_phase_06(request)
             verify_phase_08(work, request)
+            verify_phase_10(request)
         finally:
             if engine.poll() is None:
                 engine.terminate()
@@ -214,6 +221,12 @@ def verify_phase_06(request):
     _, body = request("/api/v1/updater/status")
     status = json.loads(body)
     assert (status["currentVersion"], status["latestVersion"]) == (VERSION, VERSION)
+    if TRIAL:
+        assert status["releaseChannel"] == "trial"
+        assert not status["canSelfReplace"]
+        assert not status["updateAvailable"]
+        print(f"Relocated local trial reports {VERSION} with public updates disabled")
+        return
     assert status["canSelfReplace"] and status["state"] == "idle"
     assert status["repo"] == "suiyisuixing/ProofVault"
     assert not (status["autoUpdateCheck"] or status["autoUpdateDownload"])
@@ -241,6 +254,21 @@ def verify_phase_08(work, request):
     index = (vault / "ProofVault" / "00_ProofVault知识库总索引.md").read_text()
     assert index.startswith("---\ngenerated_by: ProofVault\n")
     print("Phase 08 model catalog, preference defaults and isolated Obsidian index verified")
+
+
+def verify_phase_10(request):
+    _, body = request("/api/v1/settings")
+    assert json.loads(body)["defaultUpdateMaxItems"] == 18
+    _, body = request("/api/v1/archives/daily?region=global")
+    assert json.loads(body)["items"] == []
+    try:
+        request("/api/v1/search/live", {"query": " "})
+    except HTTPError as error:
+        with error:
+            assert error.code == 422 and error.headers.get_content_type() == "application/json"
+    else:
+        raise AssertionError("Live search did not reject a blank query")
+    print("Phase 10 bundled search validation, regional archives and update-size default verified")
 
 
 def isolated_check_environment(work):
@@ -298,8 +326,8 @@ def verify_embedded_app(app):
     verify_signature(app)
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     assert info["CFBundleShortVersionString"] == info["CFBundleVersion"] == VERSION
-    for binary in (MAIN, ENGINE, UPDATER):
-        assert (app / binary).read_bytes() == (RELEASE / APP / binary).read_bytes()
+    for entry in (MAIN, ENGINE, UPDATER, Path("Contents/_CodeSignature/CodeResources")):
+        assert (app / entry).read_bytes() == (RELEASE / APP / entry).read_bytes(), entry
 
 
 def verify_image(work):
@@ -333,13 +361,20 @@ def verify_image(work):
 
 
 def main():
-    subprocess.run(["/usr/bin/shasum", "-a", "256", "-c", "SHA256SUMS.txt"], cwd=RELEASE, check=True)
+    if TRIAL:
+        info = plistlib.loads((RELEASE / APP / "Contents/Info.plist").read_bytes())
+        assert info["CFBundleIdentifier"] == "com.yuwei.proofvault"
+        assert info["CFBundleShortVersionString"] == info["CFBundleVersion"] == VERSION
+        assert info["ProofVaultReleaseChannel"] == "trial"
+    else:
+        subprocess.run(["/usr/bin/shasum", "-a", "256", "-c", "SHA256SUMS.txt"], cwd=RELEASE, check=True)
     with tempfile.TemporaryDirectory(prefix="proofvault-relocation-", dir="/tmp") as temporary:
         work = Path(temporary).resolve()
         verify_relocation(work)
         verify_machos(work / APP)
-        verify_installer(work)
-        verify_image(work)
+        if not TRIAL:
+            verify_installer(work)
+            verify_image(work)
 
 
 if __name__ == "__main__":

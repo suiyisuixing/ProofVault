@@ -130,9 +130,7 @@ export const ArchivalFolioView: React.FC<Props> = ({
                           }
                         >
                           ·{" "}
-                          {r.github.postAwardActive
-                            ? `赛后活跃${r.github.lastCommit ? ` (${r.github.lastCommit})` : ""}`
-                            : `赛后停更${r.github.lastCommit ? ` (${r.github.lastCommit})` : ""}`}
+                          最近提交：{r.github.lastCommit || "未核验"}
                         </span>
                       </>
                     ) : (

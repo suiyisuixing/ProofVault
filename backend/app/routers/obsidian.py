@@ -1,10 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 
 from app.obsidian.service import ObsidianStatus, SyncRequest, SyncResult
 from app.routers.dependencies import Repo
-from app.routers.updater import require_local_update_origin
 
-router = APIRouter(prefix="/obsidian", dependencies=[Depends(require_local_update_origin)])
+router = APIRouter(prefix="/obsidian")
 
 
 @router.get("/status")

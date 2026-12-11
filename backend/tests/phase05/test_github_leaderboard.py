@@ -219,3 +219,76 @@ def test_auto_scheduler_intervals_disabled_and_coalesced():
         assert client.get(BOARD, params={"limit": 0}).status_code == 422
         assert client.get(BOARD, params={"limit": 51}).status_code == 422
         assert client.post(BOARD + "/refresh", json={"language": 'Python" is:private'}).status_code == 422
+
+
+def test_small_language_total_stars_and_confirmed_empty_refresh_replace_previous_results():
+    entries = [repo_payload("atlas-lab/small", 87, language="Smalltalk")]
+    requests = []
+
+    def outbound(request):
+        requests.append(request.url)
+        if request.url.path != "/search/repositories":
+            return httpx.Response(503)
+        # This language has no repositories above the old global cutoff.
+        results = [] if "stars:>1000" in request.url.params["q"] else entries
+        return httpx.Response(200, json={"total_count": len(results), "incomplete_results": False, "items": results})
+
+    app = create_app(enable_scheduler=False, outbound_transport=httpx.MockTransport(outbound))
+    with TestClient(app) as client:
+        query = {"language": "Smalltalk"}
+        first = client.post(BOARD + "/refresh", json=query).json()
+        assert [item["stars"] for item in first["items"]] == [87]
+        entries.clear()
+        second = client.post(BOARD + "/refresh", json=query).json()
+        assert second["items"] == [] and second["refreshedAt"]
+        assert client.get(BOARD, params=query).json()["items"] == []
+        assert all(url.path == "/search/repositories" for url in requests)
+
+
+def test_tracked_refresh_contacts_only_tracked_repositories(seeded, client, monkeypatch):
+    requests = []
+
+    def outbound(request):
+        requests.append(request.url.path)
+        assert request.url.host == "api.github.com" and request.url.path == "/repos/encode/httpx"
+        return httpx.Response(200, json=repo_payload("encode/httpx", 789))
+
+    board = client.app.state.leaderboard
+    monkeypatch.setattr(board, "transport", httpx.MockTransport(outbound))
+    refreshed = client.post(BOARD + "/refresh", json={"source": "tracked", "language": "Python"})
+    assert refreshed.status_code == 200
+    result = refreshed.json()
+    assert result["source"] == "tracked" and result["items"][0]["stars"] == 789
+    assert requests == ["/repos/encode/httpx"]
+    assert board.watched is None
+
+
+def test_live_refresh_reports_outage_without_cache_and_can_retry_immediately(client, monkeypatch):
+    ready = False
+
+    def outbound(request):
+        if ready and request.url.path == "/search/repositories":
+            return httpx.Response(200, json={"items": [repo_payload(TARGET, 98)]})
+        return httpx.Response(503)
+
+    board = client.app.state.leaderboard
+    monkeypatch.setattr(board, "transport", httpx.MockTransport(outbound))
+    client.put(f"{API}/settings", json={"githubLeaderboardAutoMinutes": 15})
+    assert client.get(BOARD).json()["items"] == []
+    assert client.post(BOARD + "/refresh", json={}).status_code == 503
+    ready = True
+    result = client.post(BOARD + "/refresh", json={})
+    assert result.status_code == 200 and result.json()["items"][0]["stars"] == 98
+
+
+def test_tracked_board_distinguishes_missing_star_counts_from_an_observed_zero(client, repository, domestic_record):
+    domestic_record.github.stars = domestic_record.github.forks = 0
+    repository.upsert_project(domestic_record, captures={s.url: s.quote for s in domestic_record.sources})
+    params = {"source": "tracked"}
+    assert client.get(BOARD, params=params).json()["items"] == []
+    item = LeaderboardItem(repo="encode/httpx", name="httpx", url=domestic_record.github.url, stars=0,
+                           forks=0, source_url=domestic_record.github.url)
+    with repository.db.transaction(write=True) as db:
+        observe(db, item, iso_utc(repository.clock()))
+    result = client.get(BOARD, params=params).json()
+    assert len(result["items"]) == 1 and result["items"][0]["stars"] == 0

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AutoRefreshMinutes,
   GithubLeaderboardItem,
@@ -15,7 +15,7 @@ interface Props {
   backendOnline: boolean;
   autoRefreshMinutes: AutoRefreshMinutes;
   onChangeAutoRefresh: (minutes: AutoRefreshMinutes) => void;
-  onDeepDiveRepo: (repoUrl: string) => void;
+  onDeepDiveRepo: (repoUrl: string) => Promise<void>;
 }
 
 const LANGUAGES = ["", "Python", "TypeScript", "Rust", "Go", "C++"];
@@ -31,16 +31,18 @@ export const GithubLeaderboardView: React.FC<Props> = ({
   const [source, setSource] = useState<LeaderboardSource>("live");
   const [windowSpan, setWindowSpan] = useState<LeaderboardWindow>("weekly");
   const [language, setLanguage] = useState<string>("");
+  const [error, setError] = useState("");
+  const [importingUrl, setImportingUrl] = useState("");
+  const requestNumber = useRef(0);
   const [items, setItems] = useState<GithubLeaderboardItem[]>([]);
   const [refreshedAt, setRefreshedAt] = useState<string>("尚未刷新");
   const [loading, setLoading] = useState<boolean>(false);
 
   // Local fallback leaderboard derived from verified records in DB
   const localDerivedItems = useMemo<GithubLeaderboardItem[]>(() => {
+    if (board === "star_growth") return [];
     const withRepos = records.filter(r => Boolean(r.github.url));
     const parsed = withRepos.map(r => {
-      const m = r.github.starsDelta.match(/\+?([\d,]+)/);
-      const growth = m ? Number(m[1].replace(/,/g, "")) : 0;
       const primaryLang = r.github.stack[0]?.split(" ")[0] || "";
       return {
         rank: 0,
@@ -51,8 +53,8 @@ export const GithubLeaderboardView: React.FC<Props> = ({
         language: primaryLang,
         license: r.github.license,
         stars: r.github.stars,
-        growthStars: growth,
-        growthLabel: r.github.starsDelta || "已建基线观测",
+        growthStars: 0,
+        growthLabel: "缺少所选时段的增长观测",
         forks: r.github.forks,
         lastActivity: r.github.lastCommit,
         inVaultProjectId: r.id,
@@ -62,56 +64,58 @@ export const GithubLeaderboardView: React.FC<Props> = ({
     const langFiltered = language
       ? parsed.filter(p => p.language.toLowerCase().includes(language.toLowerCase()))
       : parsed;
-    langFiltered.sort((a, b) => (board === "star_growth" ? b.growthStars - a.growthStars || b.stars - a.stars : b.stars - a.stars));
+    langFiltered.sort((a, b) => b.stars - a.stars);
     return langFiltered.map((item, idx) => ({ ...item, rank: idx + 1 }));
   }, [records, board, language]);
 
-  const loadBoard = async () => {
-    if (!backendOnline) {
-      setItems(localDerivedItems);
-      setRefreshedAt(new Date().toTimeString().slice(0, 8));
-      return;
-    }
+  const loadBoard = useCallback(async (refresh = false) => {
+    const request = ++requestNumber.current;
+    setError("");
     setLoading(true);
     try {
-      const res = await fetchGithubLeaderboard({ board, source, window: windowSpan, language });
-      setItems(res.items.length > 0 ? res.items : localDerivedItems);
-      setRefreshedAt(res.refreshedAt || new Date().toTimeString().slice(0, 8));
-    } catch {
-      setItems(localDerivedItems);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadBoard();
-  }, [backendOnline, board, source, windowSpan, language, localDerivedItems.length]);
-
-  // Client-side timer only when user explicitly turns on autoRefreshMinutes > 0
-  useEffect(() => {
-    if (!autoRefreshMinutes || autoRefreshMinutes <= 0) return;
-    const timer = setInterval(() => {
-      handleManualRefresh();
-    }, autoRefreshMinutes * 60 * 1000);
-    return () => clearInterval(timer);
-  }, [autoRefreshMinutes, board, windowSpan, language, backendOnline]);
-
-  const handleManualRefresh = async () => {
-    if (!backendOnline) {
-      setItems(localDerivedItems);
-      setRefreshedAt(new Date().toTimeString().slice(0, 8));
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await refreshGithubLeaderboard({ board, window: windowSpan, language });
+      if (!backendOnline) {
+        setItems(source === "tracked" ? localDerivedItems : []);
+        setRefreshedAt("离线预览");
+        return;
+      }
+      const params = { board, source, window: windowSpan, language };
+      const res = refresh
+        ? await refreshGithubLeaderboard(params)
+        : await fetchGithubLeaderboard(params);
+      if (request !== requestNumber.current) return;
       setItems(res.items);
-      setRefreshedAt(res.refreshedAt);
-    } catch {
-      await loadBoard();
+      setRefreshedAt(res.refreshedAt || "尚未刷新");
+    } catch (e) {
+      if (request !== requestNumber.current) return;
+      setError(`榜单读取失败：${e instanceof Error ? e.message : "请重试"}`);
     } finally {
-      setLoading(false);
+      if (request === requestNumber.current) setLoading(false);
+    }
+  }, [backendOnline, board, source, windowSpan, language, localDerivedItems]);
+
+  useEffect(() => {
+    setItems([]);
+    setRefreshedAt("尚未刷新");
+    void loadBoard();
+    return () => { ++requestNumber.current; };
+  }, [loadBoard]);
+
+  useEffect(() => {
+    if (!backendOnline || !autoRefreshMinutes) return;
+    // The engine refreshes live snapshots. Only reread its cache here.
+    const timer = setInterval(() => { void loadBoard(); }, autoRefreshMinutes * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [autoRefreshMinutes, backendOnline, loadBoard]);
+
+  const importRepo = async (url: string) => {
+    setError("");
+    setImportingUrl(url);
+    try {
+      await onDeepDiveRepo(url);
+    } catch (e) {
+      setError(`入库失败：${e instanceof Error ? e.message : "请重试"}`);
+    } finally {
+      setImportingUrl("");
     }
   };
 
@@ -226,7 +230,7 @@ export const GithubLeaderboardView: React.FC<Props> = ({
           <button
             type="button"
             disabled={loading}
-            onClick={handleManualRefresh}
+            onClick={() => loadBoard(true)}
             className="px-3 py-1.5 rounded-lg bg-[var(--pv-primary)] hover:bg-[var(--pv-primary-hover)] text-[var(--pv-primary-fg)] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
           >
             <IconRadar />
@@ -235,6 +239,7 @@ export const GithubLeaderboardView: React.FC<Props> = ({
         </div>
       </div>
 
+      {error && <p role="alert" className="px-5 py-2 text-xs text-[var(--pv-danger-fg)]">{error}</p>}
       {/* Leaderboard Table */}
       <div className="flex-1 overflow-y-auto p-5">
         <div className="max-w-6xl mx-auto space-y-2.5">
@@ -248,7 +253,7 @@ export const GithubLeaderboardView: React.FC<Props> = ({
           <div className="rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border)] overflow-hidden divide-y divide-[var(--pv-border)]">
             {items.length === 0 ? (
               <div className="p-10 text-center text-xs text-[var(--pv-text-muted)]">
-                暂无榜单数据，请点击右上角「立即刷新榜单」拉取最新 GitHub 实时排行。
+                {backendOnline ? "当前榜单与筛选下暂无数据，可刷新以重新获取。" : "离线预览仅可查看本地示例的总星数，连接引擎后可获取真实榜单。"}
               </div>
             ) : (
               items.map(item => (
@@ -310,11 +315,12 @@ export const GithubLeaderboardView: React.FC<Props> = ({
 
                     <button
                       type="button"
-                      onClick={() => onDeepDiveRepo(item.url)}
+                      disabled={!backendOnline || Boolean(importingUrl)}
+                      onClick={() => importRepo(item.url)}
                       className="px-3 py-1.5 rounded-lg bg-[var(--pv-bg-elevated)] hover:bg-[var(--pv-primary)] hover:text-[var(--pv-primary-fg)] border border-[var(--pv-border)] font-semibold text-[var(--pv-text)] inline-flex items-center gap-1 transition-colors"
                     >
                       <IconTarget className="w-3.5 h-3.5" />
-                      {item.inVaultProjectId ? "更新核验" : "深挖入库"}
+                      {importingUrl === item.url ? "正在入库…" : item.inVaultProjectId ? "更新核验" : "深挖入库"}
                     </button>
                   </div>
                 </div>

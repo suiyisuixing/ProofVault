@@ -1,14 +1,16 @@
+import { deepseekModelLabel } from "../data/modelCatalog";
 import React, { useEffect, useState } from "react";
-import { ContentSection, SystemSettingsView } from "../types/intelligence";
+import { ContentSection, RegionScope, SystemSettingsView } from "../types/intelligence";
 import { IconClose, IconRefresh } from "./Icons";
 
 interface Props {
-  openSection: ContentSection | null;
+  openSection: ContentSection;
   settings: SystemSettingsView;
   onCancel: () => void;
   onConfirm: (params: {
     section: ContentSection;
     customTopicQuery: string;
+    regionScope: RegionScope;
     disableFutureConfirm: boolean;
   }) => void;
 }
@@ -19,17 +21,17 @@ export const UpdateConfirmModal: React.FC<Props> = ({
   onCancel,
   onConfirm
 }) => {
+  const [regionScope, setRegionScope] = useState(settings.defaultRegionScope);
   const [topicQuery, setTopicQuery] = useState("");
   const [dontAskAgain, setDontAskAgain] = useState(false);
 
   useEffect(() => {
-    if (openSection) {
-      setTopicQuery("");
-      setDontAskAgain(false);
-    }
-  }, [openSection]);
-
-  if (!openSection) return null;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onCancel();
+    };
+    window.addEventListener("keydown", dismiss);
+    return () => window.removeEventListener("keydown", dismiss);
+  }, [onCancel]);
 
   const sectionTitle =
     openSection === "all"
@@ -41,13 +43,6 @@ export const UpdateConfirmModal: React.FC<Props> = ({
       : openSection === "awards"
       ? "国内外比赛获奖板块"
       : "GitHub 开源项目板块";
-
-  const scopeText =
-    settings.defaultRegionScope === "cn"
-      ? "仅国内信源 (CN)"
-      : settings.defaultRegionScope === "global"
-      ? "仅海外信源 (Global)"
-      : "全球联合（国内外合并）";
 
   const langText =
     settings.outputLanguage === "zh"
@@ -63,7 +58,7 @@ export const UpdateConfirmModal: React.FC<Props> = ({
       ? `本地部署模型 (${settings.localLlmModel} · ¥0)`
       : settings.aiProviderMode === "google_only" || settings.aiProviderMode === "google_primary"
       ? `Google Gemini (${settings.googleModel})`
-      : `DeepSeek (${settings.deepseekModel})`;
+      : `DeepSeek (${deepseekModelLabel(settings.deepseekBaseUrl, settings.deepseekModel)})`;
 
   return (
     <div
@@ -94,10 +89,18 @@ export const UpdateConfirmModal: React.FC<Props> = ({
               <span className="font-semibold text-[var(--pv-text)]">更新板块：</span>
               {sectionTitle}
             </div>
-            <div>
-              <span className="font-semibold text-[var(--pv-text)]">生成范围：</span>
-              {scopeText}
-            </div>
+            <label className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-[var(--pv-text)]">本次生成范围</span>
+              <select
+                value={regionScope}
+                onChange={e => setRegionScope(e.target.value as RegionScope)}
+                className="px-2 py-1 rounded-md bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text)]"
+              >
+                <option value="all">全球</option>
+                <option value="cn">仅国内</option>
+                <option value="global">仅国外</option>
+              </select>
+            </label>
             <div>
               <span className="font-semibold text-[var(--pv-text)]">输出语言：</span>
               {langText}
@@ -148,6 +151,7 @@ export const UpdateConfirmModal: React.FC<Props> = ({
                 onConfirm({
                   section: openSection,
                   customTopicQuery: topicQuery.trim(),
+                  regionScope,
                   disableFutureConfirm: dontAskAgain
                 })
               }

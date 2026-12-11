@@ -12,10 +12,12 @@ import {
   UpdaterStatus,
   ViewLayout
 } from "./types/intelligence";
-import { DEFAULT_TOPICS, PREVIEW_RECORDS, PREVIEW_SCHEDULES } from "./data/previewRecords";
+import { DEFAULT_TOPICS, PREVIEW_RECORDS } from "./data/previewRecords";
 import { THEME_OPTIONS } from "./theme/themes";
 import {
+  saveViewPreference,
   checkBackendHealth,
+  CollectProgressUnavailableError,
   createDefaultSettings,
   createDefaultUpdaterStatus,
   createManualProject,
@@ -28,19 +30,15 @@ import {
   isNativeMacShell,
   patchProjectCuration,
   startCollectJob,
-  syncObsidianVault,
+  runScheduleNow,
   toggleScheduleRule,
   updateSettings
 } from "./services/apiClient";
 import {
-  IconAward,
-  IconBook,
+  IconAuditLog,
   IconCalendar,
-  IconChevronDown,
-  IconCpu,
   IconFolder,
   IconGithub,
-  IconGlobe,
   IconPalette,
   IconRefresh,
   IconSearch,
@@ -53,7 +51,18 @@ import { ArchivalFolioView } from "./components/ArchivalFolioView";
 import { GithubLeaderboardView } from "./components/GithubLeaderboardView";
 import { ComparisonTray } from "./components/ComparisonTray";
 import { SettingsAndManualModal } from "./components/SettingsAndManualModal";
+import { RunAuditView } from "./components/RunAuditView";
+import { LiveSearchView } from "./components/LiveSearchView";
 import { UpdateConfirmModal } from "./components/UpdateConfirmModal";
+import { QuickModelSelect } from "./components/QuickModelSelect";
+
+const PRIMARY_NAV = [
+  { id: "daily", label: "每日内容", icon: IconCalendar },
+  { id: "ledger", label: "全网与库内搜索", icon: IconSearch },
+  { id: "leaderboard", label: "GitHub 实时排行榜", icon: IconGithub },
+  { id: "folio", label: "双列卡片档案册", icon: IconFolder },
+  { id: "audit", label: "运行审计记录", icon: IconAuditLog }
+] as const;
 
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<ThemeId>(() => {
@@ -61,22 +70,19 @@ export const App: React.FC = () => {
     return saved && THEME_OPTIONS.some(t => t.id === saved) ? saved : "daylight-archival";
   });
 
-  // v2.0 Default First Page = Clean Editorial "每日内容" (daily)
   const [layout, setLayout] = useState<ViewLayout>(() => {
-    const saved = localStorage.getItem("pv_layout_v2") as ViewLayout | null;
-    return saved === "daily" ||
-      saved === "papers" ||
-      saved === "awards" ||
-      saved === "github" ||
-      saved === "leaderboard" ||
-      saved === "ledger" ||
-      saved === "folio"
-      ? saved
-      : "daily";
+    const saved = localStorage.getItem("pv_layout_v2");
+    return PRIMARY_NAV.find(item => item.id === saved)?.id ?? "daily";
   });
-
+  const [dailySection, setDailySection] = useState<ContentSection>(() => {
+    const saved = localStorage.getItem("pv_layout_v2");
+    return saved === "papers" || saved === "awards" || saved === "github" ? saved : "all";
+  });
+  const [dailyViewRegion, setDailyViewRegion] = useState<RegionScope>("all");
+  const [searchSeed, setSearchSeed] = useState("");
+  const [ledgerDetailOpen, setLedgerDetailOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [notice, setNotice] = useState("");
 
   // Secondary filtering states (only shown when user enters advanced ledger/folio views)
   const [region, setRegion] = useState<RegionScope>("all");
@@ -91,7 +97,7 @@ export const App: React.FC = () => {
   const [liveRecords, setLiveRecords] = useState<IntelligenceRecord[] | null>(null);
   const [localPreviewRecords, setLocalPreviewRecords] = useState<IntelligenceRecord[]>(PREVIEW_RECORDS);
   const [topics, setTopics] = useState<string[]>(DEFAULT_TOPICS);
-  const [counts, setCounts] = useState({ all: PREVIEW_RECORDS.length, cn: 3, global: 4 });
+  const [counts, setCounts] = useState({ all: 0, cn: 0, global: 0 });
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
   const [selectedId, setSelectedId] = useState<string>("paper-longcite-v2");
@@ -99,65 +105,61 @@ export const App: React.FC = () => {
 
   // Live update progress & section confirmation modal
   const [jobProgress, setJobProgress] = useState<CollectJobProgress | null>(null);
+  const [collecting, setCollecting] = useState(false);
   const [pendingConfirmSection, setPendingConfirmSection] = useState<ContentSection | null>(null);
-  const [obsidianSyncMsg, setObsidianSyncMsg] = useState<string>("");
 
   // Settings & GitHub Auto-Updater
   const [modalTab, setModalTab] = useState<SettingsModalTab | null>(null);
+  const [healthIsTrial, setHealthIsTrial] = useState(false);
   const [appVersion, setAppVersion] = useState("1.0.0");
-  const [schedules, setSchedules] = useState<ScheduleRule[]>(PREVIEW_SCHEDULES);
+  const [schedules, setSchedules] = useState<ScheduleRule[]>([]);
   const [settings, setSettings] = useState<SystemSettingsView>(() => createDefaultSettings());
   const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus>(() => createDefaultUpdaterStatus());
   const [showPreviewWhenEmptyDb, setShowPreviewWhenEmptyDb] = useState(false);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("pv_theme", theme);
+    saveViewPreference("pv_theme", theme);
   }, [theme]);
 
   useEffect(() => {
-    localStorage.setItem("pv_layout_v2", layout);
+    saveViewPreference("pv_layout_v2", layout);
   }, [layout]);
 
   const refreshFromBackend = useCallback(async (): Promise<boolean> => {
     const health = await checkBackendHealth();
+    setNotice("");
     setBackendOnline(health.online);
     if (!health.online) {
       setLiveRecords(null);
+      setSchedules([]);
       return false;
     }
     if (typeof window !== "undefined") {
       window.__PROOFVAULT_APP_READY__ = true;
     }
     setAppVersion(health.version);
+    setHealthIsTrial(health.releaseChannel === "trial");
     setBootingEngine(false);
-    try {
-      const [projRes, schedRes, setRes, updRes] = await Promise.all([
-        fetchProjects({
-          region: "all",
-          topic: "全部课题",
-          q: "",
-          onlyActive: false,
-          sort: sortBy
-        }),
-        fetchSchedules().catch(() => PREVIEW_SCHEDULES),
-        fetchSettings().catch(() => settings),
-        fetchUpdaterStatus(health.version)
-      ]);
-      setLiveRecords(projRes.items);
-      setCounts(projRes.counts);
-      if (projRes.topics?.length) {
-        setTopics(projRes.topics.includes("全部课题") ? projRes.topics : ["全部课题", ...projRes.topics]);
-      }
-      setSchedules(schedRes);
-      setSettings(setRes);
-      setUpdaterStatus(updRes ?? createDefaultUpdaterStatus(setRes, health.version));
+    const [projects, rules, prefs, updater] = await Promise.allSettled([
+      fetchProjects({ region: "all", topic: "全部课题", q: "", onlyActive: false, sort: "updated" }),
+      fetchSchedules(), fetchSettings(), fetchUpdaterStatus(health.version)
+    ]);
+    if (projects.status === "fulfilled") {
+      const { items, counts, topics } = projects.value;
+      setLiveRecords(items);
+      setCounts(counts);
+      setTopics(["全部课题", ...topics.filter(topic => topic !== "全部课题")]);
       setRefreshTrigger(n => n + 1);
-    } catch {
-      // keep existing view on transient error
+    }
+    if (rules.status === "fulfilled") setSchedules(rules.value);
+    if (prefs.status === "fulfilled") setSettings(prefs.value);
+    if (updater.status === "fulfilled" && updater.value) setUpdaterStatus(updater.value);
+    if ([projects, rules, prefs].some(result => result.status === "rejected")) {
+      setNotice("部分数据读取失败。点击右上角本地引擎状态可以重试。");
     }
     return true;
-  }, [sortBy]);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -182,8 +184,8 @@ export const App: React.FC = () => {
   }, [refreshFromBackend]);
 
   const liveDbIsEmpty = backendOnline && liveRecords !== null && counts.all === 0;
-  const usingSampleData = !backendOnline || liveRecords === null || (liveDbIsEmpty && showPreviewWhenEmptyDb);
-  const allPool = !usingSampleData && liveRecords !== null ? liveRecords : localPreviewRecords;
+  const usingSampleData = (!bootingEngine && !backendOnline) || (liveDbIsEmpty && showPreviewWhenEmptyDb);
+  const allPool = usingSampleData ? localPreviewRecords : (liveRecords ?? []);
 
   const displayedRecords = useMemo(() => {
     const list = allPool.filter(r => {
@@ -195,6 +197,9 @@ export const App: React.FC = () => {
         const hay = [
           r.name,
           r.subtitle,
+          r.topic,
+          r.github.url,
+          ...r.sources.map(source => source.url),
           r.summary,
           r.award.event,
           r.award.tier,
@@ -211,7 +216,7 @@ export const App: React.FC = () => {
     return [...list].sort((a, b) => {
       if (sortBy === "stars") return b.github.stars - a.github.stars;
       if (sortBy === "year") return b.award.year.localeCompare(a.award.year);
-      return 0;
+      return (b.updatedAt || b.createdAt || "").localeCompare(a.updatedAt || a.createdAt || "");
     });
   }, [allPool, region, selectedTopic, onlyActive, filterQuery, sortBy]);
 
@@ -235,14 +240,10 @@ export const App: React.FC = () => {
   };
 
   const handleSaveNotes = async (id: string, notes: string) => {
-    if (backendOnline) {
-      try {
-        const updated = await patchProjectCuration(id, { notes });
-        setLiveRecords(prev => (prev ? prev.map(r => (r.id === id ? updated : r)) : prev));
-        return;
-      } catch {
-        // fallback locally
-      }
+    if (!usingSampleData) {
+      const updated = await patchProjectCuration(id, { notes });
+      setLiveRecords(prev => prev?.map(r => (r.id === id ? updated : r)) ?? null);
+      return;
     }
     setLocalPreviewRecords(prev =>
       prev.map(r =>
@@ -261,7 +262,11 @@ export const App: React.FC = () => {
     );
   };
 
-  const executeSectionUpdate = async (targetSection: ContentSection, customTopic = "") => {
+  const executeSectionUpdate = async (
+    targetSection: ContentSection,
+    customTopic = "",
+    generationRegion: RegionScope = settings.defaultRegionScope
+  ) => {
     const sectionName =
       targetSection === "papers"
         ? "前沿论文与版本迭代"
@@ -282,6 +287,8 @@ export const App: React.FC = () => {
         : "每日精选内容更新");
 
     if (backendOnline) {
+      if (collecting) return;
+      setCollecting(true);
       try {
         setJobProgress({
           jobId: "starting",
@@ -297,9 +304,9 @@ export const App: React.FC = () => {
         await startCollectJob(
           {
             mode: customTopic.trim() ? "topic" : "radar",
-            region: settings.defaultRegionScope,
+            region: generationRegion,
             query: queryText,
-            maxItems: 8,
+            maxItems: settings.defaultUpdateMaxItems,
             section: targetSection,
             sections: targetSection === "all" ? settings.enabledSections : [targetSection],
             language: settings.outputLanguage
@@ -307,11 +314,13 @@ export const App: React.FC = () => {
           ev => setJobProgress(ev)
         );
         await refreshFromBackend();
-        if (settings.obsidianEnabled && settings.obsidianVaultPath) {
-          await handleSyncObsidian();
-        }
         return;
       } catch (err) {
+        if (err instanceof CollectProgressUnavailableError) {
+          setJobProgress(null);
+          setNotice(err.message);
+          return;
+        }
         setJobProgress({
           jobId: "err",
           step: 4,
@@ -324,6 +333,8 @@ export const App: React.FC = () => {
           addedIds: []
         });
         return;
+      } finally {
+        setCollecting(false);
       }
     }
 
@@ -349,23 +360,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSyncObsidian = async (dates?: string[]) => {
-    if (!settings.obsidianVaultPath) {
-      setModalTab("obsidian");
-      return;
-    }
-    try {
-      const res = await syncObsidianVault({
-        vaultPath: settings.obsidianVaultPath,
-        subfolder: settings.obsidianSubfolder,
-        dates
-      });
-      setObsidianSyncMsg(`已同步 ${res.syncedFilesCount} 份文档至 Obsidian`);
-    } catch (err) {
-      setObsidianSyncMsg(err instanceof Error ? err.message : "Obsidian 同步失败");
-    }
-  };
-
   const handleSaveSettings = async (payload: Parameters<typeof updateSettings>[0]) => {
     if (backendOnline) {
       const updated = await updateSettings(payload);
@@ -375,47 +369,36 @@ export const App: React.FC = () => {
         setUpdaterStatus(refreshedUpdater);
       }
     } else {
-      setSettings(prev => ({ ...prev, ...payload } as SystemSettingsView));
+      throw new Error("本地引擎未连接，设置尚未保存。");
     }
   };
 
   const handleChangeLeaderboardInterval = async (minutes: AutoRefreshMinutes) => {
-    setSettings(prev => ({ ...prev, githubLeaderboardAutoMinutes: minutes }));
-    if (backendOnline) {
-      const updated = await updateSettings({ githubLeaderboardAutoMinutes: minutes }).catch(() => null);
-      if (updated) setSettings(updated);
+    try {
+      await handleSaveSettings({ githubLeaderboardAutoMinutes: minutes });
+    } catch {
+      setNotice("刷新频率未保存，请检查本地引擎后重试。");
     }
   };
 
   const nativeShell = isNativeMacShell();
+  const isTrial = healthIsTrial || updaterStatus.releaseChannel === "trial";
   const currentThemeObj = THEME_OPTIONS.find(t => t.id === theme) || THEME_OPTIONS[0];
+  const engineStatusLabel = backendOnline
+    ? `本地引擎就绪 · 实时库 (${counts.all})`
+    : bootingEngine ? "正在启动引擎…" : "离线预览";
 
-  const activeSectionForFixedButton: ContentSection =
-    layout === "papers"
-      ? "papers"
-      : layout === "awards"
-      ? "awards"
-      : layout === "github"
-      ? "github"
-      : "all";
+  const openLedgerProject = (id: string) => {
+    setFilterQuery("");
+    setSelectedTopic("全部课题");
+    setRegion("all");
+    setOnlyActive(false);
+    setSelectedId(id);
+    setLedgerDetailOpen(true);
+    setLayout("ledger");
+  };
 
-  const fixedUpdateText =
-    layout === "papers"
-      ? "更新论文板块"
-      : layout === "awards"
-      ? "更新获奖板块"
-      : layout === "github"
-      ? "更新开源板块"
-      : "更新每日内容";
-
-  const activeEngineShortLabel =
-    settings.aiProviderMode === "rules_only"
-      ? "纯规则 · ¥0"
-      : settings.aiProviderMode === "local_only" || settings.aiProviderMode === "local_primary"
-      ? `本地 ${settings.localLlmModel}`
-      : settings.aiProviderMode === "google_only" || settings.aiProviderMode === "google_primary"
-      ? settings.googleModel
-      : settings.deepseekModel;
+  const ledgerVisible = layout === "ledger" && ledgerDetailOpen;
 
   return (
     <div className="h-screen flex flex-col bg-[var(--pv-bg)] text-[var(--pv-text)] overflow-hidden select-none sm:select-auto">
@@ -429,11 +412,11 @@ export const App: React.FC = () => {
       >
         <div className="macos-no-drag flex items-center gap-2.5">
           <ProofVaultLogo className="w-6 h-6 shrink-0" />
-          <h1 className="text-sm font-bold tracking-tight text-[var(--pv-text)]">
+          <h1 className="text-sm font-bold tracking-tight whitespace-nowrap text-[var(--pv-text)]">
             ProofVault · 证源库
           </h1>
-          <span className="hidden sm:inline-block text-xs text-[var(--pv-text-muted)]">
-            每日科技、开源与论文精选日报
+          <span className={`text-xs text-[var(--pv-text-muted)] ${isTrial ? "" : "hidden sm:inline-block"}`}>
+            {isTrial ? `${appVersion} 试用版` : "每日科技、开源与论文精选日报"}
           </span>
         </div>
 
@@ -442,20 +425,15 @@ export const App: React.FC = () => {
           <button
             type="button"
             onClick={() => refreshFromBackend()}
-            title="点击刷新本地采集引擎状态"
-            className="px-2.5 py-1 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-xs text-[var(--pv-text-muted)] hover:text-[var(--pv-text)] inline-flex items-center gap-1.5 mono tabular"
+            title={`${engineStatusLabel} · 点击刷新`}
+            aria-label={engineStatusLabel}
+            className="shrink-0 px-2.5 py-1 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-xs text-[var(--pv-text-muted)] hover:text-[var(--pv-text)] inline-flex items-center gap-1.5 mono tabular"
           >
             <span
               className="w-1.5 h-1.5 rounded-full inline-block"
               style={{ backgroundColor: backendOnline ? "var(--pv-verified-fg)" : "#D97706" }}
             />
-            <span>
-              {backendOnline
-                ? `本地引擎就绪 · 实时库 (${counts.all})`
-                : bootingEngine
-                ? "正在启动引擎…"
-                : "离线预览"}
-            </span>
+            <span className="hidden sm:inline">{engineStatusLabel}</span>
           </button>
 
           {liveDbIsEmpty ? (
@@ -464,11 +442,11 @@ export const App: React.FC = () => {
               onClick={() => setShowPreviewWhenEmptyDb(v => !v)}
               className="px-2.5 py-1 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-xs text-[var(--pv-link)] font-medium"
             >
-              {showPreviewWhenEmptyDb ? "返回实时空库" : "预览 6 条样本"}
+              {showPreviewWhenEmptyDb ? "返回实时空库" : `预览 ${PREVIEW_RECORDS.length} 条样本`}
             </button>
           ) : null}
 
-          {updaterStatus.updateAvailable ? (
+          {!isTrial && updaterStatus.updateAvailable ? (
             <button
               type="button"
               onClick={() => setModalTab("updater")}
@@ -526,212 +504,37 @@ export const App: React.FC = () => {
             className="px-3 py-1 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-xs font-semibold text-[var(--pv-text)] hover:bg-[var(--pv-surface-subtle)] inline-flex items-center gap-1.5"
           >
             <IconSettings className="w-3.5 h-3.5" />
-            <span>设置</span>
+            <span className="whitespace-nowrap">设置</span>
           </button>
         </div>
       </header>
 
-      {/* ====================================================================
-          ROW 2: Clean Secondary Classification & Per-Section Fixed Update Bar
-         ==================================================================== */}
       <nav
-        aria-label="内容板块与精准分类栏"
-        className="px-5 py-2 bg-[var(--pv-surface-subtle)] border-b border-[var(--pv-border)] flex flex-wrap items-center justify-between gap-2.5 text-xs shrink-0"
+        aria-label="主导航"
+        className="px-3 sm:px-5 py-2 bg-[var(--pv-surface-subtle)] border-b border-[var(--pv-border)] flex flex-wrap items-center gap-1.5 text-xs shrink-0"
       >
-        {/* Left: Core Daily Content + 3 Focused Sections + Secondary More Tools Dropdown */}
-        <div className="flex items-center gap-1.5 flex-wrap">
+        {PRIMARY_NAV.map(({ id, label, icon: Icon }) => (
           <button
+            key={id}
             type="button"
-            onClick={() => setLayout("daily")}
-            className={`px-3 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 transition-colors ${
-              layout === "daily"
+            aria-current={layout === id ? "page" : undefined}
+            onClick={() => {
+              if (id === "ledger") setLedgerDetailOpen(false);
+              setLayout(id);
+            }}
+            className={`px-2.5 sm:px-3 py-2 rounded-lg font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              layout === id
                 ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
                 : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface)] hover:text-[var(--pv-text)]"
             }`}
           >
-            <IconCalendar className="w-3.5 h-3.5" />
-            <span>每日内容</span>
+            <Icon className="w-3.5 h-3.5" />
+            {label}
           </button>
-
-          <button
-            type="button"
-            onClick={() => setLayout("papers")}
-            className={`px-3 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 transition-colors ${
-              layout === "papers"
-                ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
-                : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface)] hover:text-[var(--pv-text)]"
-            }`}
-          >
-            <IconBook className="w-3.5 h-3.5" />
-            <span>论文迭代</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setLayout("awards")}
-            className={`px-3 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 transition-colors ${
-              layout === "awards"
-                ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
-                : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface)] hover:text-[var(--pv-text)]"
-            }`}
-          >
-            <IconAward className="w-3.5 h-3.5" />
-            <span>比赛获奖</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setLayout("github")}
-            className={`px-3 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 transition-colors ${
-              layout === "github"
-                ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
-                : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface)] hover:text-[var(--pv-text)]"
-            }`}
-          >
-            <IconGithub className="w-3.5 h-3.5" />
-            <span>GitHub 开源</span>
-          </button>
-
-          {/* Advanced Views Tucked Cleanly into Secondary Menu */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setMoreMenuOpen(v => !v)}
-              className={`px-3 py-1.5 rounded-lg font-medium inline-flex items-center gap-1 transition-colors ${
-                layout === "leaderboard" || layout === "ledger" || layout === "folio"
-                  ? "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)] font-semibold"
-                  : "text-[var(--pv-text-muted)] hover:bg-[var(--pv-surface)] hover:text-[var(--pv-text)]"
-              }`}
-            >
-              <span>
-                {layout === "leaderboard"
-                  ? "更多：GitHub 实时榜"
-                  : layout === "ledger"
-                  ? "更多：深度对账台"
-                  : layout === "folio"
-                  ? "更多：双列档案册"
-                  : "更多分类与工具"}
-              </span>
-              <IconChevronDown className="w-3.5 h-3.5" />
-            </button>
-
-            {moreMenuOpen ? (
-              <div className="absolute left-0 mt-1.5 w-52 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] p-1.5 z-40 space-y-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLayout("leaderboard");
-                    setMoreMenuOpen(false);
-                  }}
-                  className="w-full px-3 py-2 rounded-lg text-left hover:bg-[var(--pv-surface-subtle)] text-[var(--pv-text)] font-medium"
-                >
-                  GitHub 实时星标排行榜
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLayout("ledger");
-                    setMoreMenuOpen(false);
-                  }}
-                  className="w-full px-3 py-2 rounded-lg text-left hover:bg-[var(--pv-surface-subtle)] text-[var(--pv-text)] font-medium"
-                >
-                  历史全库检索与对账台
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLayout("folio");
-                    setMoreMenuOpen(false);
-                  }}
-                  className="w-full px-3 py-2 rounded-lg text-left hover:bg-[var(--pv-surface-subtle)] text-[var(--pv-text)] font-medium"
-                >
-                  双列卡片档案册
-                </button>
-                <div className="border-t border-[var(--pv-border)] my-1" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    setModalTab("schedules");
-                  }}
-                  className="w-full px-3 py-2 rounded-lg text-left hover:bg-[var(--pv-surface-subtle)] text-[var(--pv-text-secondary)]"
-                >
-                  手工补录链接与定时规则…
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    setModalTab("obsidian");
-                  }}
-                  className="w-full px-3 py-2 rounded-lg text-left hover:bg-[var(--pv-surface-subtle)] text-[var(--pv-text-secondary)]"
-                >
-                  连接 Obsidian 知识库…
-                </button>
-              </div>
-            ) : null}
-          </div>
-        </div>
-
-        {/* Right: Quick Preference Indicators + Fixed Section Update Button */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setModalTab("content")}
-            title="点击修改生成范围与文字语言"
-            className="px-2.5 py-1 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)] inline-flex items-center gap-1.5"
-          >
-            <IconGlobe className="w-3.5 h-3.5" />
-            <span>
-              {settings.defaultRegionScope === "cn"
-                ? "仅国内"
-                : settings.defaultRegionScope === "global"
-                ? "仅海外"
-                : "全球"}
-              {" · "}
-              {settings.outputLanguage === "zh"
-                ? "中文"
-                : settings.outputLanguage === "en"
-                ? "English"
-                : "原语言"}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setModalTab("models")}
-            title="点击切换 DeepSeek / Gemini 版本或本地部署模型"
-            className="px-2.5 py-1 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)] inline-flex items-center gap-1.5 mono"
-          >
-            <IconCpu className="w-3.5 h-3.5" />
-            <span>{activeEngineShortLabel}</span>
-          </button>
-
-          {settings.obsidianEnabled && settings.obsidianVaultPath ? (
-            <button
-              type="button"
-              onClick={() => handleSyncObsidian()}
-              title={`已连接 Obsidian: ${settings.obsidianVaultPath}`}
-              className="px-2.5 py-1 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)] inline-flex items-center gap-1"
-            >
-              <IconFolder className="w-3.5 h-3.5" />
-              <span>Obsidian</span>
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={() => handleRequestSectionUpdate(activeSectionForFixedButton)}
-            className="px-3 py-1.5 rounded-lg bg-[var(--pv-primary)] hover:bg-[var(--pv-primary-hover)] text-[var(--pv-primary-fg)] font-semibold inline-flex items-center gap-1.5 transition-colors"
-          >
-            <IconRefresh />
-            <span>{fixedUpdateText}</span>
-          </button>
-        </div>
+        ))}
       </nav>
 
-      {/* Secondary Search Strip ONLY when inside Advanced Ledger/Folio Views */}
-      {layout === "ledger" || layout === "folio" ? (
+      {ledgerVisible || layout === "folio" ? (
         <div className="px-5 py-2 bg-[var(--pv-bg-elevated)] border-b border-[var(--pv-border)] flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
           <div className="flex items-center gap-1.5 flex-wrap">
             {(["all", "cn", "global"] as const).map(r => (
@@ -801,6 +604,12 @@ export const App: React.FC = () => {
         </div>
       ) : null}
 
+      {notice && (
+        <div role="alert" className="px-5 py-2 text-xs bg-[var(--pv-surface)] flex justify-between">
+          {notice}<button onClick={() => setNotice("")}>关闭提示</button>
+        </div>
+      )}
+
       {/* Quiet Progress Strip During Active Update */}
       {jobProgress ? (
         <div className="px-5 py-2 bg-[var(--pv-primary-soft)] border-b border-[var(--pv-border)] flex items-center justify-between gap-3 text-xs shrink-0">
@@ -820,89 +629,122 @@ export const App: React.FC = () => {
         </div>
       ) : null}
 
-      {/* Main Content Area: Calm Editorial Daily Content by Default */}
-      {layout === "daily" || layout === "papers" || layout === "awards" || layout === "github" ? (
+      {layout === "daily" ? (
         <DailyContentView
-          sectionFilter={
-            layout === "papers"
-              ? "papers"
-              : layout === "awards"
-              ? "awards"
-              : layout === "github"
-              ? "github"
-              : "all"
-          }
+          key={usingSampleData ? "preview" : "live"}
+          sectionFilter={dailySection}
+          onSectionChange={setDailySection}
+          viewRegion={dailyViewRegion}
+          onViewRegionChange={setDailyViewRegion}
           records={allPool}
-          backendOnline={backendOnline}
+          backendOnline={backendOnline && !usingSampleData}
           settings={settings}
+          collecting={collecting}
           onRequestSectionUpdate={handleRequestSectionUpdate}
-          onSyncObsidian={handleSyncObsidian}
-          obsidianSyncMsg={obsidianSyncMsg}
+          onOpenGenerationSettings={() => setModalTab("content")}
+          onQuickSearch={query => {
+            setSearchSeed(query);
+            setLedgerDetailOpen(false);
+            setLayout("ledger");
+          }}
+          modelControl={
+            <QuickModelSelect
+              settings={settings}
+              backendOnline={backendOnline}
+              onSave={handleSaveSettings}
+              onOpenSettings={() => setModalTab("models")}
+            />
+          }
           refreshTrigger={refreshTrigger}
         />
       ) : layout === "ledger" ? (
-        <AuditLedgerView
-          records={displayedRecords}
-          selectedId={selectedId}
-          onSelect={setSelectedId}
-          compareIds={compareIds}
-          onToggleCompare={handleToggleCompare}
-          onSaveNotes={handleSaveNotes}
-          backendOnline={backendOnline && !usingSampleData}
-          onOpenGlobalAudit={() => setLayout("daily")}
-        />
+        <>
+          <div className={ledgerVisible ? "hidden" : "contents"}>
+            <LiveSearchView
+              initialQuery={searchSeed}
+              backendOnline={backendOnline}
+              onOpenProject={openLedgerProject}
+              onImported={async () => {
+                setShowPreviewWhenEmptyDb(false);
+                await refreshFromBackend();
+              }}
+            />
+          </div>
+          {ledgerVisible && (
+            <>
+              <div className="px-5 py-2 border-b border-[var(--pv-border)] bg-[var(--pv-bg-elevated)] text-xs">
+                <button
+                  type="button"
+                  onClick={() => setLedgerDetailOpen(false)}
+                  className="text-[var(--pv-link)] hover:underline font-semibold"
+                >
+                  ← 返回搜索结果
+                </button>
+              </div>
+              <AuditLedgerView
+                records={displayedRecords}
+                selectedId={selectedId}
+                onSelect={setSelectedId}
+                compareIds={compareIds}
+                onToggleCompare={handleToggleCompare}
+                onSaveNotes={handleSaveNotes}
+                backendOnline={backendOnline && !usingSampleData}
+                onOpenGlobalAudit={() => setLayout("audit")}
+              />
+            </>
+          )}
+        </>
       ) : layout === "folio" ? (
         <ArchivalFolioView
           records={displayedRecords}
-          onSelectToLedger={id => {
-            setSelectedId(id);
-            setLayout("ledger");
-          }}
+          onSelectToLedger={openLedgerProject}
           compareIds={compareIds}
           onToggleCompare={handleToggleCompare}
         />
+      ) : layout === "audit" ? (
+        <RunAuditView backendOnline={backendOnline} />
       ) : (
         <GithubLeaderboardView
           records={allPool}
           backendOnline={backendOnline}
           autoRefreshMinutes={settings.githubLeaderboardAutoMinutes}
           onChangeAutoRefresh={handleChangeLeaderboardInterval}
-          onDeepDiveRepo={repoUrl => {
-            createManualProject({ url: repoUrl, region: "global", topic: "GitHub 开源" })
-              .then(() => refreshFromBackend())
-              .catch(() => null);
-            setLayout("github");
+          onDeepDiveRepo={async repoUrl => {
+            if (!backendOnline) throw new Error("连接本地引擎后可抓取并保存仓库。");
+            const project = await createManualProject({ url: repoUrl, region: "global", topic: "GitHub 开源" });
+            setShowPreviewWhenEmptyDb(false);
+            await refreshFromBackend();
+            openLedgerProject(project.id);
           }}
         />
       )}
 
-      {layout === "ledger" || layout === "folio" ? (
+      {ledgerVisible || layout === "folio" ? (
         <ComparisonTray
           comparedRecords={comparedRecords}
           onRemove={handleToggleCompare}
           onClear={() => setCompareIds([])}
           onExport={fmt =>
-            exportRecordsFile(comparedRecords, fmt, backendOnline, {
+            exportRecordsFile(comparedRecords, fmt, backendOnline && !usingSampleData, {
               language: settings.outputLanguage,
               auditDefaultExpanded: settings.auditDefaultExpanded
-            })
+            }).catch(err => setNotice(`对比导出失败：${err.message}`))
           }
         />
       ) : null}
 
-      {/* Optional Update Confirmation Dialog (can be turned off in Settings!) */}
-      <UpdateConfirmModal
+      {pendingConfirmSection && <UpdateConfirmModal
         openSection={pendingConfirmSection}
         settings={settings}
         onCancel={() => setPendingConfirmSection(null)}
-        onConfirm={async ({ section, customTopicQuery, disableFutureConfirm }) => {
+        onConfirm={async ({ section, customTopicQuery, regionScope, disableFutureConfirm }) => {
           setPendingConfirmSection(null);
           if (disableFutureConfirm) {
             await handleSaveSettings({ confirmBeforeUpdate: false }).catch(() => null);
           }
-          await executeSectionUpdate(section, customTopicQuery);
+          await executeSectionUpdate(section, customTopicQuery, regionScope);
         }}
-      />
+      />}
 
       {/* Unified Settings Modal */}
       <SettingsAndManualModal
@@ -910,40 +752,27 @@ export const App: React.FC = () => {
         onClose={() => setModalTab(null)}
         backendOnline={backendOnline}
         appVersion={appVersion}
+        isTrial={isTrial}
         schedules={schedules}
         onToggleSchedule={async (id, enabled) => {
-          if (backendOnline) {
-            const updated = await toggleScheduleRule(id, enabled).catch(() => null);
-            if (updated) {
-              setSchedules(prev => prev.map(s => (s.id === id ? updated : s)));
-              return;
-            }
-          }
-          setSchedules(prev => prev.map(s => (s.id === id ? { ...s, enabled } : s)));
+          if (!backendOnline) throw new Error("连接本地引擎后可修改规则。");
+          const updated = await toggleScheduleRule(id, enabled);
+          setSchedules(prev => prev.map(s => s.id === id ? updated : s));
         }}
         onAddSchedule={async rule => {
-          if (backendOnline) {
-            const created = await createScheduleRule(rule).catch(() => null);
-            if (created) {
-              setSchedules(prev => [...prev, created]);
-              return;
-            }
-          }
-          setSchedules(prev => [
-            ...prev,
-            {
-              id: `sched_${Date.now()}`,
-              ...rule,
-              enabled: true,
-              lastRunAt: "尚未执行",
-              nextRunAt: "按 Cron 计划触发"
-            }
-          ]);
+          if (!backendOnline) throw new Error("连接本地引擎后可保存规则。");
+          const created = await createScheduleRule(rule);
+          setSchedules(prev => [...prev, created]);
         }}
-        onRunScheduleNow={rule => {
-          setModalTab(null);
-          setLayout("daily");
-          executeSectionUpdate("all", rule.name);
+        onRunScheduleNow={async rule => {
+          if (!backendOnline) throw new Error("连接本地引擎后可执行规则。");
+          try {
+            await runScheduleNow(rule.id, setJobProgress);
+          } catch (error) {
+            if (error instanceof CollectProgressUnavailableError) setJobProgress(null);
+            throw error;
+          }
+          await refreshFromBackend();
         }}
         onManualSubmit={async payload => {
           if (!backendOnline) {

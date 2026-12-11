@@ -7,8 +7,10 @@ import httpx
 import pytest
 
 from app.provenance_gate import SnapshotStore, iso_utc
+from app.connectors.common import Candidate
+from app.orchestrator import collection
 from app.schemas import CurationPatch, GithubTelemetry, IntelligenceRecord, MetricItem, SourceEvidence
-from test_connectors import REPO, github_metadata, mock_github, notice_bytes
+from test_connectors import COMMIT, REPO, github_metadata, mock_github, notice_bytes
 
 API = "/api/v1"
 PAPER = "https://www.tiaozhanbei.net/fixture-notice.pdf"
@@ -33,7 +35,10 @@ def offline_sources(request):
     if host == "github.com":
         if path == "/trending":
             return httpx.Response(200, html='<article><h2><a href="/encode/fixture">encode/fixture</a></h2></article>')
-        return httpx.Response(200, html=ARTICLE)
+        return httpx.Response(200, html=ARTICLE.replace(
+            "</main>", '<article class="markdown-body"><p>F1: 94.2%.</p></article>'
+            f'<div id="latest-commit"><relative-time datetime="{COMMIT}"></relative-time></div></main>',
+        ))
     if host == "hn.algolia.com":
         return httpx.Response(200, json={"hits": [{"title": "Fixture", "url": REPO, "points": 20, "num_comments": 5}]})
     if host == "devpost.com":
@@ -162,6 +167,17 @@ def test_schedule_run_now_uses_real_pipeline_and_keeps_contract(mock_client):
         assert client.get(f"{API}/schedules").json()["items"][0]["lastRunAt"]
 
 
+def test_legacy_schedule_all_topics_does_not_search_for_the_ui_label(mock_client):
+    with mock_client(offline_sources) as client:
+        for topics, expected in [(["全部课题"], ""), (["全部课题", "Fixture"], "Fixture"), ([], "")]:
+            rule = client.post(f"{API}/schedules", json={
+                "name": "例行采集", "region": "global", "topics": topics, "cronExpr": "30 8 * * *",
+            }).json()
+            job_id = client.post(f"{API}/schedules/{rule['id']}/run-now").json()["jobId"]
+            jobs = client.get(f"{API}/collect/jobs").json()["items"]
+            assert next(job["query"] for job in jobs if job["jobId"] == job_id) == expected
+
+
 def make_source(url, quote, time):
     return SourceEvidence(
         title="Fixture", domain=httpx.URL(url).host, url=url, http_code=200,
@@ -258,6 +274,27 @@ def test_target_rejects_a_paper_that_only_mentions_a_homonym_in_the_abstract(moc
         assert final["status"] == "done"
         record = client.get(f"{API}/projects/{final['addedIds'][0]}").json()
         assert {source["domain"] for source in record["sources"]}.isdisjoint({"arxiv.org", "export.arxiv.org"})
+
+
+def test_target_includes_english_release_and_excludes_similarly_named_repositories(mock_client, monkeypatch):
+    release, other = DOCS + "/notes", DOCS + "/toolkit"
+    monkeypatch.setattr(collection, "discover", lambda *args, **kwargs: [
+        ("global", Candidate(release)), ("global", Candidate(other)),
+    ])
+
+    def handler(request):
+        if str(request.url) == release:
+            return httpx.Response(200, html="<h1>Fixture release notes</h1><p>This release adds a new parser.</p>")
+        if str(request.url) == other:
+            return httpx.Response(200, html="<h1>Parser toolkit</h1><p>Source lives at encode/fixture-tools.</p>")
+        return offline_sources(request)
+
+    with mock_client(handler) as client:
+        result = collect(client, "target", "global", REPO, max_items=1)
+        project = client.get(f"{API}/projects/{result['addedIds'][0]}").json()
+        urls = {source["url"] for source in project["sources"]}
+        assert release in urls
+        assert other not in urls
 
 
 def test_duplicate_metric_from_a_second_source_keeps_one_ref_and_both_sources(repository):

@@ -96,6 +96,18 @@ def test_verify_links_distinguishes_status_body_and_local_missing_snapshot(
     assert report["aliveCount"] + report["deadCount"] == 2
 
 
+def test_link_check_counts_readable_audit_snapshot_when_project_copy_is_missing(mock_client, seeded, data_dir):
+    record, _ = seeded
+    source = record.sources[0]
+    (data_dir / source.snapshot_path).unlink()
+    SnapshotStore(data_dir).save_snapshot(source.url, "Saved audit response", raw=True)
+    with mock_client(lambda _: httpx.Response(410)) as client:
+        report = client.post(f"{API}/projects/{record.id}/verify-links").json()
+        displayed = client.get(f"{API}/snapshots/raw", params={"url": source.url}).json()
+    assert report["results"][0]["hasLocalSnapshot"]
+    assert displayed["latestText"] == "Saved audit response"
+
+
 @pytest.mark.parametrize("file_format", ["markdown", "csv", "json"])
 def test_export_multi_project_twelve_sources_preserves_anchors_unicode_and_order(
     client, repository, domestic_record, seeded, file_format,
@@ -111,11 +123,14 @@ def test_export_multi_project_twelve_sources_preserves_anchors_unicode_and_order
         award=domestic_record.award, sources=refs, summary="页面与报告均附原文锚点。",
     )
     repository.upsert_project(third, captures={source.url: source.quote for source in refs})
+    note = "=笔记, 多行\n第二行"
+    client.patch(f"{API}/projects/{third.id}/curation", json={"notes": note}).raise_for_status()
     response = client.post(f"{API}/export", json={"projectIds": [third.id, "docshield"], "format": file_format})
     assert response.status_code == 200
     content = response.json()["content"]
     if file_format == "markdown":
         assert response.json()["filename"].endswith(".md")
+        assert "研读批注\n\n    =笔记, 多行\n    第二行" in content
         assert "| --- |" not in content and "<details>" in content
         assert "中文 · 来源 10" in content and "  > " + refs[9].quote in content
         assert "document%281%29.pdf#page=12)" in content
@@ -126,9 +141,11 @@ def test_export_multi_project_twelve_sources_preserves_anchors_unicode_and_order
         assert len(rows) == 14 and rows[0]["项目名称"] == "'=公式风险测试"
         assert [row["来源链接"] for row in rows[:12]] == [source.url for source in refs]
         assert rows[11]["原文引文"] == refs[11].quote
+        assert all(row["研读批注"] == "'" + note for row in rows[:12])
     else:
         records = json.loads(content)
         assert [record["id"] for record in records] == [third.id, "docshield"]
+        assert records[0]["curation"]["notes"] == note
         assert records[0]["sources"][11]["url"] == refs[11].url
         assert records[0]["sources"][11]["snapshotPath"] == refs[11].snapshot_path
         assert records[1]["metrics"][0]["refIdx"] == 0

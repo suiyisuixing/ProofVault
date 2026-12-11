@@ -8,7 +8,7 @@ from app.schemas import HealthResponse
 router = APIRouter()
 
 
-@router.get("/health")
+@router.get("/health", response_model_exclude_none=True)
 def health(repository: Repo, settings: SettingsDep, request: Request, response: Response) -> HealthResponse:
     if launch_id := os.environ.get("PROOFVAULT_LAUNCH_ID"):
         response.headers["X-ProofVault-Launch-ID"] = launch_id
@@ -16,6 +16,7 @@ def health(repository: Repo, settings: SettingsDep, request: Request, response: 
     config = settings.read()
     return HealthResponse(
         version=request.app.version,
+        release_channel="trial" if request.app.state.updater.release_channel == "trial" else None,
         db_projects_count=project_count,
         active_schedules_count=schedule_count,
         llm_configured=config.llm_configured,

@@ -62,8 +62,8 @@ CATALOG = ModelCatalog(
     deepseek=[
         deepseek("deepseek-flash", "DeepSeek V4.1 Flash", rate("非高峰", 0.15, 0.6, 0.003)),
         deepseek("deepseek-v4-pro", "DeepSeek V4 Pro", rate("非高峰", 0.66, 1.98, 0.022)),
-        CatalogModel(id="deepseek-reasoner", name="DeepSeek Reasoner", api_model="deepseek-reasoner",
-                     prices=[], source_url=DEEPSEEK_PRICING, note="旧模型名。当前官方价目表无独立费率。"),
+        CatalogModel(id="deepseek-reasoner", name="DeepSeek Reasoner", api_model="deepseek-flash",
+                     prices=[], source_url=DEEPSEEK_PRICING, note="旧模型名。官方接口请求 deepseek-flash 的思考模式。"),
     ],
     google=[
         google("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", rate("标准", 0.30, 2.50, 0.03)),

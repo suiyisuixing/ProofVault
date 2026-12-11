@@ -2,7 +2,13 @@ import base64
 import json
 import re
 import tomllib
+from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from itertools import zip_longest
+from threading import Lock
+from time import monotonic
 from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
@@ -46,45 +52,81 @@ def github_site_urls(document: FetchedDocument, *, trending: bool, limit: int) -
     return list(repos.values())
 
 
-def discover_github(fetcher: PublicFetcher, query: str, limit: int, token: str, *, radar: bool) -> list[Candidate]:
-    trending = "https://github.com/trending?since=daily"
-    if radar:
-        try:
-            if hits := github_site_urls(fetcher.get(trending), trending=True, limit=limit):
-                return hits
-        except FetchError:
-            pass
-    search = f"{query} stars:>20".strip()
-    url = query_url(f"{GITHUB_API}/search/repositories", q=search, sort="updated" if radar else "stars", per_page=limit)
-    try:
-        document, data = read_json(fetcher, url, token=token)
-        if urlsplit(document.url).hostname != "api.github.com":
-            raise FetchError("GitHub 搜索 API 来源不匹配")
-        if isinstance(data, dict) and isinstance(data.get("items"), list):
-            return [
-                Candidate(link, str(row.get("full_name", "")))
-                for row in data["items"][:limit]
-                if isinstance(row, dict) and not row.get("private")
-                and isinstance(row.get("html_url"), str)
-                and (link := valid_link(row["html_url"]))
-                and (ref := repo_identity(link)) and ref[0] == "github.com"
-            ]
-    except FetchError:
-        pass
-    site = query_url("https://github.com/search", q=search, type="repositories")
-    for url, is_trending in ((site, False), (trending, True)):
-        if radar and is_trending:
+def github_search(fetcher: PublicFetcher, query: str, limit: int, token: str, *, sort: str) -> list[Candidate]:
+    url = query_url(f"{GITHUB_API}/search/repositories", q=query, sort=sort, per_page=limit)
+    response = api_object(fetcher, url, token)
+    if response is None:
+        return []
+    document, data = response
+    rows = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return []
+    candidates = []
+    for row in rows[:limit]:
+        if not isinstance(row, dict) or row.get("private") or row.get("visibility") not in (None, "public"):
             continue
+        url = valid_link(row["html_url"]) if isinstance(row.get("html_url"), str) else ""
+        ref = repo_identity(url) if url else None
+        if ref is None or ref[0] != "github.com" or not url.startswith("https://github.com/"):
+            continue
+        name = "/".join(ref[1:])
+        if isinstance(row.get("full_name"), str) and row["full_name"].casefold() != name.casefold():
+            continue
+        metadata = {key: row[key] for key in (
+            "full_name", "html_url", "stargazers_count", "forks_count", "open_issues_count",
+            "license", "language", "description", "pushed_at", "topics",
+        ) if key in row}
+        if isinstance(metadata.get("license"), dict):
+            metadata["license"] = metadata["license"].get("spdx_id")
+        proof = capture(document, f"{name} · GitHub Search 仓库元数据",
+                        json.dumps(metadata, ensure_ascii=False), api=True)
+        candidates.append(Candidate(url, name, proof, repo_metadata=metadata))
+    return candidates
+
+
+def discover_github(
+    fetcher: PublicFetcher, query: str, limit: int, token: str, *, radar: bool, expanded: bool = False,
+) -> list[Candidate]:
+    trending = "https://github.com/trending?since=daily"
+    search = f"{query} stars:>20".strip()
+
+    def page(url: str, is_trending: bool) -> list[Candidate]:
         try:
             hits = github_site_urls(fetcher.get(url), trending=is_trending, limit=limit)
         except FetchError:
-            continue
-        if is_trending and query and not radar:
+            return []
+        if is_trending and query:
             terms = [term.casefold() for term in re.findall(r"[\w-]{2,}", query)]
             hits = [hit for hit in hits if any(term in hit.title.casefold() for term in terms)]
-        if hits:
+        return hits
+
+    if expanded:
+        active_since = (datetime.now(UTC).date() - timedelta(days=30)).isoformat()
+        recent = f"{search} pushed:>={active_since}"
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            searches = [
+                workers.submit(github_search, fetcher, search, limit, token, sort="stars"),
+                workers.submit(github_search, fetcher, recent, limit, token, sort="updated"),
+                workers.submit(page, trending, True),
+                workers.submit(page, "https://github.com/trending?since=weekly", True),
+            ]
+            sources = [work.result() for work in searches]
+        api_repos = {item.url.casefold(): item for group in sources[:2] for item in group}
+        candidates = {}
+        for row in zip_longest(*sources):
+            for hit in row:
+                if hit:
+                    key = hit.url.casefold()
+                    candidates.setdefault(key, api_repos.get(key, hit))
+        if candidates:
+            return list(candidates.values())[:limit]
+    else:
+        if radar and not query and (hits := page(trending, True)):
             return hits
-    return []
+        if hits := github_search(fetcher, search, limit, token, sort="updated" if radar else "stars"):
+            return hits
+    site = query_url("https://github.com/search", q=search, type="repositories")
+    return page(site, False) or page(trending, True)
 
 
 def api_object(fetcher: PublicFetcher, url: str, token: str) -> tuple[FetchedDocument, object] | None:
@@ -182,8 +224,82 @@ def site_repo_details(document: FetchedDocument, identity: tuple[str, str, str])
     )
 
 
+class RepositoryPageCache:
+    """Reuse a recent verified public repository page across collection runs."""
+
+    def __init__(self, ttl: float = 900, max_entries: int = 48):
+        self.entries: OrderedDict[str, tuple[float, FetchedDocument]] = OrderedDict()
+        self.pending: dict[str, Future[FetchedDocument]] = {}
+        self.ttl = ttl
+        self.max_entries = max_entries
+        self.lock = Lock()
+
+    def read(self, fetcher: PublicFetcher, url: str) -> FetchedDocument:
+        with self.lock:
+            cached = self.entries.get(url)
+            if cached and cached[0] > monotonic():
+                self.entries.move_to_end(url)
+                return cached[1]
+            self.entries.pop(url, None)
+            existing = self.pending.get(url)
+            pending: Future[FetchedDocument] = existing if existing else Future()
+            self.pending[url] = pending
+        if existing:
+            return existing.result()
+        try:
+            document = fetcher.get(url)
+            if repo_identity(document.url) == repo_identity(url) and len(document.body) <= 2 * 1024 * 1024:
+                with self.lock:
+                    self.entries[url] = monotonic() + self.ttl, document
+                    self.entries.move_to_end(url)
+                    while len(self.entries) > self.max_entries:
+                        self.entries.popitem(last=False)
+            pending.set_result(document)
+            return document
+        except BaseException as error:
+            pending.set_exception(error)
+            raise
+        finally:
+            with self.lock:
+                self.pending.pop(url, None)
+
+
+def search_repo_details(candidate: Candidate, document: FetchedDocument) -> RepoDetails | None:
+    row = candidate.repo_metadata
+    identity = repo_identity(candidate.url)
+    if row is None or identity is None or repo_identity(document.url) != identity:
+        return None
+    counts = [row.get(key) for key in ("stargazers_count", "forks_count", "open_issues_count")]
+    if not all(type(value) is int and 0 <= value < 2**63 for value in counts):
+        return None
+    # pushed_at describes repository activity, not the last default-branch commit.
+    site = site_repo_details(document, identity)
+    if site is None:
+        try:
+            page = extract_page(document)
+            text = "\n\n".join(part for part in (page.description, page.text) if part)
+            site = RepoDetails(GithubTelemetry(), [capture(document, candidate.title, text)], page.description or page.text)
+        except FetchError:
+            return None
+    if candidate.support is None:
+        return None
+    license_name = row.get("license")
+    language = row.get("language")
+    telemetry = GithubTelemetry(
+        has_repo=True, repo=candidate.title, url=candidate.url, stars=counts[0], forks=counts[1], issues=counts[2],
+        license=license_name if isinstance(license_name, str) and license_name != "NOASSERTION" else "",
+        stack=[language] if isinstance(language, str) and language else [],
+        last_commit_iso=site.telemetry.last_commit_iso, stars_delta=STAR_PLACEHOLDER,
+        vitality_note="尚未核验最近提交时间",
+    )
+    description = row.get("description")
+    return RepoDetails(telemetry, [*site.evidence, candidate.support],
+                       description if isinstance(description, str) and description else site.summary)
+
+
 def enrich_repo(
-    fetcher: PublicFetcher, settings: Settings, url: str, *, site_document: FetchedDocument | None = None
+    fetcher: PublicFetcher, settings: Settings, url: str, *,
+    site_document: FetchedDocument | None = None, deep: bool = True,
 ) -> RepoDetails | None:
     identity = repo_identity(url)
     if identity is None:
@@ -218,7 +334,7 @@ def enrich_repo(
         except FetchError:
             pass
 
-    if provider == "github.com":
+    if provider == "github.com" and deep:
         languages = api_object(fetcher, f"{api_url}/languages", token)
         if languages and isinstance(languages[1], dict):
             document, data = languages

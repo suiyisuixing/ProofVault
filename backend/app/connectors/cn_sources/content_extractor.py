@@ -7,6 +7,7 @@ from bs4 import BeautifulSoup
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
+from app.award_evidence import CN_PRIZE, UNCONFIRMED, award_columns
 from app.connectors.common import Article, capture, raw_metrics, valid_link
 from app.connectors.cn_sources.portal import check_portal_home
 from app.fetching import FetchError, FetchedDocument
@@ -140,10 +141,57 @@ def extract_notice(document: FetchedDocument, query: str, limit: int = 5) -> lis
         raise FetchError("无法定位来源 PDF 的可引用原文") from None
 
 
+def html_award_rows(document: FetchedDocument, query: str, limit: int = 5) -> list[Article]:
+    soup = BeautifulSoup(document.body, "html.parser", from_encoding=document.encoding)
+    title = normalize_text(soup.title.get_text(" ", strip=True)) if soup.title else ""
+    if not re.search(r"获奖|奖项|授奖|评审结果", title) or UNCONFIRMED.search(title):
+        return []
+    if re.search(r"拟获奖|拟授奖|拟评为", soup.get_text(" ", strip=True)):
+        return []
+    event = EVENT_NAME.search(title)
+    year = YEAR.search(title)
+    terms = terms_for(query)
+    articles = []
+    for table in soup.find_all("table"):
+        columns = None
+        header: list[str] = []
+        for tr in table.select("tr"):
+            if tr.find_parent("table") is not table:
+                continue
+            cells = tr.find_all(["th", "td"], recursive=False)
+            row = [normalize_text(cell.get_text(" ", strip=True)) for cell in cells]
+            if indices := award_columns(row):
+                columns, header = indices, row
+                continue
+            if not columns or len(row) != len(header):
+                continue
+            if any(cell.get("colspan", "1") != "1" or cell.get("rowspan", "1") != "1"
+                   for cell in cells[:max(columns) + 1]):
+                continue
+            name, prize = (row[index] for index in columns)
+            if not 2 <= len(name) <= 160 or not re.fullmatch(CN_PRIZE, prize):
+                continue
+            line = "\t".join(row)
+            if len(normalize_text(line)) < 10:
+                continue
+            if terms and not any(term in line.casefold() for term in terms):
+                continue
+            proof = capture(document, title, "\n".join((title, "\t".join(header), line)), quote=line)
+            award = AwardInfo(event=event[0] if event else "", short_event=event[0] if event else "",
+                              year=year[1] if year else "", tier=prize)
+            articles.append(Article(name, "", [proof], award=award))
+            if len(articles) == limit:
+                return articles
+    return articles
+
+
 def extract_articles(document: FetchedDocument, query: str = "", *, direct: bool = False) -> list[Article]:
     if document.content_type == "application/pdf" or document.body.startswith(b"%PDF-"):
         rows = extract_notice(document, query)
         if not rows and direct and not query:
             return [clean_web_article(document)]
         return rows
+    if document.content_type in {"text/html", "application/xhtml+xml"} and b"<table" in document.body.lower():
+        if rows := html_award_rows(document, query):
+            return rows
     return [clean_web_article(document)]

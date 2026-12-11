@@ -12,6 +12,7 @@ import {
   UpdaterStatus
 } from "../types/intelligence";
 import {
+  deepseekModelLabel,
   DEEPSEEK_MODEL_VERSIONS,
   GOOGLE_GEMINI_MODEL_VERSIONS,
   LOCAL_LLM_PRESETS
@@ -22,6 +23,7 @@ import {
   describeActiveEngineHost,
   downloadGithubUpdate,
   fetchUpdaterStatus,
+  fetchModelPrices,
   installGithubUpdate,
   probeLocalLlmModels,
   requestNativeChooseDirectory,
@@ -47,10 +49,11 @@ interface Props {
   onClose: () => void;
   backendOnline: boolean;
   appVersion: string;
+  isTrial: boolean;
   schedules: ScheduleRule[];
-  onToggleSchedule: (id: string, enabled: boolean) => void;
-  onAddSchedule: (rule: { name: string; region: RegionScope; topics: string[]; cronExpr: string }) => void;
-  onRunScheduleNow: (rule: ScheduleRule) => void;
+  onToggleSchedule: (id: string, enabled: boolean) => Promise<void>;
+  onAddSchedule: (rule: { name: string; region: RegionScope; topics: string[]; cronExpr: string }) => Promise<void>;
+  onRunScheduleNow: (rule: ScheduleRule) => Promise<void>;
   onManualSubmit: (payload: { url: string; extraUrls: string[]; region: "auto" | "cn" | "global"; topic: string }) => Promise<void>;
   settings: SystemSettingsView;
   onSaveSettings: (payload: SettingsUpdatePayload) => Promise<void>;
@@ -76,6 +79,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
   onClose,
   backendOnline,
   appVersion,
+  isTrial,
   schedules,
   onToggleSchedule,
   onAddSchedule,
@@ -94,6 +98,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
 
   // Tab 1: Daily Content, Scope, Language, Sections & Confirmation Preferences
   const [regionScope, setRegionScope] = useState<RegionScope>(settings.defaultRegionScope);
+  const [updateSize, setUpdateSize] = useState(settings.defaultUpdateMaxItems);
   const [outputLang, setOutputLang] = useState<OutputLanguage>(settings.outputLanguage);
   const [sections, setSections] = useState<ConcreteSection[]>(settings.enabledSections);
   const [confirmBefore, setConfirmBefore] = useState<boolean>(settings.confirmBeforeUpdate);
@@ -101,6 +106,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
   const [contentSavedMsg, setContentSavedMsg] = useState<string>("");
 
   // Tab 2: Multi-Engine, Multi-Version Pricing & Local LLM
+  const [modelPrices, setModelPrices] = useState<Record<string, string>>({});
   const [aiMode, setAiMode] = useState<AiProviderMode>(settings.aiProviderMode);
   const [autoTryVersions, setAutoTryVersions] = useState<boolean>(settings.autoTryModelVersions);
   const [dsBaseUrl, setDsBaseUrl] = useState(settings.deepseekBaseUrl);
@@ -133,12 +139,21 @@ export const SettingsAndManualModal: React.FC<Props> = ({
   const [obsMsg, setObsMsg] = useState<string>("");
   const [obsError, setObsError] = useState<string>("");
   const [obsBusy, setObsBusy] = useState<boolean>(false);
-  const [lastObsidianUri, setLastObsidianUri] = useState<string>("");
+  const [lastSync, setLastSync] = useState<{ destination: string; uri: string } | null>(null);
+  const obsDestination = obsVaultPath.trim()
+    ? `${obsVaultPath.trim().replace(/\/+$/, "")}/${obsSubfolder.trim() || "ProofVault"}`
+    : "";
+  const obsOpenUri = lastSync?.destination === obsDestination
+    ? lastSync.uri
+    : `obsidian://open?path=${encodeURIComponent(obsDestination)}`;
 
   // Tab 4: Schedules & Manual URL Entry
   const [schedName, setSchedName] = useState("每日 08:30 自动生成精选每日内容 (.md)");
   const [schedRegion, setSchedRegion] = useState<RegionScope>("all");
   const [schedCron, setSchedCron] = useState("30 8 * * *");
+  const [scheduleBusy, setScheduleBusy] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [scheduleMessage, setScheduleMessage] = useState("");
   const [manualUrl, setManualUrl] = useState("");
   const [extraUrl, setExtraUrl] = useState("");
   const [manualRegion, setManualRegion] = useState<"auto" | "cn" | "global">("auto");
@@ -157,6 +172,14 @@ export const SettingsAndManualModal: React.FC<Props> = ({
   const mountedRef = useRef(true);
 
   useEffect(() => {
+    if (!openTab || activeTab !== "models" || !backendOnline) return;
+    let cancelled = false;
+    fetchModelPrices().then(prices => { if (!cancelled) setModelPrices(prices); })
+      .catch(() => { if (!cancelled) setModelPrices({}); });
+    return () => { cancelled = true; };
+  }, [openTab, activeTab, backendOnline]);
+
+  useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -168,7 +191,19 @@ export const SettingsAndManualModal: React.FC<Props> = ({
   }, [openTab]);
 
   useEffect(() => {
+    if (!openTab) {
+      setDsKey("");
+      setGgKey("");
+      setLocalKey("");
+      setGhToken("");
+      setContentSavedMsg("");
+      setModelsSavedMsg("");
+      setObsMsg("");
+      setObsError("");
+      return;
+    }
     setRegionScope(settings.defaultRegionScope);
+    setUpdateSize(settings.defaultUpdateMaxItems);
     setOutputLang(settings.outputLanguage);
     setSections(settings.enabledSections);
     setConfirmBefore(settings.confirmBeforeUpdate);
@@ -196,10 +231,10 @@ export const SettingsAndManualModal: React.FC<Props> = ({
     setAutoCheck(settings.autoUpdateCheck);
     setAutoDownload(settings.autoUpdateDownload);
     setBoardAutoMin(settings.githubLeaderboardAutoMinutes);
-  }, [settings]);
+  }, [openTab, settings]);
 
   useEffect(() => {
-    if (!openTab || !backendOnline) return;
+    if (!openTab || !backendOnline || isTrial) return;
     if (updaterStatus.state !== "downloading" && updaterStatus.state !== "checking") return;
     const timer = setInterval(async () => {
       const next = await fetchUpdaterStatus(appVersion);
@@ -208,9 +243,37 @@ export const SettingsAndManualModal: React.FC<Props> = ({
       }
     }, 320);
     return () => clearInterval(timer);
-  }, [openTab, backendOnline, updaterStatus.state, appVersion, onUpdaterStatusChange]);
+  }, [openTab, backendOnline, isTrial, updaterStatus.state, appVersion, onUpdaterStatusChange]);
+
+  useEffect(() => {
+    if (!openTab) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openTab, activeTab, onClose]);
+
+  useEffect(() => { setFormError(""); }, [activeTab, openTab]);
 
   if (!openTab) return null;
+
+  const saveForm = async (action: () => Promise<void>) => {
+    setFormError("");
+    try {
+      await action();
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : "操作失败，请重试。");
+    }
+  };
+
+  const changeRule = async (action: () => Promise<void>, message: string) => {
+    setScheduleBusy(true);
+    setScheduleMessage("");
+    await saveForm(async () => {
+      await action();
+      setScheduleMessage(message);
+    });
+    setScheduleBusy(false);
+  };
 
   const toggleSectionEnabled = (sec: ConcreteSection) => {
     setSections(prev => {
@@ -402,6 +465,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
       onClick={onClose}
       role="dialog"
       aria-modal="true"
+      aria-label="证源库设置"
     >
       <div
         className="w-full max-w-4xl rounded-2xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] overflow-hidden"
@@ -472,8 +536,8 @@ export const SettingsAndManualModal: React.FC<Props> = ({
               }`}
             >
               <IconGithub />
-              <span>GitHub 自动更新</span>
-              {updaterStatus.updateAvailable ? (
+              <span>{isTrial ? "版本信息" : "GitHub 自动更新"}</span>
+              {!isTrial && updaterStatus.updateAvailable ? (
                 <span className="px-1.5 py-0.5 rounded bg-[var(--pv-award-bg)] border border-[var(--pv-award-border)] text-[var(--pv-award-fg)] mono tabular text-[11px] leading-none">
                   v{updaterStatus.latestVersion}
                 </span>
@@ -495,6 +559,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
           {/* ================================================================
               TAB 1: 每日内容范围、统一语言、板块开关与确认交互
              ================================================================ */}
+          {formError && <p role="alert" className="pb-3 text-sm text-[var(--pv-danger-fg)]">{formError}</p>}
           {activeTab === "content" ? (
             <div className="space-y-4">
               {/* 1. Region Scope for .md Generation */}
@@ -527,6 +592,20 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   ))}
                 </div>
               </div>
+
+              <label className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] flex items-center justify-between gap-3">
+                <span className="text-sm font-bold text-[var(--pv-text)]">单次更新篇数上限</span>
+                <select
+                  value={updateSize}
+                  onChange={e => setUpdateSize(Number(e.target.value))}
+                  className="px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text)]"
+                >
+                  {![10, 18, 28].includes(updateSize) && <option value={updateSize}>{updateSize} 篇</option>}
+                  <option value={10}>10 篇</option>
+                  <option value={18}>18 篇</option>
+                  <option value={28}>28 篇</option>
+                </select>
+              </label>
 
               {/* 2. Unified Output Language */}
               <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
@@ -656,18 +735,17 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                 <span className="text-[var(--pv-verified-fg)] font-semibold">{contentSavedMsg}</span>
                 <button
                   type="button"
-                  onClick={async () => {
+                  onClick={() => saveForm(async () => {
                     await onSaveSettings({
                       defaultRegionScope: regionScope,
+                      defaultUpdateMaxItems: updateSize,
                       outputLanguage: outputLang,
                       enabledSections: sections,
                       confirmBeforeUpdate: confirmBefore,
-                      auditDefaultExpanded: auditExpanded,
-                      enableCnSources: regionScope !== "global",
-                      enableGlobalSources: regionScope !== "cn"
+                      auditDefaultExpanded: auditExpanded
                     });
-                    setContentSavedMsg("每日内容生成范围、语言与板块设置已保存！");
-                  }}
+                    setContentSavedMsg("每日内容偏好已保存。");
+                  })}
                   className="px-4 py-2 rounded-xl bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold"
                 >
                   保存每日内容偏好
@@ -726,7 +804,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-bold text-[var(--pv-text)]">DeepSeek 模型版本选择与官方 API 价格</h3>
-                    <p className="text-[var(--pv-text-muted)]">点击卡片切换当前主用版本；勾选框可控制参与自动切换尝试的候选版本。</p>
+                    <p className="text-[var(--pv-text-muted)]">点击卡片选择主用模型，勾选可参与轮换的版本。 <a className="underline" href="https://api-docs.deepseek.com/quick_start/pricing/" target="_blank" rel="noreferrer">DeepSeek 官方价格表</a></p>
                   </div>
                   <span
                     className={`px-2 py-0.5 rounded mono ${
@@ -769,7 +847,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                         </div>
                         <div className="mono text-[11px] text-[var(--pv-link)] font-semibold">{ver.id}</div>
                         <div className="px-2 py-1 rounded bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] mono tabular text-[11px] text-[var(--pv-text)]">
-                          {ver.priceSummary}
+                          {modelPrices[ver.id] || "费率请查阅官方价格表。"}
                         </div>
                         <div className="text-[var(--pv-text-muted)] leading-snug">{ver.description}</div>
                       </div>
@@ -786,6 +864,9 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                       onChange={e => setDsModel(e.target.value)}
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
                     />
+                    {deepseekModelLabel(dsBaseUrl, dsModel) !== dsModel && (
+                      <span className="block text-[var(--pv-text-muted)]">官方接口实际使用 {deepseekModelLabel(dsBaseUrl, dsModel)}</span>
+                    )}
                   </label>
                   <label className="space-y-1">
                     <span className="text-[var(--pv-text-secondary)] font-medium">DeepSeek 接口地址</span>
@@ -816,7 +897,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                     <h3 className="text-sm font-bold text-[var(--pv-text)]">
                       Google Gemini 全系版本选择（含 Pro / Carbon / Neon / Hydrogen / Flash）与官方价格
                     </h3>
-                    <p className="text-[var(--pv-text-muted)]">支持一键切换任意旗舰或省钱版本，自动标注每百万 Token 官方输入/输出定价。</p>
+                    <p className="text-[var(--pv-text-muted)]">价格按文本输入和输出列示。 <a className="underline" href="https://aistudio.google.com/docs/pricing" target="_blank" rel="noreferrer">Google 官方价格表</a></p>
                   </div>
                   <span
                     className={`px-2 py-0.5 rounded mono ${
@@ -859,7 +940,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                         </div>
                         <div className="mono text-[11px] text-[var(--pv-link)] font-semibold">{ver.id}</div>
                         <div className="px-2 py-1 rounded bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] mono tabular text-[11px] text-[var(--pv-text)]">
-                          {ver.priceSummary}
+                          {modelPrices[ver.id] || "费率请查阅官方价格表。"}
                         </div>
                         <div className="text-[var(--pv-text-muted)] leading-snug">{ver.description}</div>
                       </div>
@@ -1054,7 +1135,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={async () => {
+                  onClick={() => saveForm(async () => {
                     await onSaveSettings({
                       aiProviderMode: aiMode,
                       autoTryModelVersions: autoTryVersions,
@@ -1079,7 +1160,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                     setLocalKey("");
                     setGhToken("");
                     setModelsSavedMsg("AI 引擎、版本轮换与本地模型配置已保存！");
-                  }}
+                  })}
                   className="px-4 py-2 rounded-xl bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold"
                 >
                   保存模型与网络配置
@@ -1176,14 +1257,9 @@ export const SettingsAndManualModal: React.FC<Props> = ({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="flex items-center gap-2">
-                    {lastObsidianUri || obsVaultPath ? (
+                    {obsDestination ? (
                       <a
-                        href={
-                          lastObsidianUri ||
-                          `obsidian://open?path=${encodeURIComponent(
-                            `${obsVaultPath.replace(/\/+$/, "")}/${obsSubfolder || "ProofVault"}`
-                          )}`
-                        }
+                        href={obsOpenUri}
                         className="px-3 py-2 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border)] font-semibold text-[var(--pv-link)] hover:underline inline-flex items-center gap-1"
                       >
                         <span>在 Obsidian 中打开知识库</span>
@@ -1195,7 +1271,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={async () => {
+                      onClick={() => saveForm(async () => {
                         setObsError("");
                         await onSaveSettings({
                           obsidianEnabled: obsEnabled,
@@ -1203,7 +1279,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                           obsidianSubfolder: obsSubfolder.trim() || "ProofVault"
                         });
                         setObsMsg("Obsidian 知识库连接设置已保存！");
-                      }}
+                      })}
                       className="px-3.5 py-2 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] font-semibold text-[var(--pv-text)]"
                     >
                       保存路径与开关
@@ -1226,7 +1302,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                             vaultPath: obsVaultPath.trim(),
                             subfolder: obsSubfolder.trim() || "ProofVault"
                           });
-                          setLastObsidianUri(res.obsidianUri);
+                          setLastSync({ destination: obsDestination, uri: res.obsidianUri });
                           setObsMsg(`已成功同步 ${res.syncedFilesCount} 份 .md 笔记与双链索引至 ${res.targetDir}`);
                         } catch (err) {
                           setObsError(err instanceof Error ? err.message : "同步至 Obsidian 失败");
@@ -1267,14 +1343,16 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => onRunScheduleNow(rule)}
+                          disabled={scheduleBusy || !backendOnline}
+                          onClick={() => changeRule(() => onRunScheduleNow(rule), "本次规则执行已完成。")}
                           className="px-2.5 py-1.5 rounded-lg bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] font-semibold text-[var(--pv-link)]"
                         >
                           立即执行
                         </button>
                         <button
                           type="button"
-                          onClick={() => onToggleSchedule(rule.id, !rule.enabled)}
+                          disabled={scheduleBusy || !backendOnline}
+                          onClick={() => changeRule(() => onToggleSchedule(rule.id, !rule.enabled), "规则状态已保存。")}
                           className={`px-3 py-1.5 rounded-lg font-semibold ${
                             rule.enabled
                               ? "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)]"
@@ -1288,9 +1366,11 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   ))}
                 </div>
 
+                <p role="status">{scheduleBusy ? "正在执行，请稍候…" : scheduleMessage}</p>
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-2">
                   <input
                     type="text"
+                    aria-label="定时规则名称"
                     value={schedName}
                     onChange={e => setSchedName(e.target.value)}
                     placeholder="定时任务名称"
@@ -1308,20 +1388,22 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   <div className="flex items-center gap-1.5">
                     <input
                       type="text"
+                      aria-label="Cron 表达式"
                       value={schedCron}
                       onChange={e => setSchedCron(e.target.value)}
                       className="w-full px-2.5 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
                     />
                     <button
                       type="button"
+                      disabled={scheduleBusy || !backendOnline || !schedName.trim() || !schedCron.trim()}
                       onClick={() => {
                         if (!schedName.trim()) return;
-                        onAddSchedule({
+                        changeRule(() => onAddSchedule({
                           name: schedName.trim(),
                           region: schedRegion,
-                          topics: ["全部课题"],
-                          cronExpr: schedCron.trim() || "30 8 * * *"
-                        });
+                          topics: [],
+                          cronExpr: schedCron.trim()
+                        }), "定时规则已保存。");
                       }}
                       className="px-3 py-2 rounded-lg bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold shrink-0"
                     >
@@ -1403,7 +1485,13 @@ export const SettingsAndManualModal: React.FC<Props> = ({
           {/* ================================================================
               TAB 5: GitHub 自动拉取更新
              ================================================================ */}
-          {activeTab === "updater" ? (
+          {activeTab === "updater" && isTrial && (
+            <section className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2">
+              <h3 className="text-sm font-bold text-[var(--pv-text)]">ProofVault {appVersion} 试用版</h3>
+              <p className="text-[var(--pv-text-secondary)]">试用期间暂停 GitHub 软件更新。转为正式版或提高版本号，均需你确认。</p>
+            </section>
+          )}
+          {activeTab === "updater" && !isTrial ? (
             <div className="space-y-4">
               <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3.5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1506,7 +1594,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   </label>
                   <button
                     type="button"
-                    onClick={async () => {
+                    onClick={() => saveForm(async () => {
                       const normalized = normalizeRepoPreview(repoInput);
                       await onSaveSettings({
                         githubUpdateRepo: normalized,
@@ -1516,7 +1604,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                       });
                       setRepoInput(normalized);
                       setUpdaterFeedback("更新仓库与开关已保存！");
-                    }}
+                    })}
                     className="px-4 py-2 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] font-semibold text-[var(--pv-text)]"
                   >
                     保存仓库

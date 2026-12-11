@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
+from app.db.entity_merge import is_github_search_source
 from app.leaderboard.github import api_item, github_count, repo_name
 from app.leaderboard.models import WINDOW_DAYS, BoardQuery, LeaderboardItem, Window
 from app.provenance_gate import iso_utc, parse_timestamp
@@ -27,7 +28,9 @@ def observe_project(
     if not repo or not captures:
         return
     for source in record.sources:
-        if source.url not in captures or repo_name(source.url).casefold() != repo.casefold():
+        if source.url not in captures or not (
+            repo_name(source.url).casefold() == repo.casefold() or is_github_search_source(source.url)
+        ):
             continue
         text = captures[source.url]
         if urlsplit(source.url).hostname == "api.github.com":
@@ -48,7 +51,9 @@ def observe_project(
                 repo=repo, name=repo.split("/", 1)[1], url=record.github.url,
                 stars=record.github.stars, forks=record.github.forks, source_url=source.url,
             )
-        if item and item.repo.casefold() == repo.casefold():
+        if item and item.repo.casefold() == repo.casefold() and (item.stars, item.forks) == (
+            record.github.stars, record.github.forks
+        ):
             observe(db, item, iso_utc(parse_timestamp(source.fetched_at)))
             return
 

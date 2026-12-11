@@ -55,8 +55,9 @@ class GithubLeaderboard:
         settings = self.repository.settings.read()
         now = self.repository.clock()
         tracked = self.tracked_projects()
-        with self.state_lock:
-            self.watched = query
+        if source == "live":
+            with self.state_lock:
+                self.watched = query
         with self.repository.db.transaction() as db:
             cached = saved_board(db, query) if source == "live" else None
             if source == "live":
@@ -84,6 +85,9 @@ class GithubLeaderboard:
                 })
                 stamp = max(stamp, sample["observed_at"])
             elif source == "tracked" and project:
+                if not item.stars:
+                    # Legacy records also use zero for a missing count. Verified zeros use the observation branch.
+                    continue
                 stamp = max(stamp, *(evidence.fetched_at for evidence in project.sources))
             if not (cached and item.growth_label):
                 paired = (
@@ -118,9 +122,9 @@ class GithubLeaderboard:
             ],
         )
 
-    def refresh(self, query: BoardQuery) -> LeaderboardResponse:
-        self.refresh_boards([query])
-        return self.read(query, "live")
+    def refresh(self, query: BoardQuery, source: BoardSource = "live") -> LeaderboardResponse:
+        self.refresh_boards([query] if source == "live" else [])
+        return self.read(query, source)
 
     def refresh_boards(self, queries: list[BoardQuery], *, automatic: bool = False) -> None:
         with self.refresh_lock:
@@ -139,10 +143,6 @@ class GithubLeaderboard:
                     previous = self.refresh_attempts.get(key)
                     if interval and previous and (now - previous).total_seconds() < MERGE_REFRESH_SECONDS:
                         continue
-                    self.refresh_attempts[key] = now
-                    self.refresh_attempts.move_to_end(key)
-                    if len(self.refresh_attempts) > 32:
-                        self.refresh_attempts.popitem(last=False)
                     result = search(fetcher, query, token, now) if query.board == "total_stars" else None
                     if result is None:
                         result = trending(fetcher, query)
@@ -155,6 +155,10 @@ class GithubLeaderboard:
                     items = [LeaderboardItem.model_validate(public.data(item.model_dump())) for item in items]
                     with self.repository.db.transaction(write=True) as db:
                         save_board(db, query, iso_utc(self.repository.clock()), path, items)
+                    self.refresh_attempts[key] = now
+                    self.refresh_attempts.move_to_end(key)
+                    if len(self.refresh_attempts) > 32:
+                        self.refresh_attempts.popitem(last=False)
                     covered.update(item.repo.casefold() for item in items)
                 if not (interval and self.tracked_attempt
                         and (now - self.tracked_attempt).total_seconds() < MERGE_REFRESH_SECONDS):

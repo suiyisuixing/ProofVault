@@ -10,6 +10,8 @@ private func availableLoopbackPort(_ desired: UInt16) -> UInt16? {
     let fd = socket(AF_INET, SOCK_STREAM, 0)
     guard fd >= 0 else { return nil }
     defer { close(fd) }
+    var reuse: Int32 = 1
+    guard setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout.size(ofValue: reuse))) == 0 else { return nil }
 
     var address = sockaddr_in()
     address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -19,7 +21,7 @@ private func availableLoopbackPort(_ desired: UInt16) -> UInt16? {
     var length = socklen_t(MemoryLayout<sockaddr_in>.size)
     let bound = withUnsafeMutablePointer(to: &address) { pointer in
         pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
-            bind(fd, socketAddress, length) == 0 && getsockname(fd, socketAddress, &length) == 0
+            bind(fd, socketAddress, length) == 0 && listen(fd, 1) == 0 && getsockname(fd, socketAddress, &length) == 0
         }
     }
     return bound ? UInt16(bigEndian: address.sin_port) : nil
@@ -64,6 +66,10 @@ private struct HealthResponse: Decodable {
 @MainActor
 final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private let dataDirectory = applicationDataDirectory()
+    private let viewPreferenceKeys = ["pv_theme", "pv_layout_v2", "pv_sidebar_width", "pv_sidebar_right", "pv_module_layout_v1"]
+    private var viewPreferencesURL: URL { dataDirectory.appendingPathComponent("ui-preferences.json") }
+    private var viewPreferences: [String: String] = [:]
+    private var legacyPreferenceURL: URL?
     private var logURL: URL { dataDirectory.appendingPathComponent("engine.log") }
     private var window: NSWindow!
     private let container = NSView()
@@ -92,7 +98,12 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
-        window.title = "ProofVault"
+        if Bundle.main.object(forInfoDictionaryKey: "ProofVaultReleaseChannel") as? String == "trial",
+           let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            window.title = "ProofVault \(version) 试用版"
+        } else {
+            window.title = "ProofVault"
+        }
         window.minSize = NSSize(width: 980, height: 640)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -274,19 +285,12 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
     }
 
     private func showWebView(port: UInt16) {
-        let origin = "http://\(loopbackHost):\(port)"
         let configuration = WKWebViewConfiguration()
         let bridge = configuration.userContentController
         bridge.add(self, name: "saveFile")
         bridge.add(self, name: "quitForUpdate")
         bridge.add(self, name: "chooseDirectory")
-        bridge.addUserScript(WKUserScript(
-            source: """
-            window.__PROOFVAULT_MACOS__ = true;
-            window.__PROOFVAULT_API_BASE__ = "\(origin)/api/v1";
-            """,
-            injectionTime: .atDocumentStart, forMainFrameOnly: true
-        ))
+        bridge.add(self, name: "saveViewPreference")
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = self
         view.uiDelegate = self
@@ -294,10 +298,68 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         container.addSubview(view, positioned: .below, relativeTo: splash)
         fill(view, in: container)
         webView = view
+        if let data = try? Data(contentsOf: viewPreferencesURL),
+           let stored = try? JSONDecoder().decode([String: String].self, from: data) {
+            viewPreferences = stored.filter { viewPreferenceKeys.contains($0.key) }
+        }
+        if viewPreferences.isEmpty, port != preferredPort,
+           let legacy = URL(string: "http://\(loopbackHost):\(preferredPort)/") {
+            // Use WebKit's own origin storage without sending a request to the process occupying the port.
+            legacyPreferenceURL = legacy
+            view.loadSimulatedRequest(URLRequest(url: legacy), responseHTML: "<!doctype html><title>ProofVault</title>")
+        } else {
+            loadApplicationPage(view, port: port)
+        }
+    }
+
+    private var preferenceKeysJS: String {
+        "[" + viewPreferenceKeys.map { "'\($0)'" }.joined(separator: ",") + "]"
+    }
+
+    private func saveViewPreferences(_ values: [String: String]) {
+        let filtered = values.filter { viewPreferenceKeys.contains($0.key) && $0.value.utf8.count <= 8192 }
+        let merged = viewPreferences.merging(filtered) { _, new in new }
+        guard merged != viewPreferences, let data = try? JSONEncoder().encode(merged) else { return }
+        do {
+            try data.write(to: viewPreferencesURL, options: .atomic)
+            viewPreferences = merged
+        } catch {
+            NSLog("Unable to save ProofVault interface preferences: %@", error.localizedDescription)
+        }
+    }
+
+    private func loadApplicationPage(_ view: WKWebView, port: UInt16) {
+        legacyPreferenceURL = nil
+        let origin = "http://\(loopbackHost):\(port)"
+        let saved = (try? JSONEncoder().encode(viewPreferences)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        view.configuration.userContentController.addUserScript(WKUserScript(
+            source: """
+            if (location.origin === "\(origin)") {
+                window.__PROOFVAULT_MACOS__ = true;
+                window.__PROOFVAULT_API_BASE__ = "\(origin)/api/v1";
+                if (!sessionStorage.getItem("pv_view_bootstrapped")) {
+                    for (const [key, value] of Object.entries(\(saved))) localStorage.setItem(key, value);
+                    const legacy = Object.fromEntries(\(preferenceKeysJS).map(k => [k, localStorage.getItem(k)]).filter(([,v]) => v !== null));
+                    window.webkit.messageHandlers.saveViewPreference.postMessage(legacy);
+                    sessionStorage.setItem("pv_view_bootstrapped", "1");
+                }
+            }
+            """,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
         view.load(URLRequest(url: URL(string: "\(origin)/?desktop=1")!))
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if legacyPreferenceURL != nil, let port {
+            let read = "Object.fromEntries(\(preferenceKeysJS).map(k => [k, localStorage.getItem(k)]).filter(([,v]) => v !== null))"
+            webView.evaluateJavaScript(read) { [weak self] result, _ in
+                guard let self, !self.isTerminating else { return }
+                if let values = result as? [String: String] { self.saveViewPreferences(values) }
+                self.loadApplicationPage(webView, port: port)
+            }
+            return
+        }
         guard !revealed, revealTask == nil else { return }
         revealTask = Task { [weak self] in
             guard let self else { return }
@@ -306,7 +368,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
               if (window.__PROOFVAULT_APP_READY__ === true) return true;
               const badge = document.querySelector('button[title="点击刷新本地采集引擎状态"]')?.textContent || "";
               const count = Number(badge.match(/\\((\\d+)\\)/)?.[1] || "0");
-              const empty = Array.from(document.querySelectorAll("button")).some(b => b.textContent.includes("预览 6 条样本"));
+              const empty = Array.from(document.querySelectorAll("button")).some(b => /^预览 [0-9]+ 条样本$/.test(b.textContent.trim()));
               return badge.includes("本地引擎就绪 · 实时库") && (count > 0 || empty);
             })()
             """
@@ -325,6 +387,10 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if legacyPreferenceURL != nil, let port, !isTerminating {
+            loadApplicationPage(webView, port: port)
+            return
+        }
         if !revealed && (error as NSError).code != NSURLErrorCancelled && !isTerminating {
             showFailure(error)
         }
@@ -347,7 +413,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
             decisionHandler(.cancel)
             return
         }
-        if action.targetFrame == nil || sameOrigin(url) {
+        if action.targetFrame == nil || sameOrigin(url) || url == legacyPreferenceURL {
             decisionHandler(.allow)
         } else {
             if action.navigationType == .linkActivated { openExternal(url) }
@@ -369,6 +435,10 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, let url = message.frameInfo.request.url, sameOrigin(url) else { return }
+        if message.name == "saveViewPreference", let values = message.body as? [String: String] {
+            saveViewPreferences(values)
+            return
+        }
         if message.name == "quitForUpdate" {
             Task { [weak self] in await self?.quitForUpdate() }
             return
@@ -469,6 +539,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "saveFile")
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "quitForUpdate")
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "chooseDirectory")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "saveViewPreference")
         if let engine, engine.isRunning { engine.terminate() }
     }
 }

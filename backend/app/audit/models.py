@@ -35,6 +35,7 @@ class UrlLog(WireModel):
     duration_ms: int
     reason: str
     snapshot_path: str = ""
+    snapshot_sha256: str = ""
     fetched_at: str
 
 
@@ -68,6 +69,8 @@ class ProjectAudit(WireModel):
 
 
 class RawSnapshot(WireModel):
+    snapshot_match: Literal["exact", "latest"]
+    snapshot_sha256: str
     url: str
     snapshot_path: str
     revision_count: int

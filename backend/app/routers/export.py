@@ -8,7 +8,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from fastapi import APIRouter
 
 from app.archives.rendering import render_csv, render_markdown
-from app.archives.service import ArchiveBatch, latest_projects, nested_markdown, render_day
+from app.archives.service import ArchiveBatch, ArchiveScope, latest_projects, nested_markdown, render_day
 from app.audit.models import AuditDetail
 from app.audit.store import Redactor
 from app.db.repository import Repository
@@ -44,13 +44,8 @@ class DayExport:
         return [audit.model_dump(mode="json", by_alias=True) for audit in self.audits]
 
 
-def matches_export_scope(record: IntelligenceRecord, payload: ExportRequest) -> bool:
-    return ((payload.section == "all" or record.section == payload.section)
-            and (payload.region == "all" or record.region == payload.region))
-
-
-def build_sections(payload: ExportRequest, repository: Repository) -> list[DayExport]:
-    selected = set(payload.project_ids) if not payload.dates else set()
+def build_sections(payload: ExportRequest, repository: Repository, scope: ArchiveScope) -> list[DayExport]:
+    selected = scope.project_ids
     days = payload.dates
     if not days:
         records = repository.projects_for_export(payload.project_ids)
@@ -72,20 +67,17 @@ def build_sections(payload: ExportRequest, repository: Repository) -> list[DayEx
     sections = []
     settings = repository.settings.read()
     for day in days:
-        batches = []
-        seen = set()
-        for batch in repository.archives.batches(day):
-            records = [record for record in batch.records
-                       if (not selected or record.id in selected) and matches_export_scope(record, payload)]
-            if records:
-                batches.append(ArchiveBatch(batch.summary, records, batch.positions))
-                seen.update(record.id for record in records)
-        remaining = [record for record in repository.list_projects(
-            dates=[day], section=payload.section, region=payload.region,
-        ).items
-                     if record.id not in seen and (not selected or record.id in selected)]
+        day_batches = repository.archives.batches(day)
+        batches, _ = repository.archives.select(day_batches, scope)
+        remaining = []
+        # Explicit archive selections must contain exactly the frozen projects in the reader.
+        # Grouping the live library (or a legacy day with no archive) still includes dated projects.
+        if not payload.dates or not day_batches:
+            archived = {record.id for batch in day_batches for record in batch.records}
+            remaining = [record for record in repository.list_projects(dates=[day], region=scope.region).items
+                         if record.id not in archived and scope.matches(record)]
         audits = repository.audit.details_for_day(day) if payload.include_audit_trail or payload.format == "zip" else []
-        audits = repository.archives.relevant_audits(audits, batches, payload.section)
+        audits = repository.archives.relevant_audits(audits, batches, filtered=scope.filtered)
         sections.append(DayExport(day, batches, remaining, audits, settings.output_language,
                                   settings.audit_default_expanded, payload.section))
     return sections
@@ -111,7 +103,7 @@ def zip_for_days(sections: list[DayExport], include_summary: bool, redactor: Red
             archive.writestr(f"{day}_ProofVault_情报归档.md", redactor.text(item.markdown(include_summary)))
             archive.writestr(
                 f"{day}_爬取与AI审计证据.json",
-                json.dumps({"date": day, "items": item.audit_json()}, ensure_ascii=False, indent=2),
+                json.dumps({"date": day, "items": redactor.data(item.audit_json())}, ensure_ascii=False, indent=2),
             )
         archive.writestr("summary.csv", redactor.text(csv_for_days(sections)))
     return base64.b64encode(stream.getvalue()).decode("ascii")
@@ -122,14 +114,17 @@ def export_projects(payload: ExportRequest, repository: Repo) -> ExportResponse:
     settings = repository.settings.read()
     redactor = Redactor(settings)
     today = repository.clock().date().isoformat()
+    scope = ArchiveScope(payload.section, payload.region,
+                         tuple(payload.sections) if payload.sections is not None else None,
+                         frozenset() if payload.dates else frozenset(payload.project_ids))
     by_date = bool(payload.dates or payload.group_by_date or payload.include_audit_trail)
     if payload.format == "zip":
-        content = zip_for_days(build_sections(payload, repository), payload.include_audit_trail, redactor)
+        content = zip_for_days(build_sections(payload, repository, scope), payload.include_audit_trail, redactor)
         return ExportResponse(filename=f"ProofVault_多日情报归档_{today}.zip", mime_type="application/zip",
                               content=content, encoding="base64")
 
     if by_date:
-        chapters = build_sections(payload, repository)
+        chapters = build_sections(payload, repository, scope)
         if payload.format == "markdown":
             lines = ["# ProofVault 多日情报归档", ""]
             for item in chapters:
@@ -150,13 +145,13 @@ def export_projects(payload: ExportRequest, repository: Repo) -> ExportResponse:
             ], ensure_ascii=False, indent=2)
     else:
         records = [record for record in repository.projects_for_export(payload.project_ids)
-                   if matches_export_scope(record, payload)]
+                   if scope.matches(record)]
         if payload.format == "markdown":
             extension, mime_type, content = "md", "text/markdown", render_markdown(
                 records, language=settings.output_language, opened=settings.audit_default_expanded,
             )
         elif payload.format == "csv":
-            extension, mime_type, content = "csv", "text/csv", render_csv(records)
+            extension, mime_type, content = "csv", "text/csv", render_csv(records, include_notes=True)
         else:
             extension, mime_type = "json", "application/json"
             content = json.dumps([record_json(record) for record in records], ensure_ascii=False, indent=2)

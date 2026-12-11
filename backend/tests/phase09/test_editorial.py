@@ -85,6 +85,22 @@ def test_explicitly_unverified_example_cannot_prove_metrics_or_editorial(data_di
     assert output.sources[0].quote == QUOTE and store.read_captures(REPO) == [raw]
 
 
+def test_automatic_collection_excludes_metrics_from_labelled_examples(mock_client, monkeypatch):
+    from app.orchestrator import collection
+
+    monkeypatch.setattr(collection, "discover", lambda *args, **kwargs: [])
+    url = "https://www.python.org/evidence-study"
+    text = "Held-out accuracy was 94.2%. Unverified example: Evidence study won first prize. Accuracy was 99.91%."
+    with mock_client(lambda request: httpx.Response(200, html=f"<h1>Evidence study</h1><p>{text}</p>")) as client:
+        response = client.post("/api/v1/collect/jobs", json={"mode": "target", "region": "global", "query": url})
+        assert response.status_code == 202
+        [record] = client.get("/api/v1/projects").json()["items"]
+        assert [metric["value"] for metric in record["metrics"]] == ["94.2%"]
+        assert not record["award"]["tier"]
+        assert "99.91%" not in record["editorialBody"]
+        assert "99.91%" in record["sources"][0]["quote"]
+
+
 def test_rule_article_uses_real_paper_version_revision_metrics_and_source_excerpt():
     record = repository_record().model_copy(update={
         "section": "papers", "paper": PaperInfo(

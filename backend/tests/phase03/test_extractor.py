@@ -45,7 +45,7 @@ def assert_protocol(request):
         assert request.url.path == "/v1/chat/completions"
         assert request.headers["authorization"] == f"Bearer {DEEP}"
         assert "x-goog-api-key" not in request.headers
-        assert payload["model"] == "deepseek-chat"
+        assert payload["model"] == "deepseek-flash" and payload["thinking"] == {"type": "disabled"}
         assert payload["response_format"] == {"type": "json_object"} and payload["temperature"] == 0.1
         return json.loads(payload["messages"][-1]["content"])
     assert request.url.path == "/v1beta/models/gemini-2.5-flash:generateContent"
@@ -335,7 +335,7 @@ def test_refresh_recalculates_vitality_when_a_verified_award_year_is_added(repos
     assert [project.id for project in repository.list_projects(only_active=True).items] == [old.id]
 
 
-def test_configured_model_ids_and_legacy_model_rejection_use_the_same_failover():
+def test_unrecognized_model_rejection_uses_the_configured_failover():
     seen = []
 
     def handler(request):
@@ -343,16 +343,16 @@ def test_configured_model_ids_and_legacy_model_rejection_use_the_same_failover()
         if request.url.host == DS_HOST:
             model = payload["model"]
             seen.append(model)
-            if model == "deepseek-chat":
+            if model == "fixture-retired":
                 return httpx.Response(400, json={"error": {"message": "synthetic retired model"}})
         else:
             seen.append(request.url.path.rsplit("/", 1)[-1].removesuffix(":generateContent"))
         return responses(request, {"metrics": []})
 
-    backup = credentials(googleModel="gemini-3.5-flash-lite")
+    backup = credentials(deepseekModel="fixture-retired", googleModel="gemini-3.5-flash-lite")
     transport = httpx.MockTransport(handler)
     assert request_refinement(backup, '{"sources":[]}', transport) == {"metrics": []}
     assert request_refinement(
         credentials("deepseek_only", deepseekModel="deepseek-flash"), '{"sources":[]}', transport,
     ) == {"metrics": []}
-    assert seen == ["deepseek-chat", "deepseek-chat", "gemini-3.5-flash-lite", "deepseek-flash"]
+    assert seen == ["fixture-retired", "fixture-retired", "gemini-3.5-flash-lite", "deepseek-flash"]

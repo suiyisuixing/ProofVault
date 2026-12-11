@@ -1,6 +1,8 @@
+import json
 import unicodedata
 from collections import defaultdict
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 from app.provenance_gate import SnapshotStore, metric_occurs, normalize_text, parse_timestamp, repo_identity
 from app.schemas import CurationInfo, GithubTelemetry, IntelligenceRecord, MetricItem, SourceEvidence
@@ -18,13 +20,21 @@ def project_repo_key(url: str) -> str:
     return "/".join(identity).casefold() if identity else ""
 
 
+def is_github_search_source(url: str) -> bool:
+    parts = urlsplit(url)
+    return (parts.scheme == "https" and parts.hostname == "api.github.com" and parts.port in {None, 443}
+            and parts.path == "/search/repositories")
+
+
 def observation_source(record: IntelligenceRecord) -> SourceEvidence | None:
     key = project_repo_key(record.github.url)
+    name_field = '"full_name": ' + json.dumps(record.github.repo)
     return next(
-        (source for source in record.sources
-         if "/repos/" in source.url and project_repo_key(source.url) == key
-         and '"stargazers_count"' in source.quote),
-        None,
+        (source for source in record.sources if '"stargazers_count"' in source.quote and (
+            ("/repos/" in source.url and project_repo_key(source.url) == key)
+            or (key.startswith("github.com/") and is_github_search_source(source.url)
+                and name_field.casefold() in source.quote.casefold())
+        )), None,
     )
 
 

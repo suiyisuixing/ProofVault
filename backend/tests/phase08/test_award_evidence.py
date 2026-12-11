@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app.audit.models import AiAudit, UrlLog
 from app.audit.store import Redactor, RunProject, url_key
 from app.award_evidence import verified_award
+from app.connectors.cn_sources.content_extractor import html_award_rows
 from app.connectors.common import Candidate, capture
 from app.connectors.global_sources.devpost_community_connector import devpost_article
 from app.db.database import ARCHIVE_FORMAT_VERSION
@@ -146,8 +147,8 @@ def test_model_cannot_assign_another_project_award_to_a_manual_entry():
         assert client.get(f"{API}/projects", params={"section": "awards"}).json()["total"] == 0
 
 
-def seed_legacy_day(repository, day, records):
-    job_id = f"legacy-{day}"
+def seed_legacy_day(repository, day, records, job_id=None):
+    job_id = job_id or f"legacy-{day}"
     with repository.db.transaction(write=True) as db:
         repository.audit.start(db, job_id, "radar", "cn", "科创获奖结果")
     redactor = Redactor(repository.settings.read())
@@ -167,6 +168,33 @@ def seed_legacy_day(repository, day, records):
             db.execute("UPDATE archive_run_projects SET record_json = ? WHERE project_id = ?", (legacy, item.id))
     with repository.db.transaction(write=True) as db:
         repository.audit.finish(db, job_id, "done")
+
+
+def test_daily_archive_displays_a_legacy_collector_alias_once_but_retains_both_runs(data_dir):
+    base_id = "collect-" + "1" * 24
+    earlier = record(base_id, "证据引擎", PROOF)
+    later = record(f"{base_id}-awards", "证据引擎", PROOF)
+    # The same project may also have a genuinely different editorial section.
+    repository_item = record(f"{base_id}-github", "证据引擎", PROOF)
+    repository_item.section = "github"
+    with TestClient(create_app(enable_scheduler=False, schedule_clock=at)) as client:
+        repo = client.app.state.repository
+        seed_legacy_day(repo, DAY, [earlier], job_id="legacy")
+        seed_legacy_day(repo, DAY, [later, repository_item], job_id="sectional")
+        for scope, ids in [({}, [later.id, repository_item.id]), ({"section": "awards"}, [later.id])]:
+            index, = client.get(f"{API}/archives/daily", params=scope).json()["items"]
+            detail = client.get(f"{API}/archives/daily/{DAY}", params=scope).json()
+            assert index["projectIds"] == detail["projectIds"] == ids
+            assert index["runCount"] == detail["runCount"] == 2
+            assert detail["markdown"].count("## ") == len(ids)
+            chapter, = json.loads(client.post(f"{API}/export", json={
+                "dates": [DAY], "format": "json", "includeAuditTrail": True, **scope
+            }).json()["content"])
+            assert sorted(r["id"] for r in chapter["projects"]) == ids
+            assert {r["summary"]["jobId"] for r in chapter["audit"]} == {"legacy", "sectional"}
+        with repo.db.transaction() as db:
+            assert db.execute("SELECT COUNT(*) FROM archive_run_projects").fetchone()[0] == 3
+            assert db.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 3
 
 
 @pytest.mark.parametrize("auto_sync", [True, False])
@@ -289,3 +317,62 @@ def test_awards_only_collection_does_not_promote_a_winner_candidate_without_proo
         assert manual.status_code == 200 and manual.json()["section"] is None
         assert not any(manual.json()["award"].values())
         assert client.get(f"{API}/projects", params={"section": "awards"}).json()["total"] == 1
+
+
+def test_daily_cards_and_export_share_region_and_enabled_sections(data_dir):
+    winner = record("confirmed", "证据引擎", PROOF)
+    generic = record("generic", "Open Catalog", PORTAL_TEXT, url="https://www.python.org/portal")
+    generic.region = "global"
+    with TestClient(create_app(enable_scheduler=False, schedule_clock=at)) as client:
+        repository = client.app.state.repository
+        seed_legacy_day(repository, DAY, [winner, generic])
+        route = f"{API}/archives/daily/{DAY}"
+        full = client.get(route).json()
+        assert set(full["projectIds"]) == {winner.id, generic.id}
+        on_disk = data_dir / full["mdPath"]
+        for params, expected in (
+            ({"sections": ""}, generic),
+            ({"sections": "github,papers"}, generic),
+            ({"section": "awards", "sections": "papers"}, winner),
+            ({"region": "cn", "sections": "awards"}, winner),
+        ):
+            detail = client.get(route, params=params).json()
+            assert detail["projectIds"] == [expected.id]
+            assert [card["id"] for card in detail["articles"]] == [expected.id]
+            assert len(detail["runs"]) == 1
+            unwanted = winner if expected is generic else generic
+            assert unwanted.sources[0].url not in detail["markdown"]
+            scope = params | {"sections": list(filter(None, params["sections"].split(",")))}
+            chapter, = json.loads(client.post(f"{API}/export", json={
+                "format": "json", "dates": [DAY], "includeAuditTrail": True, **scope,
+            }).json()["content"])
+            assert [row["id"] for row in chapter["projects"]] == [expected.id]
+            assert [row["projectId"] for row in chapter["audit"][0]["aiAudits"]] == [expected.id]
+            assert [row["url"] for row in chapter["audit"][0]["urlLogs"]] == [expected.sources[0].url]
+        assert client.get(route, params={"sections": "unknown"}).status_code == 422
+        assert client.get(route, params={"sections": "papers", "region": "cn"}).status_code == 404
+        assert full["markdown"] == on_disk.read_text()
+        project = client.get(f"{API}/projects/{generic.id}/audit").json()
+        assert [row["url"] for row in project["urlLogs"]] == [generic.sources[0].url]
+
+
+def test_html_awards_table_uses_the_prize_in_the_matching_row(repository):
+    markup = """<title>中国大学生计算机设计大赛获奖情况</title><p>已公布最终成绩。</p><table>
+        <tr><th>作品名称</th><th>获奖情况</th><th>学校</th></tr>
+        <tr><td>甲方证据引擎</td><td>一等奖</td><td>大学甲</td></tr>
+        <tr><td>乙方索引系统</td><td>二等奖</td><td>大学乙</td></tr></table>"""
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, html=markup))
+    with open_fetcher(repository.settings.read(), transport) as fetcher:
+        page = fetcher.get(PUBLIC_URL)
+        rows = html_award_rows(page, "")
+        selected = html_award_rows(page, "索引")
+    assert [row.name for row in selected] == ["乙方索引系统"]
+    assert [row.award.tier for row in rows] == ["一等奖", "二等奖"]
+    proof, = selected[0].evidence
+    entry = record("table", selected[0].name, proof.text, url=PUBLIC_URL, quote=proof.source.quote)
+    assert verified_award(entry, repository.snapshots, {PUBLIC_URL: proof.text}).tier == "二等奖"
+    assert not verified_award(entry.model_copy(update={"name": rows[0].name}), repository.snapshots,
+                              {PUBLIC_URL: proof.text}).tier
+    provisional = httpx.MockTransport(lambda _: httpx.Response(200, html=markup.replace("已公布最终", "拟获奖")))
+    with open_fetcher(repository.settings.read(), provisional) as fetcher:
+        assert html_award_rows(fetcher.get(PUBLIC_URL), "") == []

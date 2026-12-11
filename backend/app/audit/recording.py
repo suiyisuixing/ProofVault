@@ -8,7 +8,7 @@ from app.audit.store import AuditStore, Redactor, RunProject, url_key
 from app.config import Settings
 from app.fetching import REDIRECT_STATUSES, FetchError, FetchedDocument, PublicFetcher
 from app.manual_ingest import extract_html, extract_pdf
-from app.provenance_gate import SnapshotStore, iso_utc
+from app.provenance_gate import SnapshotStore, iso_utc, sha256_text
 
 
 def discover_query(url: str) -> str:
@@ -67,6 +67,7 @@ class RunRecorder:
         error: FetchError | None, duration_ms: int,
     ) -> None:
         snapshot = ""
+        digest = ""
         url = self.redactor.url(document.url if document else requested)
         query = discover_query(requested) if phase == "discover" else ""
         if document and document.http_code in REDIRECT_STATUSES:
@@ -78,7 +79,9 @@ class RunRecorder:
                 text = raw_document_text(document)
                 if not text.strip():
                     raise FetchError("响应没有可存档的文本")
-                snapshot = self.snapshots.save_snapshot(url, self.redactor.text(text), raw=True)
+                stored = self.redactor.text(text)
+                snapshot = self.snapshots.save_snapshot(url, stored, raw=True)
+                digest = sha256_text(stored)
                 outcome, reason = "accepted", f"{code} {document.reason} · 快照已落盘"
             except (ValueError, RecursionError, LookupError) as exc:
                 outcome, reason = "rejected", str(exc)
@@ -88,7 +91,7 @@ class RunRecorder:
         self.store.log_url(
             self.job_id, url_key(requested),
             UrlLog(phase=phase, url=url, http_code=code, outcome=outcome, bytes=size, duration_ms=duration_ms,
-                   reason=self.redactor.text(reason), snapshot_path=snapshot, fetched_at=stamp),
+                   reason=self.redactor.text(reason), snapshot_path=snapshot, snapshot_sha256=digest, fetched_at=stamp),
             self.redactor.text(query),
         )
 

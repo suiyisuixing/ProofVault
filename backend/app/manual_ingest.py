@@ -23,7 +23,7 @@ from app.provenance_gate import (
     repo_identity,
     validate_source_url,
 )
-from app.schemas import GithubTelemetry, IntelligenceRecord, ManualProject, SourceEvidence
+from app.schemas import GithubTelemetry, IntelligenceRecord, ManualProject, Region, SourceEvidence
 
 if TYPE_CHECKING:
     from app.audit.recording import RunRecorder
@@ -45,6 +45,14 @@ class PageText:
     description: str
     text: str
     associations: list[str] = field(default_factory=list)
+    has_citation: bool = False
+
+
+def region_for_url(url: str) -> Region:
+    host = (urlsplit(url).hostname or "").rstrip(".")
+    if host in {"gitee.com", "bilibili.com"} or host.endswith((".cn", ".中国", ".xn--fiqs8s", ".gitee.com", ".bilibili.com")):
+        return "cn"
+    return "global"
 
 
 def extract_html(document: FetchedDocument) -> PageText:
@@ -54,6 +62,8 @@ def extract_html(document: FetchedDocument) -> PageText:
         raise FetchError("来源返回访问验证或错误页，缺少可核验正文")
     description_tag = soup.select_one('meta[name="description"], meta[property="og:description"]')
     description = description_tag.get("content", "") if description_tag else ""
+    citation = soup.select_one('meta[name="citation_title" i][content], meta[name="dc.title" i][content]')
+    has_citation = citation is not None and bool(str(citation["content"]).strip())
     for element in soup.select("head, script, style, template, noscript, nav, header, footer, [hidden]"):
         if not element.decomposed:
             element.decompose()
@@ -84,7 +94,7 @@ def extract_html(document: FetchedDocument) -> PageText:
             award_link = link
         if (already_repo or repo_link) and award_link:
             break
-    return PageText(title, str(description), text, [link for link in (repo_link, award_link) if link])
+    return PageText(title, str(description), text, [link for link in (repo_link, award_link) if link], has_citation)
 
 
 def extract_pdf(document: FetchedDocument) -> PageText:
@@ -226,7 +236,7 @@ def read_repository(
     return GithubTelemetry(
         has_repo=True,
         repo=repo_name,
-        url=repo_url,
+        url=repo_url.removesuffix(".git"),
         stars=count("stargazers_count"),
         forks=count("forks_count"),
         issues=count("open_issues_count"),
@@ -266,8 +276,25 @@ def build_manual_record(
                 captures[document.url] = "\n\n".join(part for part in (page.description, page.text) if part)
             return document, page
 
-        primary, page = add_page(payload.url.strip())
-        seen = {payload.url.strip(), primary.url}
+        submitted_url = payload.url.strip()
+        github = None
+        try:
+            primary, page = add_page(submitted_url)
+            primary_url = primary.url
+        except FetchError:
+            parts = validate_source_url(submitted_url)
+            identity = repo_identity(submitted_url)
+            if identity is None or parts.hostname.removeprefix("www.") != identity[0]:
+                raise
+            github = read_repository(identity, telemetry_fetcher, settings, sources, captures)
+            if github is None:
+                raise
+            primary_url = github.url
+            raw_metadata = captures[sources[0].url]
+            description = json.loads(raw_metadata).get("description")
+            description = normalize_text(description) if isinstance(description, str) else ""
+            page = PageText(github.repo, description, description or sources[0].quote)
+        seen = {submitted_url, primary_url, *captures}
         for idx, url in enumerate(payload.extra_urls):
             if url.strip() in seen:
                 continue
@@ -284,26 +311,31 @@ def build_manual_record(
                     continue
                 seen.update((url, document.url))
 
-        github = GithubTelemetry()
-        candidates = dict.fromkeys(repo_identity(source.url) for source in sources)
-        for identity in candidates:
-            if identity is not None:
-                telemetry = read_repository(identity, telemetry_fetcher, settings, sources, captures)
-                if telemetry is not None:
-                    github = telemetry
-                    break
+        if github is None:
+            candidates = dict.fromkeys(repo_identity(source.url) for source in sources)
+            for identity in candidates:
+                if identity is not None:
+                    github = read_repository(identity, telemetry_fetcher, settings, sources, captures)
+                    if github is not None:
+                        break
+        github = github or GithubTelemetry()
 
-    domain = sources[0].domain.lower().rstrip(".")
-    region = payload.region
-    if region == "auto":
-        region = "cn" if domain.endswith((".cn", ".中国")) or domain in {"gitee.com", "www.gitee.com"} else "global"
+    region = region_for_url(primary_url) if payload.region == "auto" else payload.region
     name = page.title[:160]
-    if github.has_repo and repo_identity(primary.url) is not None:
+    if github.has_repo and repo_identity(primary_url) is not None:
         name = github.repo
     summary = page.description if len(page.description) >= 80 else page.text or page.description
-    key = hashlib.sha256(primary.url.encode("utf-8")).hexdigest()[:24]
+    key = hashlib.sha256(primary_url.encode("utf-8")).hexdigest()[:24]
+    paper_url = urlsplit(primary_url)
+    section = None
+    if payload.section == "papers" and (
+        page.has_citation or paper_url.hostname in {"arxiv.org", "export.arxiv.org", "openalex.org", "api.openalex.org", "doi.org"}
+        or (paper_url.hostname == "huggingface.co" and paper_url.path.startswith("/papers/"))
+    ):
+        section = "papers"
     return IntelligenceRecord(
         id=f"manual-{key}",
+        section=section,
         region=region,
         topic=normalize_text(payload.topic) or "未分类",
         name=name,

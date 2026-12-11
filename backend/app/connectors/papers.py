@@ -1,7 +1,11 @@
+import hashlib
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
+from itertools import zip_longest
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
@@ -9,7 +13,9 @@ from app.connectors.common import Capture, capture, query_url, raw_metrics
 from app.connectors.global_sources import devpost_community_connector as arxiv
 from app.fetching import FetchError, FetchedDocument, PublicFetcher
 from app.provenance_gate import normalize_text
-from app.schemas import IntelligenceRecord, MetricItem, PaperInfo
+from app.schemas import IntelligenceRecord, MetricItem, PaperInfo, Region
+from app.search.papers import huggingface_rows, openalex_rows
+from app.search.queries import expand_queries
 
 HF_DAILY = "https://huggingface.co/api/daily_papers"
 ATOM = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
@@ -52,11 +58,20 @@ class Paper:
     summary: str
     info: PaperInfo
     evidence: list[Capture]
+    region: Region = "global"
+    work_id: str = ""
+    citations: int | None = None
+
+    @property
+    def record_id(self) -> str:
+        return self.work_id or "arxiv-" + self.info.arxiv_id.replace("/", "-")
 
     def record(self, topic: str) -> tuple[IntelligenceRecord, dict[str, str]]:
         metrics = [MetricItem(label=label, value=value, ref_idx=0) for label, value in raw_metrics(self.summary)]
+        if self.citations is not None:
+            metrics.append(MetricItem(label="OpenAlex 引用数", value=str(self.citations), ref_idx=0))
         return IntelligenceRecord(
-            id="arxiv-" + self.info.arxiv_id.replace("/", "-"), region="global", topic=topic, section="papers",
+            id=self.record_id, region=self.region, topic=topic, section="papers",
             name=self.title, summary=self.summary, paper=self.info, metrics=metrics,
             sources=[entry.source for entry in self.evidence],
         ), {entry.source.url: entry.text for entry in self.evidence}
@@ -89,7 +104,7 @@ def make_paper(
 
 
 def arxiv_papers(fetcher: PublicFetcher, url: str, limit: int) -> list[Paper]:
-    arxiv.ARXIV_PACER.wait()
+    arxiv.ARXIV_PACER.wait(url, deadline=fetcher.deadline)
     document = fetcher.get(url, accept="application/atom+xml")
     # arXiv Atom is UTF-8. Reject DTDs before parsing even if the server returns another XML media type.
     xml = document.body.decode("utf-8-sig")
@@ -142,49 +157,96 @@ def huggingface_papers(fetcher: PublicFetcher, query: str, limit: int) -> list[P
     return papers
 
 
-def discover_papers(fetcher: PublicFetcher, query: str, limit: int) -> list[Paper]:
-    term = normalize_text(query.replace('"', " "))[:150]
-    url = query_url(arxiv.ARXIV_API, search_query=f'all:"{term}"' if term else CATEGORIES,
-                    sortBy="lastUpdatedDate", sortOrder="descending", start=0, max_results=limit)
-    try:
-        primary = arxiv_papers(fetcher, url, limit)
-    except (FetchError, ValueError, ElementTree.ParseError):
-        primary = []
-    try:
-        featured = huggingface_papers(fetcher, term, limit)
-    except (FetchError, ValueError, RecursionError):
-        featured = []
-    known = {}
-    for entry in primary:
-        existing = known.get(entry.info.arxiv_id)
-        if existing is None or version_number(entry.info.version) > version_number(existing.info.version):
-            known[entry.info.arxiv_id] = entry
-    primary = list(known.values())
-    unresolved = list(dict.fromkeys(entry.info.arxiv_id for entry in featured
-                                    if entry.info.arxiv_id not in known and not entry.info.version))[:limit]
-    resolved = {}
-    if unresolved:
-        lookup = query_url(arxiv.ARXIV_API, id_list=",".join(unresolved), max_results=len(unresolved))
-        try:
-            resolved = {entry.info.arxiv_id: entry for entry in arxiv_papers(fetcher, lookup, len(unresolved))
-                        if entry.info.arxiv_id in unresolved and entry.info.version}
-        except (FetchError, ValueError, ElementTree.ParseError):
-            pass
-    remaining = []
-    featured_ids = set()
-    for entry in featured:
-        if entry.info.arxiv_id in featured_ids:
-            continue
-        featured_ids.add(entry.info.arxiv_id)
-        observed = known.get(entry.info.arxiv_id) or resolved.get(entry.info.arxiv_id)
-        if observed:
-            observed.evidence.extend(entry.evidence)
-            if not observed.info.code_url:
-                observed.info.code_url = entry.info.code_url
-        if entry.info.arxiv_id not in known:
-            remaining.append(observed or entry)
-    # A curated listing without a version suffix is evidence for the paper, not for a specific version.
+def openalex_papers(fetcher: PublicFetcher, query: str, limit: int, region: Region) -> list[Paper]:
+    document, hits = openalex_rows(fetcher, query, limit, region=region, recent=not query)
     papers = []
-    for index in range(max(len(primary), len(remaining))):
-        papers.extend(primary[index:index + 1] + remaining[index:index + 1])
-    return papers[:limit]
+    for hit in hits:
+        if hit.region != region:
+            continue
+        entry = {key: hit.raw[key] for key in (
+            "id", "doi", "title", "publication_date", "cited_by_count",
+        ) if key in hit.raw}
+        if region == "cn":
+            institutions = [
+                institution for author in hit.raw.get("authorships") or [] if isinstance(author, dict)
+                for institution in author.get("institutions") or [] if isinstance(institution, dict)
+                and institution.get("country_code") == "CN"
+            ]
+            if institutions:
+                entry["institutions"] = institutions
+        text = "\n".join(part for part in (hit.summary, hit.url, hit.pdf_url,
+                                           json.dumps(entry, ensure_ascii=False)) if part)
+        proof = capture(document, hit.title, text, api=True)
+        identifier, version = arxiv_identity(hit.arxiv_id) or ("", "")
+        if not identifier:
+            openalex_id = str(hit.raw.get("id", "")).rsplit("/", 1)[-1]
+            work_key = (openalex_id if re.fullmatch(r"W\d+", openalex_id)
+                        else hashlib.sha256(hit.url.encode()).hexdigest()[:24])
+            work_id = "openalex-" + work_key
+        else:
+            work_id = ""
+        info = PaperInfo(
+            arxiv_id=identifier, version=version, authors=list(hit.authors), venue=hit.venue or "OpenAlex",
+            published_at=calendar_date(hit.published_at), abs_url=hit.url, pdf_url=hit.pdf_url,
+        )
+        papers.append(Paper(hit.title, hit.summary or hit.title, info, [proof], region, work_id, hit.citations))
+    return papers
+
+
+def huggingface_search_papers(fetcher: PublicFetcher, query: str, limit: int) -> list[Paper]:
+    document, hits = huggingface_rows(fetcher, query, limit)
+    return [entry for hit in hits if (entry := make_paper(
+        document, hit.arxiv_id, hit.title, hit.summary, authors=list(hit.authors),
+        venue=hit.venue, published=hit.published_at, updated=hit.updated_at, github=hit.code_url,
+    ))]
+
+
+def discover_papers(fetcher: PublicFetcher, query: str, limit: int, region: Region = "global") -> list[Paper]:
+    term = normalize_text(query.replace('"', " "))[:150]
+    terms = expand_queries(term, region)
+    work = []
+    if region == "global":
+        for source_query in reversed(terms):
+            url = query_url(arxiv.ARXIV_API, search_query=f'all:"{source_query}"' if source_query else CATEGORIES,
+                            sortBy="lastUpdatedDate", sortOrder="descending", start=0, max_results=limit)
+            work.append(partial(arxiv_papers, fetcher, url, limit))
+        if term:
+            work.extend(partial(huggingface_search_papers, fetcher, source_query, limit)
+                        for source_query in reversed(terms))
+        work.append(partial(huggingface_papers, fetcher, term, limit))
+    work.extend(partial(openalex_papers, fetcher, source_query, limit, region)
+                for source_query in reversed(terms))
+
+    def collect(task) -> list[Paper]:
+        try:
+            return task()
+        except (FetchError, ValueError, ElementTree.ParseError, RecursionError):
+            return []
+
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        groups = list(workers.map(collect, work))
+    known: dict[str, Paper] = {}
+    ordered = [entry for row in zip_longest(*groups) for entry in row if entry is not None]
+    for entry in ordered:
+        prior = known.setdefault(entry.record_id, entry)
+        if prior is entry:
+            continue
+        if version_number(entry.info.version) > version_number(prior.info.version):
+            prior, entry = entry, prior
+            known[prior.record_id] = prior
+        # Keep version-specific source text first and one capture per URL.
+        urls = {capture.source.url for capture in prior.evidence}
+        prior.evidence.extend(capture for capture in entry.evidence if capture.source.url not in urls)
+        if not prior.info.code_url:
+            prior.info.code_url = entry.info.code_url
+    unresolved = [entry.info.arxiv_id for entry in known.values() if entry.info.arxiv_id
+                  and not entry.info.version and "Hugging Face" in entry.info.venue][:limit]
+    if unresolved and region == "global":
+        lookup = query_url(arxiv.ARXIV_API, id_list=",".join(unresolved), max_results=len(unresolved))
+        for entry in collect(partial(arxiv_papers, fetcher, lookup, len(unresolved))):
+            previous = known.get(entry.record_id)
+            if previous and entry.info.arxiv_id in unresolved and entry.info.version:
+                entry.evidence.extend(previous.evidence)
+                entry.info.code_url = entry.info.code_url or previous.info.code_url
+                known[entry.record_id] = entry
+    return list(known.values())[:limit]

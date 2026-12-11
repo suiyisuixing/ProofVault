@@ -119,7 +119,7 @@ export const ComparisonTray: React.FC<Props> = ({ comparedRecords, onRemove, onC
                       <span className="font-bold text-[var(--pv-text)] truncate">{c.name}</span>
                       <span className="mono text-[var(--pv-verified-fg)] inline-flex items-center gap-1 shrink-0">
                         <IconStar />
-                        {c.github.stars.toLocaleString()}
+                        {c.github.url ? c.github.stars.toLocaleString() : "—"}
                       </span>
                     </div>
                     <button
@@ -144,8 +144,8 @@ export const ComparisonTray: React.FC<Props> = ({ comparedRecords, onRemove, onC
                   {expandedMatrix ? (
                     <div className="pt-2 mt-1.5 border-t border-[var(--pv-border)] space-y-1">
                       <div className="text-[var(--pv-text-secondary)]">
-                        赛后状态：
-                        {c.github.postAwardActive ? `持续维护 (${c.github.lastCommit})` : `赛后休眠 (${c.github.lastCommit})`}
+                        最近提交：
+                        {c.github.url ? c.github.lastCommit || "未核验" : "暂无关联仓库"}
                       </div>
                       {c.metrics.map((m, i) => (
                         <div key={i} className="flex items-center justify-between">

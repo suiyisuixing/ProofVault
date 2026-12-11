@@ -66,7 +66,9 @@ def test_reasoner_retries_once_without_response_format_and_strips_wrappers(provi
     def handle(request):
         payload = json.loads(request.content)
         bodies.append(payload)
-        assert payload["model"] == model and payload["max_tokens"] == 8192
+        assert payload["model"] == ("deepseek-flash" if provider == "deepseek" else model)
+        assert payload.get("thinking") == ({"type": "enabled"} if provider == "deepseek" else None)
+        assert payload["max_tokens"] == 8192
         assert request.extensions["timeout"]["read"] == 90
         assert request.headers["authorization"] == f"Bearer {key}"
         if "response_format" in payload:
@@ -92,6 +94,56 @@ def test_reasoner_retries_once_without_response_format_and_strips_wrappers(provi
     assert "unsupported_response_format" in seen[0].error
     assert seen[1].usage == providers.ModelUsage(400, 110, 100, 50)
     assert seen[1].reported_model == "reported-reasoner" and seen[1].json_valid
+
+
+@pytest.mark.parametrize(("base", "expected", "mode"), [
+    ("https://api.deepseek.com/v1", "deepseek-flash", "disabled"),
+    ("https://api.deepseek.com:443", "deepseek-flash", "disabled"),
+    ("https://compatible.test/v1", "deepseek-chat", None),
+    ("https://api.deepseek.com/custom", "deepseek-chat", None),
+    ("http://api.deepseek.com/v1", "deepseek-chat", None),
+])
+def test_deepseek_legacy_ids_keep_the_saved_choice_and_log_the_actual_request(base, expected, mode):
+    config = cloud(deepseekBaseUrl=base, deepseekModel="deepseek-chat")
+    attempts, responses = [], []
+
+    def receive(request):
+        body = json.loads(request.content)
+        assert body["model"] == expected
+        assert body.get("thinking") == ({"type": mode} if mode else None)
+        return httpx.Response(200, json=completion(model=expected))
+
+    assert providers.request_refinement(config, "{}", httpx.MockTransport(receive),
+                                        on_attempt=attempts.append, on_response=responses.append) == {"metrics": []}
+    assert config.deepseek_model == "deepseek-chat" and not config.auto_try_model_versions
+    assert attempts == ["deepseek:deepseek-flash（非思考）" if mode else "deepseek:deepseek-chat"]
+    assert responses[0].model == responses[0].reported_model == expected
+
+
+@pytest.mark.parametrize("retry_versions", [False, True])
+def test_gemini_new_project_404_respects_candidate_preference(retry_versions):
+    config = Settings(aiProviderMode="google_only", googleApiKey="fixture", googleModel="gemini-2.5-flash",
+                      googleCandidateModels=["gemini-3.5-flash-lite"], autoTryModelVersions=retry_versions)
+    requests, attempts, responses = [], [], []
+
+    def receive(request):
+        model = request.url.path.split("/models/")[1].removesuffix(":generateContent")
+        requests.append(model)
+        if model == "gemini-2.5-flash":
+            return httpx.Response(404, json={"error": {"status": "NOT_FOUND", "code": 404,
+                "message": "This model models/gemini-2.5-flash is no longer available to new users."}})
+        return httpx.Response(200, json={
+            "modelVersion": model, "candidates": [{"content": {"parts": [{"text": '{"summary":"Paris"}'}]}}]
+        })
+
+    answer = providers.request_refinement(config, "{}", httpx.MockTransport(receive),
+                                          on_response=responses.append, on_attempt=attempts.append)
+    expected = ["gemini-2.5-flash"] + (["gemini-3.5-flash-lite"] if retry_versions else [])
+    assert requests == expected and attempts == ["google:" + model for model in expected]
+    assert responses[0].status_code == 404 and not responses[0].json_valid
+    assert "no longer available to new users" in responses[0].error
+    assert answer == ({"summary": "Paris"} if retry_versions else None)
+    assert config.google_model == "gemini-2.5-flash"
 
 
 def test_gemini_schema_retry_keeps_json_mode_and_accounts_for_thought_tokens():

@@ -4,6 +4,7 @@
 # Frontend dependencies & compiled bundle (rebuilt cleanly in CI)
 frontend/node_modules/
 frontend/dist/
+frontend/*.tsbuildinfo
 design-preview/node_modules/
 design-preview/dist/
 

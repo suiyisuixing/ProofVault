@@ -19,6 +19,9 @@ type OutputLanguage = Literal["zh", "en", "original"]
 type ConcreteSection = Literal["papers", "awards", "github"]
 type ContentSection = Literal["all", "papers", "awards", "github"]
 DEFAULT_SECTIONS: tuple[ConcreteSection, ...] = ("papers", "awards", "github")
+DEFAULT_UPDATE_MAX_ITEMS = 18
+MAX_UPDATE_ITEMS = 40
+type UpdateSize = Annotated[int, Field(ge=1, le=MAX_UPDATE_ITEMS)]
 type CollectionMode = Literal["radar", "topic", "target"]
 type ProjectSort = Literal["updated", "stars", "year"]
 type JobStatus = Literal["running", "done", "failed"]
@@ -155,6 +158,7 @@ class ManualProject(WireModel):
     extra_urls: list[str] = Field(default_factory=list, max_length=12)
     region: Literal["auto", "cn", "global"] = "auto"
     topic: str = ""
+    section: ConcreteSection | None = None
 
 
 class DeletedResponse(WireModel):
@@ -183,6 +187,7 @@ class GenerationOptions(WireModel):
     local_llm_base_url: str = DEFAULT_LOCAL_URL
     local_llm_model: str = DEFAULT_LOCAL_MODEL
     default_region_scope: RegionScope = "all"
+    default_update_max_items: UpdateSize = DEFAULT_UPDATE_MAX_ITEMS
     output_language: OutputLanguage = "zh"
     enabled_sections: list[ConcreteSection] = Field(default_factory=lambda: list(DEFAULT_SECTIONS), min_length=1, max_length=3)
     confirm_before_update: bool = True
@@ -303,6 +308,7 @@ class SettingsView(GenerationOptions):
 
 
 class HealthResponse(WireModel):
+    release_channel: Literal["trial"] | None = None
     status: Literal["ok"] = "ok"
     version: str = Field(default_factory=current_version)
     db_projects_count: int
@@ -355,7 +361,7 @@ class CollectJobCreate(WireModel):
     mode: CollectionMode
     region: RegionScope = "all"
     query: str = ""
-    max_items: int = Field(default=8, ge=1, le=2**63 - 1)
+    max_items: UpdateSize = DEFAULT_UPDATE_MAX_ITEMS
     section: ContentSection = "all"
     sections: list[ConcreteSection] | None = Field(default=None, min_length=1, max_length=3)
     language: OutputLanguage | None = None
@@ -391,6 +397,7 @@ class JobEvent(JobIdResponse):
 class ExportRequest(WireModel):
     project_ids: list[str] = Field(default_factory=list)
     format: ExportFormat
+    sections: list[ConcreteSection] | None = None
     dates: list[str] = Field(default_factory=list)
     group_by_date: bool = False
     include_audit_trail: bool = False

@@ -147,6 +147,7 @@ def test_devpost_winners_and_explicit_github_association():
         hits = discover_devpost(fetcher, "fixture", 5, winners_only=True)
         article = devpost_article(fetcher.get(hits[0].url))
     assert len(hits) == 1 and article.name == "Fixture"
+    assert "Other" not in hits[0].support.text
     assert article.award.event == "Engineering Hackathon"
     assert "Grand Prize" in article.evidence[0].source.quote and REPO in article.links
 
@@ -155,24 +156,28 @@ def test_hn_and_arxiv_are_backed_by_actual_api_snapshots():
     atom = '''<feed xmlns="http://www.w3.org/2005/Atom"><entry>
       <id>https://arxiv.org/abs/2401.10000</id><title>Fixture evidence system</title>
       <summary>Documented paper metadata contains the reproducible technical method.</summary>
-      </entry></feed>'''
+      </entry><entry><id>https://arxiv.org/abs/2401.10001</id><title>Other paper</title>
+      <summary>Results attributed exclusively to a different paper.</summary></entry></feed>'''
 
     def handler(request):
         if request.url.host == "hn.algolia.com":
             return httpx.Response(200, json={"hits": [
                 {"title": "Fixture project", "objectID": "17", "points": 81, "num_comments": 9, "url": REPO},
+                {"title": "Other project", "objectID": "18", "points": 57},
             ]})
         assert request.url.params["search_query"] == 'all:"fixture"'
         return httpx.Response(200, content=atom, headers={"content-type": "application/atom+xml"})
 
     with open_fetcher(Settings(), httpx.MockTransport(handler)) as fetcher:
-        [hn] = discover_hn(fetcher, "fixture", 3)
-        [paper] = discover_arxiv(fetcher, "fixture", 3)
+        hn, other_hn = discover_hn(fetcher, "fixture", 3)
+        paper, other_paper = discover_arxiv(fetcher, "fixture", 3)
     assert hn.url == REPO and hn.support.source.domain == "hn.algolia.com"
     assert hn.support.metrics == (("Hacker News 点数", "81"), ("Hacker News 评论数", "9"))
     assert '81' in hn.support.text and hn.support.source.quote in hn.support.text
     assert paper.url == "https://arxiv.org/abs/2401.10000"
     assert paper.support.source.quote in paper.support.text
+    assert "Other project" not in hn.support.text and "Fixture project" not in other_hn.support.text
+    assert "Other paper" not in paper.support.text and "Fixture evidence" not in other_paper.support.text
 
 
 def test_free_search_fallback_and_domestic_query_groups():
@@ -287,6 +292,36 @@ def test_devpost_public_json_software_payload_preserves_verified_winner_flag():
         ]})
     with open_fetcher(Settings(), httpx.MockTransport(handler)) as fetcher:
         [hit] = discover_devpost(fetcher, "fixture", 3, winners_only=True)
+        selected, other = discover_devpost(fetcher, "fixture", 3, winners_only=False)
+    assert "Other" not in selected.support.text and "Fixture" not in other.support.text
     assert hit.winner and hit.title == "Fixture"
     assert '"winner": true' in hit.support.source.quote
     assert "unneeded metadata" not in hit.support.text
+
+
+def test_github_radar_with_topic_uses_its_search_results():
+    def search(req):
+        assert req.url.path == "/search/repositories"
+        assert req.url.params["q"] == "fixture stars:>20"
+        return httpx.Response(200, json={"items": [github_metadata()]})
+
+    with open_fetcher(Settings(), httpx.MockTransport(search)) as fetcher:
+        assert [item.url for item in discover_github(fetcher, "fixture", 1, "", radar=True)] == [REPO]
+
+
+@pytest.mark.parametrize("query", ["", "OpenHarmony"])
+def test_gitee_uses_public_search_for_topics_and_unavailable_gallery(query):
+    paths = []
+
+    def respond(req):
+        paths.append(req.url.host)
+        if req.url.host == "gitee.com":
+            return httpx.Response(405)
+        assert req.url.params["q"] == (query or "开源")
+        return httpx.Response(200, json={"hits": {"hits": [
+            {"fields": {"url": [REPO]}}, {"fields": {"url": [GITEE]}},
+        ]}})
+
+    with open_fetcher(Settings(), httpx.MockTransport(respond)) as fetcher:
+        assert [item.url for item in discover_gitee(fetcher, 2, query=query)] == [GITEE]
+    assert paths == (["so.gitee.com"] if query else ["gitee.com", "so.gitee.com"])

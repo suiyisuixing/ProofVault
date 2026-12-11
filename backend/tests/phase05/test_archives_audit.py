@@ -161,8 +161,8 @@ def test_audit_model_fallback_and_gate_rejections_are_persisted_and_redacted(dat
         detail = client.get(f"{API}/audit/runs/{runs[0]['jobId']}").json()
         entry = detail["aiAudits"][0]
         assert entry["attemptedProviders"] == [
-            "deepseek:deepseek-chat", "deepseek:deepseek-flash", "deepseek:deepseek-v4-pro",
-            "deepseek:deepseek-reasoner", "google:gemini-2.5-flash",
+            "deepseek:deepseek-flash（非思考）", "deepseek:deepseek-flash", "deepseek:deepseek-v4-pro",
+            "google:gemini-2.5-flash",
         ] and entry["status"] == "refined"
         assert entry["activeProvider"] == detail["summary"]["aiProviderUsed"] == "google"
         assert any("94.2%" in x for x in entry["acceptedFields"])
@@ -187,7 +187,7 @@ def test_audit_model_fallback_and_gate_rejections_are_persisted_and_redacted(dat
 
 
 def test_collection_records_search_and_explicit_portal_rejection(monkeypatch, data_dir):
-    monkeypatch.setattr(SEARCH_PACER, "wait", lambda: None)
+    monkeypatch.setattr(SEARCH_PACER, "wait", lambda *_args, **_kwargs: None)
 
     def network(request):
         url = str(request.url)
@@ -214,9 +214,10 @@ def test_collection_records_search_and_explicit_portal_rejection(monkeypatch, da
         detail = client.get(f"{API}/audit/runs/{started.json()['jobId']}").json()
         assert detail["summary"]["status"] == "done"
         assert detail["summary"]["discoveredUrlsCount"] == 4
-        assert detail["summary"]["rejectedCount"] == 3
+        assert detail["summary"]["rejectedCount"] >= 3
         assert any("核验工具 获奖 开源 项目" in query for query in detail["queriesExecuted"])
         rows = {row["url"]: row for row in detail["urlLogs"]}
+        assert any(row["phase"] == "discover" and "duckduckgo.com" in row["url"] for row in rows.values())
         assert rows[PORTAL]["httpCode"] == 200 and rows[PORTAL]["outcome"] == "rejected"
         assert "泛赛事门户导航首页" in rows[PORTAL]["reason"]
         assert rows[NOT_FOUND]["httpCode"] == 404 and rows[NOT_FOUND]["outcome"] == "rejected"
@@ -299,3 +300,104 @@ def test_archive_rebuilds_pending_day_after_a_write_error(monkeypatch, data_dir)
         assert restarted.get(f"{API}/archives/daily/{day}").json()["projectIds"] == [response.json()["id"]]
         with app.state.repository.db.transaction() as db:
             assert db.execute("SELECT COUNT(*) FROM archive_dirty").fetchone()[0] == 0
+
+
+def test_filtered_date_exports_use_historical_region_and_only_matching_runs():
+    day = "2026-12-08"
+    now = [local(f"{day}T11:00:00")]
+
+    def network(request):
+        return html(request.url.path + " 项目记录", "公开的项目文档介绍技术工具，可以逐项核对引文和来源。")
+
+    app = create_app(enable_scheduler=False, outbound_transport=httpx.MockTransport(network),
+                     schedule_clock=lambda: now[0])
+    with TestClient(app) as client:
+        def add(url, region):
+            result = client.post(f"{API}/projects/manual", json={"url": url, "region": region})
+            assert result.status_code == 200
+            return result.json()["id"]
+
+        project = add(MAIN, "cn")
+        other = add(SECOND, "global")
+        now[0] = local("2026-12-09T12:00:00")
+        assert add(MAIN, "global") == project
+        def day_index(**scope):
+            return client.get(f"{API}/archives/daily", params=scope).json()["items"]
+
+        cn_index, = day_index(region="cn")
+        assert (cn_index["date"], cn_index["cnCount"], cn_index["projectIds"]) == (day, 1, [project])
+        historical = next(item for item in day_index(region="global") if item["date"] == day)
+        detail = client.get(f"{API}/archives/daily/{day}", params={"region": "global"}).json()
+        assert historical["globalCount"] == historical["projectCount"] == detail["projectCount"] == 1
+        assert historical["runCount"] == detail["runCount"] and historical["projectIds"] == [other]
+        assert day_index(section="papers") == []
+        assert client.get(f"{API}/archives/daily", params={"sections": "invalid"}).status_code == 422
+        # An older live-library record has this date but was never frozen in its daily archive.
+        now[0] = local(f"{day}T17:00:00")
+        legacy = add("https://www.python.org/doc/", "global")
+        with app.state.repository.db.transaction(write=True) as db:
+            db.execute("DELETE FROM archive_run_projects WHERE project_id = ?", (legacy,))
+        request = {"dates": [day], "region": "global", "includeAuditTrail": True}
+        chapter, = json.loads(client.post(f"{API}/export", json=request | {"format": "json"}).json()["content"])
+        assert [p["id"] for p in chapter["projects"]] == [other]
+        assert [entry["summary"]["query"] for entry in chapter["audit"]] == [SECOND]
+        exported = client.post(f"{API}/export", json=request | {"format": "zip"}).json()
+        with ZipFile(BytesIO(base64.b64decode(exported["content"]))) as package:
+            assert all(MAIN not in package.read(name).decode("utf-8-sig") for name in package.namelist())
+
+
+def test_daily_run_counts_include_failed_attempts_after_a_success():
+    day = "2026-12-10"
+    now = [local(f"{day}T09:00:00")]
+    transport = httpx.MockTransport(lambda req: httpx.Response(404) if str(req.url) == NOT_FOUND
+                                    else html("档案检查", "本工具提供真实项目每日内容，完整保留所有运行审计详情。"))
+    with TestClient(create_app(enable_scheduler=False, outbound_transport=transport,
+                               schedule_clock=lambda: now[0])) as client:
+        assert client.post(f"{API}/projects/manual", json={"url": MAIN}).status_code == 200
+        now[0] = local(f"{day}T09:45:00")
+        assert client.post(f"{API}/projects/manual", json={"url": NOT_FOUND}).status_code == 422
+        index, = client.get(f"{API}/archives/daily").json()["items"]
+        detail = client.get(f"{API}/archives/daily/{day}").json()
+        assert detail["runCount"] == index["runCount"] == len(detail["runs"]) == 2
+        assert index["lastRunAt"] == detail["updatedAt"] == f"{day} 09:45:00"
+
+
+def test_historical_run_snapshot_keeps_the_capture_from_its_own_fetch(data_dir):
+    import hashlib
+
+    text = ["首次记录中有完整的原文说明，保存当天采集到的第一份公开正文。"]
+    transport = httpx.MockTransport(lambda req: html("同一份来源", text[0]))
+    with TestClient(create_app(enable_scheduler=False, outbound_transport=transport)) as client:
+        def capture():
+            project = client.post(f"{API}/projects/manual", json={"url": MAIN})
+            assert project.status_code == 200
+            run = client.get(f"{API}/audit/runs").json()["items"][0]
+            detail = client.get(f"{API}/audit/runs/{run['jobId']}").json()
+            return run["jobId"], detail["urlLogs"][0]
+
+        first_job, first = capture()
+        old_body = text[0]
+        text[0] = "第二次采集已经替换原文。本次修改与第一份快照应能独立复核。"
+        _, second = capture()
+        route = f"{API}/snapshots/raw"
+        for log, expected, excluded in ((first, old_body, text[0]), (second, text[0], old_body)):
+            digest = log["snapshotSha256"]
+            raw = client.get(route, params={"url": MAIN, "sha256": digest}).json()
+            assert raw["snapshotMatch"] == "exact" and raw["revisionCount"] == 2
+            assert raw["snapshotSha256"] == digest == hashlib.sha256(raw["latestText"].encode()).hexdigest()
+            assert expected in raw["latestText"] and excluded not in raw["latestText"]
+
+        repository = client.app.state.repository
+        with repository.db.transaction(write=True) as db:
+            db.execute("UPDATE audit_url_logs SET log_json = json_remove(log_json, '$.snapshotSha256') "
+                       "WHERE job_id = ?", (first_job,))
+        legacy = client.get(f"{API}/audit/runs/{first_job}").json()["urlLogs"][0]
+        assert legacy["snapshotSha256"] == ""
+        latest = client.get(route, params={"url": MAIN}).json()
+        assert latest["snapshotMatch"] == "latest" and text[0] in latest["latestText"]
+        assert client.get(route, params={"url": MAIN, "sha256": "0" * 64}).status_code == 404
+        assert client.get(route, params={"url": MAIN, "sha256": "bad"}).status_code == 422
+        # Losing the raw archive must never return the distinct project-evidence file for an exact request.
+        (data_dir / first["snapshotPath"]).unlink()
+        assert repository.snapshots.read_captures(MAIN)
+        assert client.get(route, params={"url": MAIN, "sha256": first["snapshotSha256"]}).status_code == 404

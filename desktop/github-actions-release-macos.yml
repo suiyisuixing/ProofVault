@@ -62,15 +62,15 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "22"
+          node-version: "26"
           package-manager-cache: false
 
-      - name: Build frontend in the CI checkout
+      - name: Install locked frontend dependencies
         working-directory: frontend
         shell: bash
         run: |
-          npm exec --yes --package=pnpm@9.15.9 -- pnpm install --frozen-lockfile
-          npm exec --yes --package=pnpm@9.15.9 -- pnpm run build
+          npm exec --yes --package=pnpm@11.7.0 -- pnpm install --frozen-lockfile
+          npm exec --yes --package=pnpm@11.7.0 -- pnpm test
 
       - name: Set up arm64 Python
         uses: actions/setup-python@v6

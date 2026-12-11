@@ -8,7 +8,7 @@ from bs4 import BeautifulSoup
 from app.connectors.cn_sources.content_extractor import clean_web_article, project_links
 from app.connectors.common import Article, Candidate, RequestPacer, capture, query_url, read_json, valid_link
 from app.fetching import FetchError, FetchedDocument, PublicFetcher
-from app.provenance_gate import normalize_text
+from app.provenance_gate import normalize_text, repo_identity
 from app.schemas import AwardInfo
 
 DEVPOST_SEARCH = "https://devpost.com/software/search"
@@ -45,13 +45,11 @@ def devpost_api_hits(document: FetchedDocument, *, winners_only: bool, limit: in
         })
         if len(rows) == limit:
             break
-    text_by_url = {url: json.dumps(row, ensure_ascii=False) for url, row in rows.items()}
-    snapshot = "\n".join(text_by_url.values())
     hits = []
     for url, row in rows.items():
         title = row.get("name")
         title = title if isinstance(title, str) and title else urlsplit(url).path.rsplit("/", 1)[-1]
-        proof = capture(document, title, snapshot, quote=text_by_url[url], api=True)
+        proof = capture(document, title, json.dumps(row, ensure_ascii=False), api=True)
         hits.append(Candidate(url, title, proof, winner=row.get("winner") is True))
     return hits
 
@@ -73,7 +71,7 @@ def devpost_gallery_hits(document: FetchedDocument, *, winners_only: bool, limit
         title = (headline or link).get_text(" ", strip=True)
         proof = None
         if winner and len(text) >= 10:
-            proof = capture(document, title, soup.get_text(" ", strip=True), quote=text)
+            proof = capture(document, title, text)
         items[url] = Candidate(url, title[:160], proof, winner=winner)
         if len(items) == limit:
             break
@@ -81,7 +79,11 @@ def devpost_gallery_hits(document: FetchedDocument, *, winners_only: bool, limit
 
 
 def discover_devpost(fetcher: PublicFetcher, query: str, limit: int, *, winners_only: bool) -> list[Candidate]:
-    for url in (query_url(DEVPOST_SEARCH, query=query), query_url("https://devpost.com/software", query=query)):
+    urls = (
+        query_url(DEVPOST_SEARCH, query=query, per_page=max(24, min(limit * 2, 60))),
+        query_url("https://devpost.com/software", query=query),
+    )
+    for url in urls:
         try:
             document = fetcher.get(url)
         except FetchError:
@@ -128,8 +130,8 @@ def devpost_article(document: FetchedDocument) -> Article:
     return article
 
 
-def discover_hn(fetcher: PublicFetcher, query: str, limit: int) -> list[Candidate]:
-    url = query_url(HN_API, query=query, tags="story", hitsPerPage=limit)
+def discover_hn(fetcher: PublicFetcher, query: str, limit: int, *, show_hn: bool = False) -> list[Candidate]:
+    url = query_url(HN_API, query=query, tags="show_hn" if show_hn else "story", hitsPerPage=limit)
     document, data = read_json(fetcher, url)
     if urlsplit(document.url).hostname != "hn.algolia.com" or not isinstance(data, dict):
         return []
@@ -140,23 +142,46 @@ def discover_hn(fetcher: PublicFetcher, query: str, limit: int) -> list[Candidat
         {key: row[key] for key in ("title", "url", "objectID", "points", "num_comments") if key in row}
         for row in hits[:limit] if isinstance(row, dict) and isinstance(row.get("title"), str) and row["title"]
     ]
-    lines = [json.dumps(row, ensure_ascii=False) for row in prepared]
-    snapshot = "\n".join(lines)
     results = []
-    for row, line in zip(prepared, lines, strict=True):
+    for row in prepared:
         discussion = str(row.get("objectID", ""))
         candidate = valid_link(row["url"]) if isinstance(row.get("url"), str) else ""
         if not candidate and discussion.isdecimal():
             candidate = f"https://news.ycombinator.com/item?id={discussion}"
-        if not candidate:
+        if not candidate or (show_hn and not repo_identity(candidate)):
             continue
         metrics = tuple(
             (label, str(row[key])) for key, label in (("points", "Hacker News 点数"), ("num_comments", "Hacker News 评论数"))
             if key in row and type(row[key]) is int and row[key] >= 0
         )
-        proof = capture(document, row["title"], snapshot, quote=line, api=True, metrics=metrics)
+        proof = capture(document, row["title"], json.dumps(row, ensure_ascii=False), api=True, metrics=metrics)
         results.append(Candidate(candidate, row["title"], proof))
     return results
+
+
+def discover_hf_sources(fetcher: PublicFetcher, query: str, limit: int, *, kind: str) -> list[Candidate]:
+    url = query_url(f"https://huggingface.co/api/{kind}", search=query, sort="likes", direction=-1,
+                    limit=min(limit, 15), full="true", cardData="true")
+    document, payload = read_json(fetcher, url)
+    if urlsplit(document.url).hostname != "huggingface.co" or not isinstance(payload, list):
+        return []
+    candidates = {}
+    for row in payload:
+        if not isinstance(row, dict) or row.get("private"):
+            continue
+        metadata = row.get("cardData")
+        metadata = metadata if isinstance(metadata, dict) else {}
+        for pointer in (row.get("githubRepo"), metadata.get("githubRepo"), metadata.get("github"),
+                        metadata.get("repository"), metadata.get("source_code")):
+            repo_url = valid_link(pointer) if isinstance(pointer, str) else ""
+            identity = repo_identity(repo_url) if repo_url else None
+            if not identity:
+                continue
+            evidence = capture(document, f"Hugging Face {kind} · 关联代码仓",
+                               json.dumps({"repository": repo_url, "id": row.get("id"),
+                                           "likes": row.get("likes")}, ensure_ascii=False), api=True)
+            candidates.setdefault(repo_url, Candidate(repo_url, identity[-1], evidence))
+    return list(candidates.values())
 
 
 def discover_arxiv(fetcher: PublicFetcher, query: str, limit: int) -> list[Candidate]:
@@ -164,7 +189,7 @@ def discover_arxiv(fetcher: PublicFetcher, query: str, limit: int) -> list[Candi
         return []
     search = normalize_text(query.replace('"', " "))[:150]
     url = query_url(ARXIV_API, search_query=f'all:"{search}"', start=0, max_results=limit)
-    ARXIV_PACER.wait()
+    ARXIV_PACER.wait(url, deadline=fetcher.deadline)
     document = fetcher.get(url, accept="application/atom+xml")
     if urlsplit(document.url).hostname != "export.arxiv.org" or b"<!DOCTYPE" in document.body.upper():
         return []
@@ -181,8 +206,7 @@ def discover_arxiv(fetcher: PublicFetcher, query: str, limit: int) -> list[Candi
         if not link or not name or len(summary) < 10 or urlsplit(link).hostname not in {"arxiv.org", "www.arxiv.org"}:
             continue
         prepared.append((link, name, summary))
-    raw_text = "\n\n".join("\n".join(row) for row in prepared)
     return [
-        Candidate(link, name, capture(document, name, raw_text, quote=summary, api=True))
+        Candidate(link, name, capture(document, name, "\n".join((link, name, summary)), quote=summary, api=True))
         for link, name, summary in prepared
     ]

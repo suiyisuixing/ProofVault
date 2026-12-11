@@ -150,6 +150,46 @@ def test_manual_collects_explicit_repository_and_award_associations(mock_client)
         assert response.json()["github"]["hasRepo"] is False
 
 
+def test_manual_repo_falls_back_to_verified_api_and_reuses_id_when_site_recovers(mock_client):
+    url = "https://github.com/fixture/project"
+    api = "https://api.github.com/repos/fixture/project"
+    available = False
+    calls = []
+
+    def serve(request):
+        target = str(request.url)
+        calls.append(target)
+        if target == url:
+            return httpx.Response(200, html=ARTICLE) if available else httpx.Response(503)
+        if target == api:
+            return httpx.Response(200, json={
+                "html_url": url, "description": "This project publishes public source evidence.", "stargazers_count": 8,
+            })
+        return httpx.Response(404)
+
+    with mock_client(serve) as client:
+        first = client.post(f"{BASE}/projects/manual", json={"url": url})
+        assert first.status_code == 200, first.text
+        item = first.json()
+        assert item["name"] == "fixture/project" and item["github"]["stars"] == 8
+        assert item["summary"] == "This project publishes public source evidence."
+        assert [source["url"] for source in item["sources"]] == [api]
+        assert calls.count(api) == 1
+        available = True
+        again = client.post(f"{BASE}/projects/manual", json={"url": url}).json()
+        assert again["id"] == item["id"] and again["sources"][0]["url"] == url
+
+
+@pytest.mark.parametrize(("host", "region"), [
+    ("m.bilibili.com", "cn"), ("www.bilibili.com", "cn"), ("notbilibili.com", "global"),
+])
+def test_manual_auto_region_uses_domestic_platform_domains(mock_client, host, region):
+    with mock_client(lambda request: httpx.Response(200, html=ARTICLE)) as client:
+        response = client.post(f"{BASE}/projects/manual", json={"url": f"https://{host}/video/fixture"})
+        assert response.status_code == 200
+        assert response.json()["region"] == region
+
+
 def test_github_token_stays_off_other_origins_after_api_redirect(mock_client):
     repo_url = "https://github.com/fixture/project"
     token = "ghp_fixture_not-for-other-websites_1234"

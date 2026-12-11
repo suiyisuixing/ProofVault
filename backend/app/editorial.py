@@ -3,9 +3,9 @@ from collections.abc import Mapping
 from html import unescape
 
 from app.award_evidence import verified_award
-from app.connectors.common import ENGLISH_METRIC_LABEL, embedded_metric_only
+from app.connectors.common import embedded_metric_only
 from app.provenance_gate import (
-    ProvenanceError, SnapshotStore, matching_source_texts, metric_occurs, normalize_text, repo_identity,
+    ProvenanceError, SnapshotStore, assertion_text, matching_source_texts, metric_occurs, normalize_text, repo_identity,
     validate_source_url,
 )
 from app.schemas import AwardInfo, IntelligenceRecord, OutputLanguage
@@ -31,12 +31,6 @@ METRIC_NAMES = {
     "accuracy": "准确率", "precision": "精确率", "recall": "召回率",
     "latency": "延迟", "throughput": "吞吐量",
 }
-SENTENCE_BOUNDARY = re.compile(r"(?<=[。！？!?])|(?<=\.)\s+(?=\D)")
-UNVERIFIED_NOTE = re.compile(
-    r"[^：:]{0,45}(?:非(?:公告|报道|论文)正文|未经(?:核实|证实|验证)|虚构(?:数据|示例)|"
-    r"(?:示例|演示)数据|仅供演示|(?:unverified|fabricated|synthetic|illustrative) (?:example|data))"
-    r"[^：:]{0,24}[：:]", re.I,
-)
 
 
 def plain(value: str) -> str:
@@ -51,15 +45,7 @@ def article_paragraphs(value: str) -> list[str]:
 
 
 def source_assertions(text: str) -> str:
-    """Keep labelled examples out of factual comparisons without changing any source capture."""
-    verified = []
-    for line in text.splitlines():
-        if UNVERIFIED_NOTE.match(line):
-            continue
-        cutoff = next((part.end() for part in SENTENCE_BOUNDARY.finditer(line)
-                       if UNVERIFIED_NOTE.match(line, part.end())), len(line))
-        verified.append(line[:cutoff])
-    return normalize_text(" ".join(verified))
+    return normalize_text(assertion_text(text))
 
 
 def classified_record(
@@ -84,14 +70,16 @@ def classified_record(
     metrics = []
     for metric in record.metrics:
         index = metric.ref_idx
-        if ENGLISH_METRIC_LABEL.fullmatch(metric.label) and 0 <= index < len(record.sources):
+        if 0 <= index < len(record.sources):
             if index not in texts_by_source:
                 try:
                     originals = matching_source_texts(record.sources[index], snapshots, captures)
                 except ProvenanceError:
                     originals = []
-                texts_by_source[index] = list(map(normalize_text, originals))
-            if embedded_metric_only(metric.label, metric.value, texts_by_source[index]):
+                texts_by_source[index] = list(map(source_assertions, originals))
+            texts = texts_by_source[index]
+            if texts and (not any(metric_occurs(metric.value, text) for text in texts)
+                          or embedded_metric_only(metric.label, metric.value, texts)):
                 continue
         metrics.append(metric)
     if (section, award, metrics) == (record.section, record.award, record.metrics):

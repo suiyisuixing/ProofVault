@@ -5,10 +5,11 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import SettingsStore, get_data_dir
 from app.db.database import Database
@@ -17,10 +18,17 @@ from app.desktop_web import API_PREFIX, DesktopWebMount
 from app.leaderboard.service import GithubLeaderboard
 from app.orchestrator.collection import CollectionRunner
 from app.provenance_gate import SnapshotStore
-from app.routers import archives, audit, collect, export, health, leaderboard, llm, obsidian, projects, schedules, settings, updater
+from app.routers import (
+    archives, audit, collect, export, health, leaderboard, llm, obsidian, projects, schedules, search, settings, updater,
+)
+from app.routers.dependencies import DEV_ORIGIN, require_local_origin
 from app.scheduler.radar import DEFAULT_RULES, RadarScheduler
+from app.search.service import LiveSearch
 from app.updater.service import Updater
-from app.version import current_version
+from app.version import current_release
+
+
+LOCAL_HTTP_HOSTS = ("localhost", "127.0.0.1", "[::1]")
 
 
 def create_app(
@@ -36,7 +44,7 @@ def create_app(
 ) -> FastAPI:
     configured_bundle = app_bundle or os.environ.get("PROOFVAULT_APP_BUNDLE")
     bundle = Path(configured_bundle).expanduser() if configured_bundle else None
-    version = current_version(bundle)
+    version, release_channel = current_release(bundle)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -48,6 +56,7 @@ def create_app(
         repository.fail_interrupted_jobs()
         repository.obsidian.auto_sync(repository.archives.dirty())
         application.state.repository = repository
+        application.state.live_search = live_search = LiveSearch(repository, outbound_transport)
         application.state.outbound_transport = outbound_transport
         application.state.model_transport = model_transport
         application.state.collector = collector = CollectionRunner(
@@ -55,7 +64,7 @@ def create_app(
         )
         application.state.leaderboard = board_service = GithubLeaderboard(repository, outbound_transport)
         application.state.updater = update_service = Updater(
-            application.state.settings_store, version, app_bundle=bundle, parent_pid=parent_pid,
+            application.state.settings_store, version, release_channel=release_channel, app_bundle=bundle, parent_pid=parent_pid,
             transport=outbound_transport, clock=schedule_clock,
         )
         if seed_default_schedules:
@@ -68,13 +77,15 @@ def create_app(
         try:
             yield
         finally:
+            live_search.close()
             update_service.stopping.set()
             await scheduler.stop()
 
     application = FastAPI(title="ProofVault", version=version, lifespan=lifespan)
     application.add_middleware(
-        CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+        CORSMiddleware, allow_origin_regex=DEV_ORIGIN.pattern, allow_methods=["*"], allow_headers=["*"]
     )
+    application.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HTTP_HOSTS, www_redirect=False)
 
     @application.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, error: RequestValidationError) -> JSONResponse:
@@ -84,10 +95,10 @@ def create_app(
             {key: item[key] for key in ("loc", "msg", "type")} for item in error.errors()
         ]})
 
-    api = APIRouter(prefix=API_PREFIX)
+    api = APIRouter(prefix=API_PREFIX, dependencies=[Depends(require_local_origin)])
     for router in (health.router, projects.router, settings.router, schedules.router, collect.router,
                    export.router, archives.router, audit.router, leaderboard.router, updater.router,
-                   llm.router, obsidian.router):
+                   llm.router, obsidian.router, search.router):
         api.include_router(router)
     application.include_router(api)
     if web_dir is not None:

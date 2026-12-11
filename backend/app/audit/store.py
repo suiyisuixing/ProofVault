@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from urllib.parse import quote, quote_plus, urlsplit, urlunsplit
+from urllib.parse import quote, quote_plus, urldefrag, urlsplit, urlunsplit
 
 from app.audit.models import AiAudit, AuditDetail, AuditPhase, ProjectAudit, RunMode, RunSummary, UrlLog
 from app.config import SECRET_FIELDS, Settings
@@ -226,15 +226,26 @@ class AuditStore:
 
     def project(self, record: IntelligenceRecord) -> ProjectAudit:
         with self.db.transaction() as db:
-            urls = db.execute(
-                """SELECT l.log_json FROM audit_url_logs l WHERE l.job_id IN (
+            logged = db.execute(
+                """SELECT l.job_id, l.log_json FROM audit_url_logs l WHERE l.job_id IN (
                        SELECT job_id FROM archive_run_projects WHERE project_id = ?
                    ) ORDER BY l.id DESC""", (record.id,),
             ).fetchall()
+            by_job: dict[str, set[str]] = {}
+            for job_id, url in db.execute(
+                """SELECT DISTINCT p.job_id, json_extract(s.value, '$.url')
+                   FROM archive_run_projects p, json_each(p.record_json, '$.sources') s
+                   WHERE p.project_id = ?""", (record.id,),
+            ):
+                by_job.setdefault(job_id, set()).add(urldefrag(url).url)
             ai = db.execute("SELECT log_json FROM audit_ai_logs WHERE project_id = ? ORDER BY id DESC",
                             (record.id,)).fetchall()
+        url_logs = []
+        for job_id, raw in logged:
+            entry = UrlLog.model_validate_json(raw)
+            if urldefrag(entry.url).url in by_job[job_id]:
+                url_logs.append(entry)
         return ProjectAudit(
-            project_id=record.id, sources=record.sources,
-            url_logs=[UrlLog.model_validate_json(row[0]) for row in urls],
+            project_id=record.id, sources=record.sources, url_logs=url_logs,
             ai_audits=[AiAudit.model_validate_json(row[0]) for row in ai],
         )

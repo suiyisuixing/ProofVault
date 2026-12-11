@@ -19,7 +19,7 @@ from app.schemas import SettingsPatch
 from app.updater.github import CHECKSUM_NAME, MAX_ASSET_BYTES, Github, Release, ReleaseAsset, chunks
 from app.updater.install import NativeInstaller
 from app.updater.models import InstallResult, UpdateError, UpdaterStatus
-from app.version import parse_version
+from app.version import ReleaseChannel, parse_version
 
 CHECK_INTERVAL = timedelta(hours=6)
 BUSY = {"checking", "downloading", "installing"}
@@ -56,13 +56,14 @@ def matches_checksum(path: Path, digest: str, size: int) -> bool:
 
 class Updater:
     def __init__(
-        self, settings: SettingsStore, version: str, *, app_bundle: Path | None = None,
+        self, settings: SettingsStore, version: str, *, release_channel: ReleaseChannel = "stable",
+        app_bundle: Path | None = None,
         parent_pid: int | None = None, transport: httpx.BaseTransport | None = None,
         clock: Callable[[], datetime] | None = None,
     ):
         self.settings = settings
         self.version = version
-        self.version_key = parse_version(version)[1]
+        self.release_channel = release_channel
         self.native = NativeInstaller(app_bundle, parent_pid, settings.path.parent)
         self.transport = transport
         zone = system_zone()
@@ -78,9 +79,13 @@ class Updater:
         self.replacement = None
 
     def idle(self, repo: str) -> UpdaterStatus:
+        message = "可检查 GitHub 最新版本" if repo else "请在设置中填写 GitHub 仓库后检查更新"
+        if self.release_channel == "trial":
+            message = f"本地试用版 {self.version}，公开版本更新已暂停，版本调整由你确认。"
         return UpdaterStatus(
+            release_channel="trial" if self.release_channel == "trial" else None,
             current_version=self.version, latest_version=self.version, repo=repo,
-            message="可检查 GitHub 最新版本" if repo else "请在设置中填写 GitHub 仓库后检查更新",
+            message=message,
         )
 
     def configure(self) -> Settings:
@@ -94,7 +99,7 @@ class Updater:
         self.status.repo = config.github_update_repo
         self.status.auto_update_check = config.auto_update_check
         self.status.auto_update_download = config.auto_update_download
-        self.status.can_self_replace = self.native.can_replace
+        self.status.can_self_replace = self.release_channel != "trial" and self.native.can_replace
         self.status.install_mode = (
             "self_replace" if self.status.can_self_replace and self.status.asset_kind == "dmg" else "pkg_installer"
         )
@@ -111,6 +116,8 @@ class Updater:
             return self.status.model_copy()
 
     def due(self, now: datetime) -> bool:
+        if self.release_channel == "trial":
+            return False
         with self.lock:
             config = self.configure()
             repo = config.github_update_repo.casefold() if config.auto_update_check else ""
@@ -129,8 +136,15 @@ class Updater:
         self.configure()
         return not self.stopping.is_set() and self.generation == generation
 
+    def require_public_updates(self) -> None:
+        if self.release_channel == "trial":
+            raise UpdateError(self.status.message)
+
     def check(self, repo: str = "", *, automatic: bool = False) -> UpdaterStatus:
         with self.lock:
+            if automatic and self.release_channel == "trial":
+                return self.read()
+            self.require_public_updates()
             if repo:
                 self.settings.update(SettingsPatch(github_update_repo=repo))
             config = self.configure()
@@ -150,7 +164,7 @@ class Updater:
         github = Github(config, self.transport)
         try:
             release = github.latest(config.github_update_repo)
-            plan = self.select_assets(release) if release.key > self.version_key else None
+            plan = self.select_assets(release) if release.key > parse_version(self.version)[1] else None
             verified, digest = False, ""
             if plan:
                 path = self.cache_path(plan)
@@ -173,7 +187,7 @@ class Updater:
             self.status.release_notes = public.text(release.notes)
             self.status.published_at = public.text(release.published_at)
             self.status.last_checked_at = local_stamp(self.clock())
-            self.status.update_available = release.key > self.version_key
+            self.status.update_available = release.key > parse_version(self.version)[1]
             if not self.status.update_available:
                 self.status.state = "up_to_date"
                 self.status.message = "当前已是最新版本"
@@ -208,6 +222,7 @@ class Updater:
 
     def download(self) -> UpdaterStatus:
         with self.lock:
+            self.require_public_updates()
             self.configure()
             if self.status.state in BUSY:
                 return self.status.model_copy()
@@ -313,6 +328,7 @@ class Updater:
 
     def install(self) -> InstallResult:
         with self.lock:
+            self.require_public_updates()
             self.configure()
             if self.status.state != "downloaded" or not self.status.sha256_verified or not self.digest or not self.plan:
                 raise UpdateError("请先下载并校验安装包")

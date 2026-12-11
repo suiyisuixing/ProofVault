@@ -8,7 +8,7 @@ from urllib.parse import quote, urlencode
 from pydantic import Field, field_validator
 
 from app.archives.models import DailyDetail
-from app.archives.service import Archives
+from app.archives.service import Archives, ArchiveScope
 from app.filesystem import exclusive_file_lock, write_text_atomically
 from app.local_time import local_stamp, validate_day
 from app.schemas import DEFAULT_SECTIONS, GenerationOptions, WireModel, safe_subfolder
@@ -169,7 +169,7 @@ class Obsidian:
         if not os.access(root, os.W_OK | os.X_OK):
             raise ValueError("Obsidian 知识库不可写")
         subfolder = payload.subfolder or config.obsidian_subfolder
-        days = payload.dates if payload.dates is not None else [item.date for item in self.archives.list().items]
+        days = payload.dates if payload.dates is not None else self.archives.dates()
         with exclusive_file_lock(self.archives.data_dir / ".obsidian.lock"):
             target = directory(root, Path(subfolder), create=True)
             index = target / INDEX
@@ -192,15 +192,15 @@ class Obsidian:
                         parent, filename = Path("每日内容", day[:7]), f"{day}.md"
                     else:
                         parent, filename = Path(FOLDERS[section]), f"{day}_{SUFFIXES[section]}.md"
-                    detail = self.archives.get(day, section)
+                    detail = self.archives.get(day, section, strict=True)
                     if detail is not None:
                         folder = directory(target, parent, create=True)
                         pending.append((folder / filename, note_text(detail, section)))
-                    elif section == "awards":
-                        path = awards_folder / filename
+                    elif section != "all":
+                        path = directory(target, parent) / filename
                         if not path.is_symlink() and managed_header(path):
                             batches = self.archives.batches(day)
-                            if batches and not self.archives.select(batches, "awards")[1]:
+                            if batches and not self.archives.select(batches, ArchiveScope(section=section))[1]:
                                 obsolete.append(path)
             for path in [index, *(item[0] for item in pending)]:
                 if path.is_symlink() or (path.exists() and not managed_header(path)):

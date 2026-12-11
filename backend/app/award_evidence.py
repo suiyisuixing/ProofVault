@@ -3,7 +3,7 @@ import re
 from collections.abc import Mapping
 from urllib.parse import urljoin, urlsplit
 
-from app.provenance_gate import ProvenanceError, SnapshotStore, matching_source_texts, normalize_text
+from app.provenance_gate import ProvenanceError, SnapshotStore, assertion_text, matching_source_texts, normalize_text
 from app.schemas import AwardInfo, IntelligenceRecord
 
 CN_PRIZE = r"(?:全国|国家级|省级)?(?:特等奖|[一二三四五]等奖|[金银铜]奖|总冠军|冠军|亚军|季军|优秀奖|优胜奖|最佳[\w]{1,14}奖|第[一二三123]名)"
@@ -21,6 +21,12 @@ CLAUSE = re.compile(r"[\r\n。；！？;!?]+|(?<=\.)\s+")
 COLUMNS = re.compile(r"\s{2,}|[|\t]+")
 DEVPOST_HOSTS = {"devpost.com", "www.devpost.com"}
 DEVPOST_GALLERIES = {"/software", "/software/search"}
+
+
+def award_columns(cells: list[str]) -> tuple[int, int] | None:
+    name = next((i for i, cell in enumerate(cells) if cell in {"作品名称", "项目名称", "参赛作品", "作品名"}), None)
+    prize = next((i for i, cell in enumerate(cells) if cell in {"获奖等级", "获奖等次", "获奖情况", "奖项", "奖级"}), None)
+    return (name, prize) if name is not None and prize is not None else None
 
 
 def award_patterns(project: str) -> tuple[re.Pattern, ...]:
@@ -84,6 +90,15 @@ def award_tier_in_text(
         return ""
     if tier := devpost_award(source_url, normalize_text(quote), text, project):
         return tier
+    # HTML result tables are captured as their original headers and one tab-separated row.
+    lines = text.splitlines()
+    if len(lines) == 3 and "\t" in lines[1] and not UNCONFIRMED.search(text):
+        columns = award_columns(lines[1].split("\t"))
+        row = lines[2].split("\t")
+        if columns and len(row) > max(columns) and normalize_text(quote) == normalize_text(lines[2]):
+            name, prize = (row[index] for index in columns)
+            if name.casefold() == project and re.fullmatch(CN_PRIZE, prize):
+                return prize
     for clause in CLAUSE.split(text):
         clause = normalize_text(clause)
         if project not in clause.casefold() or UNCONFIRMED.search(clause):
@@ -120,6 +135,7 @@ def verified_award(
         except ProvenanceError:
             continue
         for text in texts:
+            text = assertion_text(text)
             if tier := award_tier_in_text(patterns, project.casefold(), source.url, source.title, source.quote, text):
                 context = normalize_text(f"{source.title}\n{text}").casefold()
                 return AwardInfo(tier=tier, **{

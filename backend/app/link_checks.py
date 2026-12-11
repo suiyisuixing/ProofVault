@@ -38,7 +38,8 @@ def check_source(
     source: SourceEvidence, fetcher: PublicFetcher, snapshots: SnapshotStore, github_token: str,
 ) -> LinkCheckItem:
     try:
-        saved = any(text.strip() for text in snapshots.read_captures(source.url))
+        revisions = snapshots.read_captures(source.url, raw=True) or snapshots.read_captures(source.url)
+        saved = bool(revisions and revisions[-1].strip())
     except ProvenanceError:
         saved = False
 

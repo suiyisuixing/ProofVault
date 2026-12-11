@@ -70,7 +70,7 @@ def api_item(data: object, source: str, now: datetime) -> LeaderboardItem | None
 
 def search(fetcher: PublicFetcher, query: BoardQuery, token: str, now: datetime):
     language = f' language:"{query.language}"' if query.language else ""
-    url = query_url(f"{GITHUB_API}/search/repositories", q="is:public stars:>1000" + language,
+    url = query_url(f"{GITHUB_API}/search/repositories", q="is:public stars:>=0" + language,
                     sort="stars", order="desc", per_page=50)
     result = api_object(fetcher, url, token)
     if not result:
@@ -80,7 +80,8 @@ def search(fetcher: PublicFetcher, query: BoardQuery, token: str, now: datetime)
     if not isinstance(source_rows, list):
         return None
     verified = [(row, item) for row in source_rows if (item := api_item(row, document.url, now))]
-    if not verified:
+    complete_empty = not source_rows and data.get("total_count") == 0 and data.get("incomplete_results") is False
+    if not verified and not complete_empty:
         return None
     # Store the public portion of Search. Credentials can expose non-public entries on other API calls.
     evidence = json.dumps({"items": [row for row, _ in verified]}, ensure_ascii=False)

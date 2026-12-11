@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.leaderboard.models import Board, BoardQuery, BoardSource, LeaderboardResponse, Window
+from app.leaderboard.models import Board, BoardQuery, BoardSource, LeaderboardResponse, RefreshBoardQuery, Window
 
 router = APIRouter(prefix="/github/leaderboard")
 
@@ -20,5 +20,8 @@ def read_leaderboard(
 
 
 @router.post("/refresh")
-def refresh_leaderboard(payload: BoardQuery, request: Request) -> LeaderboardResponse:
-    return request.app.state.leaderboard.refresh(payload)
+def refresh_leaderboard(payload: RefreshBoardQuery, request: Request) -> LeaderboardResponse:
+    board = request.app.state.leaderboard.refresh(payload, payload.source)
+    if payload.source == "live" and not board.refreshed_at:
+        raise HTTPException(503, detail="暂时无法获取 GitHub 榜单且本地没有缓存，请检查网络或代理后重试")
+    return board

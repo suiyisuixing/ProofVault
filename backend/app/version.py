@@ -2,6 +2,9 @@ import os
 import plistlib
 import re
 from pathlib import Path
+from typing import Literal
+
+type ReleaseChannel = Literal["stable", "trial"]
 
 DEFAULT_VERSION = "1.0.0"
 _NUMBER = r"(?:0|[1-9][0-9]*)"
@@ -24,26 +27,52 @@ def parse_version(value: str) -> tuple[str, tuple]:
     return match["version"], (core, not parts, identifiers)
 
 
-def app_bundle_version(app_bundle: Path) -> str:
+def bundle_metadata(app_bundle: Path) -> dict:
     with (app_bundle / "Contents" / "Info.plist").open("rb") as source:
         values = plistlib.load(source)
-    version = values.get("CFBundleShortVersionString") if isinstance(values, dict) else None
+    if not isinstance(values, dict):
+        raise ValueError("App 的 Info.plist 无效")
+    return values
+
+
+def bundle_release(values: dict) -> tuple[str, ReleaseChannel]:
+    version = values.get("CFBundleShortVersionString")
     if not isinstance(version, str):
         raise ValueError("App 缺少版本号")
-    return parse_version(version)[0]
+    if values.get("ProofVaultReleaseChannel") == "trial":
+        # Local trial display versions may have two components. Public tags remain strict SemVer.
+        if re.fullmatch(rf"{_NUMBER}\.{_NUMBER}", version):
+            return version, "trial"
+        return parse_version(version)[0], "trial"
+    return parse_version(version)[0], "stable"
+
+
+def app_bundle_version(app_bundle: Path) -> str:
+    return bundle_release(bundle_metadata(app_bundle))[0]
+
+
+def current_release(app_bundle: Path | None = None) -> tuple[str, ReleaseChannel]:
+    if app_bundle is None and (configured := os.environ.get("PROOFVAULT_APP_BUNDLE")):
+        app_bundle = Path(configured).expanduser()
+    values = {}
+    if app_bundle is not None:
+        try:
+            values = bundle_metadata(app_bundle)
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            pass
+    # The installed trial's identity is authoritative even if a development override was inherited.
+    if values.get("ProofVaultReleaseChannel") == "trial":
+        return bundle_release(values)
+    if override := os.environ.get("PROOFVAULT_VERSION"):
+        try:
+            return parse_version(override)[0], "stable"
+        except ValueError:
+            pass
+    try:
+        return bundle_release(values)
+    except ValueError:
+        return DEFAULT_VERSION, "stable"
 
 
 def current_version(app_bundle: Path | None = None) -> str:
-    if override := os.environ.get("PROOFVAULT_VERSION"):
-        try:
-            return parse_version(override)[0]
-        except ValueError:
-            pass
-    if app_bundle is None and (configured := os.environ.get("PROOFVAULT_APP_BUNDLE")):
-        app_bundle = Path(configured).expanduser()
-    if app_bundle is not None:
-        try:
-            return app_bundle_version(app_bundle)
-        except (OSError, ValueError, plistlib.InvalidFileException):
-            pass
-    return DEFAULT_VERSION
+    return current_release(app_bundle)[0]
