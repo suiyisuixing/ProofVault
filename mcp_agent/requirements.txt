@@ -1,0 +1,4 @@
+-r ../backend/requirements.txt
+mcp==1.30.0
+langgraph==1.3.2
+langchain-core==1.9.4

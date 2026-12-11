@@ -1,0 +1,147 @@
+"""ProofVault's read-only MCP tools and explicit snapshot-baseline setup."""
+
+import hashlib
+import json
+import re
+import sqlite3
+import sys
+from contextlib import closing
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+
+# The backend is run from its own source directory and is not installed as a package.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from app.config import get_data_dir
+from app.filesystem import exclusive_file_lock, write_json_atomically
+from app.provenance_gate import SnapshotStore, assertion_text, normalize_text, parse_timestamp
+
+mcp = FastMCP("ProofVault Evidence")
+READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+MANIFEST = "mcp-snapshot-sha256.json"
+SNAPSHOT_NAME = re.compile(r"[a-f0-9]{64}\.json")
+
+
+def freeze_snapshots() -> int:
+    """Seal reviewed files once. A URL-derived filename is not a file checksum."""
+    root = get_data_dir()
+    directory = root / "snapshots"
+    manifest = root / MANIFEST
+    if not directory.is_dir() or directory.is_symlink():
+        raise ValueError("A local snapshots directory is required")
+    with exclusive_file_lock(directory / ".snapshots.lock"):
+        if manifest.exists():
+            raise FileExistsError("The snapshot baseline already exists")
+        hashes = {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(directory.iterdir())
+            if SNAPSHOT_NAME.fullmatch(path.name) and path.is_file() and not path.is_symlink()
+        }
+        if not hashes:
+            raise ValueError("No local snapshots are available to seal")
+        write_json_atomically(manifest, hashes)
+    return len(hashes)
+
+
+def rows(where: str, args: tuple) -> list:
+    path = get_data_dir() / "proofvault.db"
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute(f"SELECT record_json, awarded_at FROM projects {where}", args).fetchall()
+
+
+@mcp.tool(annotations=READ_ONLY, structured_output=True)
+def search_verified_items(keyword: str, source_filter: str = "all", limit: int = 5) -> list[dict[str, Any]]:
+    """Search collected records. Filter by region, section or exact source domain."""
+    keyword = normalize_text(keyword).casefold()
+    source_filter = source_filter.strip().casefold()
+    query = """
+        WHERE instr(search_text, ?) > 0 AND (
+            ? = 'all' OR region = ? OR json_extract(record_json, '$.section') = ?
+            OR EXISTS (
+                SELECT 1 FROM json_each(record_json, '$.sources')
+                WHERE lower(json_extract(value, '$.domain')) = ?
+            )
+        )
+        ORDER BY updated_at DESC, id LIMIT ?
+    """
+    return [
+        {"id": item["id"], "name": item["name"], "metrics": item.get("metrics", []),
+         "snapshot_ids": [Path(source["snapshotPath"]).stem for source in item["sources"]]}
+        for record, _ in rows(query, (keyword, *[source_filter] * 4, min(50, max(0, limit))))
+        for item in [json.loads(record)]
+    ]
+
+
+@mcp.tool(annotations=READ_ONLY, structured_output=True)
+def verify_snapshot_evidence(item_id: str, expected_claim: str) -> dict[str, Any]:
+    """Look for a literal claim in a sealed snapshot linked to the specific item."""
+    result = dict(snapshot_exists=False, sha256_valid=False, claim_grounded=False, matched_excerpt="")
+    root = get_data_dir()
+    claim = normalize_text(expected_claim)
+    if not claim:
+        return result
+    try:
+        baseline = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        baseline = {}
+    if not isinstance(baseline, dict):
+        baseline = {}
+    evidence = None
+    for record, _ in rows("WHERE id = ?", (item_id,)):
+        for source in json.loads(record)["sources"]:
+            relative = SnapshotStore.path_for(source["url"])
+            path = root / relative
+            if source["snapshotPath"] != relative or path.resolve() != path or not path.is_file():
+                continue
+            result["snapshot_exists"] = True
+            try:
+                data = path.read_bytes()
+                digest = hashlib.sha256(data).hexdigest()
+                if digest != baseline.get(path.name):
+                    return result
+                captures = json.loads(data)
+            except (OSError, ValueError):
+                return result
+            if not isinstance(captures, list):
+                return result
+            pattern = r"(?<![\d.,+−-])" if re.match(r"[+−-]?(?:\d|\.\d)", claim) else ""
+            pattern += re.escape(claim)
+            if claim[-1].isdigit():
+                pattern += r"(?!\d|[.,]\d|[%％])"
+            quote = normalize_text(source["quote"])
+            for capture in captures:
+                if not isinstance(capture, str):
+                    continue
+                text = normalize_text(assertion_text(capture))
+                match = re.search(pattern, text)
+                if quote and quote in text and match:
+                    excerpt = text[max(0, match.start() - 40):match.end() + 40]
+                    evidence = dict(result, sha256_valid=True, claim_grounded=True,
+                                    matched_excerpt=excerpt, snapshot_id=path.stem, sha256=digest)
+                    break
+    return evidence or dict(result, sha256_valid=result["snapshot_exists"])
+
+
+@mcp.tool(annotations=READ_ONLY, structured_output=True)
+def audit_post_award_activity(item_id: str) -> dict[str, Any]:
+    """Compare the recorded latest commit date to an exact stored award date."""
+    for record, awarded_at in rows("WHERE id = ?", (item_id,)):
+        commit = json.loads(record).get("github", {}).get("lastCommitIso", "")
+        try:
+            award = date.fromisoformat((awarded_at or "")[:10])
+            days = (parse_timestamp(commit).date() - award).days
+        except (ValueError, OverflowError):
+            break
+        return dict(status="POST_AWARD_COMMIT" if days > 0 else "NO_POST_AWARD_COMMIT",
+                    days_after_award=days, awarded_at=awarded_at, last_commit_iso=commit)
+    return dict(status="INSUFFICIENT_DATES", days_after_award=None)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--freeze-snapshots"]:
+        print(f"Sealed {freeze_snapshots()} snapshot files")
+    else:
+        mcp.run(transport="stdio")

@@ -48,3 +48,29 @@ PROOFVAULT_VERSION=0.1 backend/.venv/bin/python desktop/verify_release.py
 ```
 
 构建结果为 `release/local-preview/ProofVault.app`。
+
+## MCP Server & LangGraph Snapshot-Grounded Agent (`mcp_agent/`)
+
+从仓库根目录运行。沿用 Python 3.13，并将 `PROOFVAULT_DATA_DIR` 设为待核验的 ProofVault 数据目录，其中已有 `proofvault.db` 和 `snapshots/`。
+
+```bash
+backend/.venv/bin/pip install -r mcp_agent/requirements.txt
+export PROOFVAULT_DATA_DIR=/path/to/vault
+backend/.venv/bin/python -m mcp_agent.mcp_server --freeze-snapshots
+backend/.venv/bin/python -m mcp_agent.mcp_server
+backend/.venv/bin/python -m pytest mcp_agent/test_mcp_langgraph.py -q
+```
+
+首次封存前先核对快照来源。封存命令记录文件原始字节的 SHA-256，并拒绝覆盖已有基线。stdio 服务的三个工具只读。后续变化的快照需要人工复核，基线本身需保存在可信位置。
+
+```python
+from mcp_agent.langgraph_workflow import build_graph
+
+result = build_graph().invoke({
+    "keyword": "Project name",
+    "claims": [{"item_id": "stored-project-id", "text": "42 stars"}],
+})
+print(result["status"], result["briefing"])
+```
+
+每次运行经过意图解析、工具调用、来源检查以及一个终点。所有显式声明都有同条目原文及匹配哈希时才输出引用。原句无法匹配、出现孤儿数字或基线不符时转 `NEEDS_HUMAN_REVIEW`。匹配采用字面文本和数值边界，语义仍需人工判断。需要模型辅助搜索时可传入 `build_graph(openai_search_model(base_url, api_key, model))`。该模型只改写搜索词，声明和引用由本地流程核验。
