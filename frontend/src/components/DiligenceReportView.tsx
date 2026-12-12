@@ -1,30 +1,20 @@
-import { useId, useState } from "react";
-import { anchorLabel, licenseLabels, publicResearchLink, researchStatusLabels, vitalityLabel } from "../researchReading";
+import { useState, type ReactNode } from "react";
+import { publicResearchLink } from "../researchReading";
 import { saveResearchSnapshot } from "../services/apiClient";
-import type { ResearchSignals, ResearchVitality } from "../types/research";
-import type { DiligenceEvidence, DiligenceReport } from "../types/workspace";
-import { categoryLabels, compareValue } from "../workspaceReading";
-import { ProjectEvidenceDates, ProjectVitality } from "./ProjectEvidenceDates";
+import type { DiligenceReport } from "../types/workspace";
+import { AuditEvidenceDrawer, auditDecision, claimLabels, type AuditClaim, type AuditDrawerRequest } from "./AuditEvidenceDrawer";
+import { businessLink, businessText, EvidenceBadge, evidenceCount, LicenseBadge, VitalityBadge } from "./ExecutiveEvidence";
+import { ArticleEvidenceDates, BusinessDate, ProjectEvidenceDates } from "./ProjectEvidenceDates";
 
-export const workspaceField = "rounded-lg border border-[var(--pv-border)] bg-[var(--pv-surface)] px-3 py-2 text-sm text-[var(--pv-text)] focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)]";
-export const workspaceButton = "rounded-lg border border-[var(--pv-border)] bg-[var(--pv-surface)] px-3 py-2 text-sm font-semibold text-[var(--pv-link)] hover:bg-[var(--pv-surface-subtle)] focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)] disabled:opacity-50";
-export const workspacePrimary = "rounded-lg bg-[var(--pv-primary)] px-4 py-2 text-sm font-semibold text-[var(--pv-primary-fg)] hover:bg-[var(--pv-primary-hover)] focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)] disabled:opacity-50";
-const linkClass = "font-semibold text-[var(--pv-link)] underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)]";
-const titleClass = "mb-3 text-base font-bold text-[var(--pv-text)]";
-const awardStates = {
-  confirmed: { label: researchStatusLabels.confirmed, tone: "text-[var(--pv-verified-fg)]" },
-  provisional: { label: researchStatusLabels.provisional, tone: "text-[var(--pv-award-fg)]" },
-  unverified: { label: "获奖待核验", tone: "text-[var(--pv-text-secondary)]" }
-};
-const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
-const countFormat = new Intl.NumberFormat("zh-CN");
-const deltaFormat = new Intl.NumberFormat("zh-CN", { signDisplay: "exceptZero" });
+export const workspaceField = "executive-input";
+export const workspaceButton = "executive-button";
+export const workspacePrimary = "executive-button is-primary";
+const linkClass = "font-semibold text-[var(--pv-link)] underline-offset-4 hover:underline";
+const numberFormat = new Intl.NumberFormat("zh-CN");
+const signedNumber = new Intl.NumberFormat("zh-CN", { signDisplay: "exceptZero" });
 
 export function WorkspaceTime({ value }: { value?: string }) {
-  const instant = value ? new Date(value) : null;
-  return instant && !Number.isNaN(instant.getTime())
-    ? <time dateTime={value} className="tabular-nums">{dateFormat.format(instant)}</time>
-    : <span>—</span>;
+  return <BusinessDate value={value} />;
 }
 
 export function WorkspaceLink({ value, children }: { value?: string; children: React.ReactNode }) {
@@ -59,200 +49,149 @@ export function SnapshotDownload({ sha256, label, mimeType = "", kind = "raw" }:
   );
 }
 
-function SourceReferences({ references, evidence, proofPrefix }: {
-  references: string[]; evidence: DiligenceEvidence[]; proofPrefix: string;
-}) {
-  const unique = Array.from(new Set(references));
-  return (
-    <span className="inline-flex flex-wrap gap-x-3 gap-y-1">
-      {unique.map(hash => {
-        const index = evidence.findIndex(proof => proof.sha256 === hash);
-        if (index < 0) return <SnapshotDownload key={hash} sha256={hash} label="保存对应快照" />;
-        const proofId = proofPrefix + index;
-        return <button key={hash} type="button" className={linkClass + " text-xs"} onClick={() => {
-          const proof = document.getElementById(proofId);
-          proof?.scrollIntoView({ block: "center" });
-          proof?.focus({ preventScroll: true });
-        }}>证据 {index + 1}</button>;
-      })}
-    </span>
-  );
+const directLinkLabels = { repository: "开源代码仓", award: "赛事获奖公告", paper: "论文原文", demo: "演示视频", article: "文章原文" };
+
+function decisionLinks(report: DiligenceReport) {
+  const candidates = [
+    { kind: report.kind, url: report.url },
+    ...report.related.filter(link => report.claims?.some(claim =>
+      claim.verdict === "match" && claim.value === link.url))
+  ];
+  const kindSeen = new Set<string>();
+  return candidates.flatMap(({ kind, url }) => {
+    const href = businessLink(url);
+    if (!href || kindSeen.has(kind)) return [];
+    kindSeen.add(kind);
+    return [{ href, label: directLinkLabels[kind] }];
+  }).slice(0, 3);
 }
 
-function AwardSignalSummary({ signals, repository, vitality }: {
-  signals: ResearchSignals; repository?: string; vitality?: ResearchVitality;
-}) {
-  const heading = useId();
-  const safeRepository = repository ? publicResearchLink(repository) : undefined;
-  const deltas = [
-    signals.delta24h !== null && "24 小时 " + deltaFormat.format(signals.delta24h),
-    signals.delta7d !== null && "7 天 " + deltaFormat.format(signals.delta7d)
-  ].filter(Boolean).join(" · ");
-  const valueClass = "font-semibold tabular-nums text-[var(--pv-text)]";
-  const noteClass = "text-xs text-[var(--pv-text-secondary)]";
+const shapeLabels: Record<string, string> = {
+  "底层引擎/系统工程": "系统／底层工程",
+  "含评测与数据管线应用": "含评测与数据管线",
+  "早期原型/薄封装 Demo": "早期薄封装原型",
+  "纯文档/资料列表": "纯文档／资料集"
+};
+
+export function DiligenceReportView({ report, tracking }: { report: DiligenceReport; tracking?: ReactNode }) {
+  const [audit, setAudit] = useState<AuditDrawerRequest | null>(null);
+  const description = report.description?.trim() || "";
+  const prefix = description.startsWith(report.title) && description.slice(report.title.length).match(/^(?:\s*[:：–—]\s*|\s+-\s+|$)/);
+  const summary = prefix ? description.slice(report.title.length + prefix[0].length) : description;
+  const isProject = report.kind === "repository" || report.kind === "award";
+  const facts = report.facts;
+  const investor = report.investorSignals;
+  const vitality = report.vitality ?? investor?.vitality;
+  const awardClaim = report.claims?.find(claim => claim.kind === "award");
+  const snapshotCount = evidenceCount(report.evidence);
+  const stars = facts.stars ?? investor?.stars;
+  const commits = facts.commits30d ?? investor?.commitCount30d;
+  const weeks = facts.activeWeeks90d ?? investor?.activeWeeks90d;
+  const latestCommit = facts.latestCommitAt || investor?.latestCommitAt;
+  const latestRelease = facts.latestReleaseAt || investor?.latestReleaseAt;
+  const activityLimits = facts.activityLimits ?? investor?.activityLimits ?? [];
+  const award = [report.awardEvent, report.awardStatus !== "unverified" ? report.awardTier : undefined].filter(Boolean).join(" · ");
+  const team = [...new Set([report.awardInstitution, ...report.team.map(person => [person.name, person.affiliation].filter(Boolean).join(" · "))]
+    .filter((person): person is string => Boolean(person)))].slice(0, 4);
+  const stack = report.signals.find(signal => signal.label === "技术栈构成") ??
+    report.signals.find(signal => signal.label === "主要编程语言" || signal.label === "模型 SDK 清单");
+  const engineering = shapeLabels[report.shape] || (report.kind === "repository" && report.shape ? report.shape : "工程形态待核验");
+
+  const metrics = isProject ? [
+    { id: "stars", label: "公开星标", value: stars,
+      note: typeof investor?.delta7d === "number" ? "近 7 日 " + signedNumber.format(investor.delta7d)
+        : typeof investor?.delta24h === "number" ? "近 24 小时 " + signedNumber.format(investor.delta24h)
+        : investor?.observation === "baseline" ? "首次观测基线（待后续复测增量）" : "按公开时点观测" },
+    { id: "commits", label: "近 30 天提交", value: commits, note: commits == null ? "覆盖不足" : "默认分支" },
+    { id: "weeks", label: "近 90 天有提交的周数", value: weeks, note: weeks == null ? "覆盖不足" : "按连续 7 天分组" },
+  ] : [];
+  const decisions = report.claims ?? [];
+  const claims: AuditClaim[] = [
+    ...decisions.map((claim, index) => auditDecision(claim.kind || "decision-" + index, claim, claim.label || claim.kind || "声明")),
+    ...report.signals.map((signal, index) => ({ ...signal, id: "signal-" + index, origin: "public_source" as const })),
+    ...metrics.filter(metric => !decisions.some(claim => claim.kind === metric.id)).map(metric => ({
+      id: metric.id, label: metric.label, value: metric.value ?? null, detail: metric.note,
+    })),
+    ...report.team.map((person, index) => ({
+      id: "person-" + index, label: "团队公开资料", value: person.name,
+      detail: [person.role, person.affiliation, person.profileUrl, ...person.publicLinks.map(link => link.label + " " + link.url),
+        ...person.representativeRepositories.map(link => link.label + " " + link.url)].filter(Boolean).join("\n"),
+      evidence: [person.evidenceSha256], origin: "public_source" as const,
+    })),
+    ...report.questions.map((question, index) => ({
+      id: "question-" + index, label: "待核实问题", value: question, verdict: "unchecked" as const
+    }))
+  ];
+
+  function showAudit(focusClaim?: string) {
+    setAudit({ title: report.title, evidence: report.evidence, claims, focusClaim, initialTab: focusClaim ? "claims" : "sources" });
+  }
+
   return (
-    <section aria-labelledby={heading}>
-      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h4 id={heading} className="text-base font-bold text-[var(--pv-text)]">本地投研观测</h4>
-        {safeRepository && <span className="text-sm"><WorkspaceLink value={safeRepository}>已观测代码仓</WorkspaceLink></span>}
+    <article className="executive-card decision-card" aria-label={report.title}>
+      <div className="decision-topline">
+        <div>
+          <div className="executive-eyebrow">{report.kind === "award" ? "竞赛作品" : report.kind === "repository" ? "公开代码项目" : report.kind === "paper" ? "研究论文" : "公开情报"}</div>
+          <h3>{businessText(report.title)}</h3>
+          {award && <p className="decision-award">{businessText(award)}</p>}
+        </div>
+        <div className="decision-actions">
+          {tracking}
+          <EvidenceBadge count={snapshotCount} onClick={() => showAudit(report.kind === "award" ? "award" : undefined)} />
+        </div>
       </div>
-      <dl className="grid gap-x-5 gap-y-3 border-y border-[var(--pv-border)] py-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
-        <div className="space-y-1">
-          <dt className={noteClass}>星标观测</dt>
-          <dd className={valueClass}>{signals.stars === null ? "待核验" : countFormat.format(signals.stars)}</dd>
-          {signals.observation === "baseline" && <dd className={noteClass}>首次观测基线（待后续复测增量）</dd>}
-          {signals.observation === "history" && deltas && <dd className={noteClass + " tabular-nums"}>{deltas}</dd>}
-          {signals.observedAt && <dd className={noteClass}><WorkspaceTime value={signals.observedAt} /></dd>}
-        </div>
-        <div className="space-y-1">
-          <dt className={noteClass}>项目活跃度</dt>
-          <dd className={valueClass}>{vitalityLabel(vitality ?? signals.vitality)}</dd>
-          {signals.latestCommitAt && <dd className={noteClass}>最近提交 <WorkspaceTime value={signals.latestCommitAt} /></dd>}
-          {signals.commitCount30d !== null && <dd className={noteClass + " tabular-nums"}>近 30 天观测到 {countFormat.format(signals.commitCount30d)} 次提交</dd>}
-        </div>
-        <div className="space-y-1">
-          <dt className={noteClass}>商用许可尽调</dt>
-          <dd className={valueClass}>{licenseLabels[signals.licenseReview]}</dd>
-          {signals.license && <dd className={noteClass + " break-words"}>{signals.license}</dd>}
-        </div>
-        <div className="space-y-1">
-          <dt className={noteClass}>多源证据</dt>
-          <dd className={valueClass}>{signals.evidenceCount}／4 类证据</dd>
-        </div>
-      </dl>
-    </section>
-  );
-}
 
-export function DiligenceReportView({ report }: { report: DiligenceReport }) {
-  const proofPrefix = useId() + "-proof-";
-  const status = report.awardStatus ? awardStates[report.awardStatus] : undefined;
-  const awardTier = report.awardStatus === "confirmed" || report.awardStatus === "provisional" ? report.awardTier : undefined;
-  const category = report.researchCategory === "unreviewed" ? "待分类"
-    : report.researchCategory ? categoryLabels[report.researchCategory] : undefined;
-  const investorSignals = report.kind === "award" ? report.investorSignals : undefined;
-  const release = report.facts.latestRelease && (report.facts.latestReleaseKind === "prerelease"
-    ? report.facts.latestRelease + " · 预发布" : report.facts.latestRelease);
-  const facts = [
-    ["参赛单位", report.awardInstitution], ["投研分类", category],
-    ["公众号", report.kind === "article" ? report.publisher : undefined],
-    ["工程形态", status || report.kind === "article" ? undefined : report.shape], ["最近发布", release],
-    ...(investorSignals ? [] : [
-      ["Stars", report.facts.stars], ["近 30 日提交", report.facts.commits30d], ["开源许可", report.facts.license]
-    ])
-  ].filter(([, value]) => value !== null && value !== undefined && value !== "");
-  return (
-    <div className="space-y-6">
-      <header className="space-y-2">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
-          <h3 className="min-w-0 break-words text-xl font-bold"><WorkspaceLink value={report.url}>{report.title}</WorkspaceLink></h3>
-          <p className="text-xs text-[var(--pv-text-secondary)]">本次快照 <WorkspaceTime value={report.capturedAt} /></p>
-        </div>
-        {report.kind === "article" && <p className="text-sm text-[var(--pv-text-secondary)]">公众号文章</p>}
-        {(report.awardEvent || awardTier) && <p className="text-sm font-semibold text-[var(--pv-award-fg)]">
-          {[report.awardEvent, awardTier].filter(Boolean).join(" · ")}
-        </p>}
-        <ProjectEvidenceDates awardDate={report.awardDate} eventDate={report.eventDate}
-          firstCapturedAt={report.firstCapturedAt} latestActivityAt={report.latestActivityAt} />
-        {report.kind === "award" && !investorSignals && <ProjectVitality value={report.vitality} />}
-        {report.description && <p className="max-w-[72ch] whitespace-pre-wrap break-words text-sm leading-6 text-[var(--pv-text-secondary)]">{report.description}</p>}
-        <dl className="grid gap-x-5 gap-y-2 border-y border-[var(--pv-border)] py-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
-          {status && <div className="space-y-1">
-            <dt className="text-xs text-[var(--pv-text-secondary)]">获奖状态</dt>
-            <dd className={"font-semibold " + status.tone}>{status.label}</dd>
-          </div>}
-          {facts.map(([label, value]) => (
-            <div key={String(label)} className="space-y-1"><dt className="text-xs text-[var(--pv-text-secondary)]">{label}</dt><dd className="break-words font-semibold tabular-nums">{compareValue(value)}</dd></div>
-          ))}
-          {!investorSignals && report.facts.latestCommitAt && <div className="space-y-1"><dt className="text-xs text-[var(--pv-text-secondary)]">最近提交</dt><dd className="font-semibold"><WorkspaceTime value={report.facts.latestCommitAt} /></dd></div>}
-          {!investorSignals && report.facts.licenseReview && <div className="space-y-1"><dt className="text-xs text-[var(--pv-text-secondary)]">许可尽调</dt><dd className="font-semibold">{licenseLabels[report.facts.licenseReview] || report.facts.licenseReview}</dd></div>}
-        </dl>
-      </header>
+      {isProject && <div className="decision-badges" aria-label="决策判断">
+        {report.kind === "award" && <VitalityBadge value={decisions.length ? vitality : undefined} />}
+        {report.kind === "award" && <span className="executive-chip"
+          data-tone={awardClaim?.verdict === "match" ? "positive" : "review"}>
+          {report.awardStatus === "provisional" ? "拟授奖公示" : awardClaim?.verdict === "match"
+            ? "正式获奖 · 匹配" : "获奖 · " + (awardClaim ? claimLabels[awardClaim.verdict] : "旧版待复核")}
+        </span>}
+        {report.kind === "award" && <span className="executive-chip">仓库归属 · {
+          decisions.some(claim => claim.kind?.startsWith("repository") && claim.verdict === "match") ? "匹配" : "待复核"
+        }</span>}
+        <span className="executive-chip" data-tone={shapeLabels[report.shape] ? "info" : "neutral"}>{engineering}</span>
+        <LicenseBadge license={investor?.license || facts.license} review={investor?.licenseReview || facts.licenseReview} />
+      </div>}
 
-      {investorSignals && <AwardSignalSummary signals={investorSignals} repository={report.observedRepository} vitality={report.vitality} />}
-
-      {report.signals.length > 0 && (
-        <section>
-          <h4 className={titleClass}>技术判断与依据</h4>
-          <dl className="divide-y divide-[var(--pv-border)] border-y border-[var(--pv-border)]">
-            {report.signals.map((signal, index) => (
-              <div key={index} className="grid gap-2 py-3 text-sm sm:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]">
-                <dt className="font-semibold">{signal.label}</dt>
-                <dd className="min-w-0 space-y-1 break-words text-[var(--pv-text-secondary)]">
-                  <p className="font-semibold text-[var(--pv-text)]">{compareValue(signal.value)}</p>
-                  {signal.detail && <p>{signal.detail}</p>}
-                  <SourceReferences references={signal.evidence} evidence={report.evidence} proofPrefix={proofPrefix} />
-                </dd>
-              </div>
-            ))}
-          </dl>
+      <div className="decision-summary">
+        <section aria-label="项目摘要">
+          {summary && <p>{businessText(summary)}</p>}
+          {report.publisher && <p className="decision-context"><span>来源</span> {businessText(report.publisher)}</p>}
+          {(team.length > 0 || report.kind === "award" || report.kind === "repository") &&
+            <p className="decision-context"><span>团队归属</span> {team.length ? team.map(businessText).join(" / ") : "待核验"}</p>}
+          {(stack?.value || report.kind === "repository" || report.kind === "award") && <p className="decision-context"><span>技术栈</span> {stack?.value ? <button type="button" className={linkClass} aria-haspopup="dialog"
+            onClick={() => showAudit("signal-" + report.signals.indexOf(stack))}>{businessText(String(stack.value))}</button>
+            : "待获取源码构成"}</p>}
         </section>
-      )}
+        {decisionLinks(report).length > 0 && <nav aria-label="项目直达" className="decision-links">
+          {decisionLinks(report).map(link => <a key={link.href} href={link.href} target="_blank" rel="noopener noreferrer">{link.label} ↗</a>)}
+        </nav>}
+      </div>
 
-      <section>
-        <h4 className={titleClass}>团队与公开来源</h4>
-        {report.team.length ? <ul className="divide-y divide-[var(--pv-border)] border-y border-[var(--pv-border)]">
-          {report.team.map((person, index) => (
-            <li key={index} className="space-y-2 py-3 text-sm">
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 break-words">
-                <span className="font-semibold"><WorkspaceLink value={person.profileUrl}>{person.name}</WorkspaceLink></span>
-                <span className="text-xs text-[var(--pv-text-secondary)]">{[person.role, person.affiliation].filter(Boolean).join(" · ")}</span>
-                <SourceReferences references={[person.evidenceSha256].filter(Boolean)} evidence={report.evidence} proofPrefix={proofPrefix} />
-              </div>
-              {person.publicLinks.length > 0 && <div className="space-y-1"><h5 className="text-xs text-[var(--pv-text-secondary)]">原文公开的联络渠道</h5>
-                <ul className="flex flex-wrap gap-x-4 gap-y-1">
-                  {person.publicLinks.map((link, index) => <li key={index} className="flex flex-wrap items-baseline gap-1.5 break-all"><WorkspaceLink value={link.url}>{link.label}</WorkspaceLink><SourceReferences references={[link.evidenceSha256].filter(Boolean)} evidence={report.evidence} proofPrefix={proofPrefix} /></li>)}
-                </ul>
-              </div>}
-              {person.representativeRepositories.length > 0 && <div className="space-y-1"><h5 className="text-xs text-[var(--pv-text-secondary)]">其他公开仓库</h5>
-                <ul className="flex flex-wrap gap-x-4 gap-y-1">
-                  {person.representativeRepositories.map((link, index) => <li key={index} className="flex flex-wrap items-baseline gap-1.5 break-all"><WorkspaceLink value={link.url}>{link.label}</WorkspaceLink><SourceReferences references={[link.evidenceSha256].filter(Boolean)} evidence={report.evidence} proofPrefix={proofPrefix} /></li>)}
-                </ul>
-              </div>}
-            </li>
-          ))}
-        </ul> : <p className="text-sm text-[var(--pv-text-secondary)]">暂无可引用的团队公开资料。</p>}
-      </section>
-
-      {report.related.length > 0 && <section>
-        <h4 className={titleClass}>代码、论文、赛事和演示</h4>
-        <ul className="divide-y divide-[var(--pv-border)] border-y border-[var(--pv-border)]">
-          {report.related.map((related, index) => (
-            <li key={index} className="space-y-1 py-3 text-sm">
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 break-words">
-                <WorkspaceLink value={related.url}>{related.title}</WorkspaceLink>
-                <span className={related.status === "verified" ? "text-xs text-[var(--pv-verified-fg)]" : "text-xs text-[var(--pv-text-secondary)]"}>{related.status === "verified" ? "已核验关联" : "候选待核实关联"}</span>
-              </div>
-              <p className="break-words text-[var(--pv-text-secondary)]">{related.reason}</p>
-              <SourceReferences references={[related.evidenceSha256].filter(Boolean)} evidence={report.evidence} proofPrefix={proofPrefix} />
-            </li>
-          ))}
-        </ul>
-      </section>}
-
-      {report.questions.length > 0 && <section>
-        <h4 className={titleClass}>待核实问题</h4>
-        <ul className="list-disc space-y-2 ps-5 text-sm leading-5 text-[var(--pv-text-secondary)]">
-          {report.questions.map((question, index) => <li key={index}>{question}</li>)}
-        </ul>
-      </section>}
-
-      <section aria-label="尽调原文证据">
-        <h4 className={titleClass}>原文与本地快照</h4>
-        <ol className="divide-y divide-[var(--pv-border)] border-y border-[var(--pv-border)]">
-          {report.evidence.map((proof, index) => (
-            <li key={index} id={proofPrefix + index} tabIndex={-1} className="space-y-1.5 py-3 focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)]">
-              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
-                <p className="min-w-0 break-words"><WorkspaceLink value={proof.url}>{index + 1}. {proof.label}</WorkspaceLink>{proof.anchor && <span className="ml-2 text-xs text-[var(--pv-text-secondary)]">{anchorLabel(proof.anchor)}</span>}</p>
-                <SnapshotDownload sha256={proof.sha256} label="保存本地快照" mimeType={proof.mimeType} kind={proof.kind} />
-              </div>
-              <p className="break-all font-mono text-xs text-[var(--pv-text-secondary)]">SHA-256 {proof.sha256}</p>
-              <p className="text-xs text-[var(--pv-text-secondary)]">HTTP {proof.httpStatus} · <WorkspaceTime value={proof.fetchedAt} /></p>
-              {proof.quote && <p className="max-w-[72ch] break-words text-sm leading-5 text-[var(--pv-text-secondary)]">{proof.quote}</p>}
-            </li>
-          ))}
-        </ol>
-      </section>
-    </div>
+      {isProject && <div className="decision-metrics" aria-label="关键观测">
+        {metrics.map(metric => (
+          <button type="button" key={metric.id} onClick={() => showAudit(metric.id)} aria-haspopup="dialog">
+            <span>{metric.label}</span>
+            <strong>{typeof metric.value === "number" ? numberFormat.format(metric.value) : metric.value ?? "—"}</strong>
+            <small>{metric.note}</small>
+          </button>
+        ))}
+      </div>}
+      {isProject && <div className="space-y-1 text-xs text-[var(--pv-text-secondary)]">
+        <p>最近提交 <WorkspaceTime value={latestCommit} /> · 最近发版 <WorkspaceTime value={latestRelease} /></p>
+        {activityLimits.length > 0 && <p>{activityLimits.join(" · ")}</p>}
+      </div>}
+      <div className="decision-footer">
+        {report.kind === "article" ?
+          <ArticleEvidenceDates publishedAt={report.eventDate} capturedAt={report.firstCapturedAt || report.capturedAt} /> :
+          <ProjectEvidenceDates awardDate={report.awardDate} eventDate={report.eventDate}
+            firstCapturedAt={report.firstCapturedAt || report.capturedAt} latestActivityAt={report.latestActivityAt || latestCommit} />}
+        {report.questions.length > 0 && <button className={linkClass + " text-xs"} type="button"
+          onClick={() => showAudit("question-0")}>待核实 {report.questions.length} 项</button>}
+      </div>
+      <AuditEvidenceDrawer request={audit} onClose={() => setAudit(null)} />
+    </article>
   );
 }

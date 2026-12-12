@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
+from app.analytics.award_state import COMMIT_OBSERVATION_FAILED, RELEASE_OBSERVATION_FAILED
 from app.connectors.cn_sources.free_search import search_public_web
 from app.connectors.cn_sources.gitee_bilibili_connector import discover_gitee, is_bilibili_video
 from app.connectors.cn_sources.official_awards import award_project_key
@@ -12,6 +13,10 @@ from app.connectors.common import Candidate, query_url, read_json, valid_link
 from app.fetching import FetchError, PublicFetcher
 from app.manual_ingest import extract_page
 from app.provenance_gate import ProvenanceError, SnapshotStore, iso_utc, repo_identity
+from app.research.activity import (
+    COMMIT_PAGE_SIZE, INVALID_RELEASE, UNSUPPORTED_COVERAGE, commit_count_30d, has_next_page, latest_commit_by_week,
+    observed_release_dates, parse_commit_page, same_endpoint,
+)
 from app.research.models import Association, EvidenceKind, Observation, ResearchEvidence, ResearchItem
 from app.research.signals import timestamp
 
@@ -167,60 +172,74 @@ def observe_repository(fetcher: PublicFetcher, snapshots: SnapshotStore, url: st
     observed = timestamp(metadata.fetched_at)
     if observed is None:
         return observation, evidence
-    since = observed - timedelta(days=30)
     with ThreadPoolExecutor(max_workers=2) as pool:
         releases = pool.submit(read_json, fetcher, query_url(base + "/releases", per_page=8))
-        try:
-            observe_commits(fetcher, snapshots, base, host, observed, since, observation, evidence)
-        except FetchError:
-            pass
+        observe_commits(fetcher, snapshots, base, host, observed, observation, evidence)
         try:
             release_doc, release_rows = releases.result()
         except FetchError:
+            observation.activity_limits.append(RELEASE_OBSERVATION_FAILED)
             return observation, evidence
-    release_url = urlsplit(release_doc.url)
-    if (release_url.hostname == urlsplit(base).hostname and release_url.path == urlsplit(base + "/releases").path
-            and isinstance(release_rows, list)):
-        dates = [stamp for row in release_rows if isinstance(row, dict) and row.get("draft") is not True
-                 and isinstance(published := row.get("published_at"), str)
-                 and (stamp := timestamp(published)) is not None and stamp <= observed]
-        if dates:
-            observation.latest_release_at = iso_utc(max(dates))
-            evidence.append(make_proof(snapshots, release_doc, "公开版本发布日期", "repository"))
+    if not same_endpoint(release_doc, base + "/releases"):
+        observation.activity_limits.append(RELEASE_OBSERVATION_FAILED)
+        return observation, evidence
+    dated_releases, valid_releases = observed_release_dates(release_rows, observed)
+    if not valid_releases:
+        observation.activity_limits.append(INVALID_RELEASE)
+    if isinstance(release_rows, list) and (len(release_rows) >= 8 or has_next_page(release_doc)):
+        observation.activity_limits.append("公开发版仅覆盖当前分页")
+    if dated_releases:
+        observation.latest_release_at = iso_utc(max(stamp for stamp, _ in dated_releases))
+    evidence.append(make_proof(snapshots, release_doc, "公开版本发布日期", "repository"))
     return observation, evidence
 
 
-def observe_commits(fetcher, snapshots, base, host, observed, since, observation, evidence) -> None:
+def observe_commits(fetcher, snapshots, base, host, observed, observation, evidence) -> None:
+    endpoint = base + "/commits"
+    # A single unfiltered page can cover both windows when the host confirms
+    # its end. When filtered pages are used, each query has its own coverage.
+    periods = (90, 30) if host == "github.com" else (30,)
+    known_commits = set()
+    for days in periods:
+        since = observed - timedelta(days=days)
+        request_url = query_url(endpoint, since=iso_utc(since), per_page=COMMIT_PAGE_SIZE)
+        try:
+            doc, rows = read_json(fetcher, request_url)
+        except FetchError:
+            observation.activity_limits.append(f"近 {days} 日 · {COMMIT_OBSERVATION_FAILED}")
+            continue
+        page = parse_commit_page(doc, rows, endpoint=request_url, now=observed, since=since)
+        previous_overlap = {stamp for stamp in known_commits if stamp >= since}
+        known_commits.update(page.dates)
+        if page.dates:
+            latest = max(page.dates)
+            if not observation.latest_commit_at or latest > timestamp(observation.latest_commit_at):
+                observation.latest_commit_at = iso_utc(latest)
+        proof = make_proof(snapshots, doc, f"默认分支近 {days} 天提交记录", "repository")
+        evidence.append(proof)
+        if page.limits or host != "github.com":
+            reasons = page.limits or (UNSUPPORTED_COVERAGE,)
+            observation.activity_limits.extend(f"近 {days} 日 · {reason}" for reason in reasons)
+            continue
+        if not previous_overlap.issubset(page.dates):
+            observation.activity_limits.append("近 30 日 · 两个窗口的提交记录不一致")
+            continue
+        observation.recent_commit_evidence.append(proof.sha256)
+        observation.commit_count_30d = commit_count_30d(page.dates, observed)
+        if days == 90:
+            weeks = latest_commit_by_week(page.dates, observed)
+            observation.active_weeks_90d = len(weeks)
+            observation.commit_week_latest_at = [iso_utc(stamp) for stamp in weeks.values()]
+        break
+    if observation.latest_commit_at:
+        return
     try:
-        commits_doc, commits = read_json(fetcher, query_url(base + "/commits", since=iso_utc(since), per_page=100))
-        target = urlsplit(commits_doc.url)
-        if target.hostname != urlsplit(base).hostname or target.path != urlsplit(base + "/commits").path:
-            return
-        if isinstance(commits, list):
-            dates = []
-            for row in commits:
-                commit = row.get("commit") if isinstance(row, dict) else None
-                committer = commit.get("committer") if isinstance(commit, dict) else None
-                raw_date = committer.get("date") if isinstance(committer, dict) else None
-                if isinstance(raw_date, str) and (date := timestamp(raw_date)) and since <= date <= observed:
-                    dates.append(date)
-            if dates:
-                observation.latest_commit_at = iso_utc(max(dates))
-            # A full first page does not prove the total count.
-            if len(commits) == len(dates) and len(commits) < 100 and host == "github.com":
-                observation.commit_count_30d = len(dates)
-            if dates or observation.commit_count_30d is not None:
-                evidence.append(make_proof(snapshots, commits_doc, "默认分支近 30 天提交记录", "repository"))
-        if not observation.latest_commit_at:
-            last_doc, last = read_json(fetcher, query_url(base + "/commits", per_page=1))
-            target = urlsplit(last_doc.url)
-            if (target.hostname == urlsplit(base).hostname and target.path == urlsplit(base + "/commits").path
-                    and isinstance(last, list) and last and isinstance(last[0], dict)):
-                commit = last[0].get("commit")
-                committer = commit.get("committer") if isinstance(commit, dict) else None
-                date = committer.get("date") if isinstance(committer, dict) else None
-                if isinstance(date, str) and (stamp := timestamp(date)) and stamp <= observed:
-                    observation.latest_commit_at = iso_utc(stamp)
-                    evidence.append(make_proof(snapshots, last_doc, "默认分支最近提交原文", "repository"))
+        doc, rows = read_json(fetcher, query_url(endpoint, per_page=1))
     except FetchError:
-        pass
+        observation.activity_limits.append(f"最近提交 · {COMMIT_OBSERVATION_FAILED}")
+        return
+    page = parse_commit_page(doc, rows, endpoint=endpoint, now=observed, page_size=2)
+    if page.dates:
+        observation.latest_commit_at = iso_utc(max(page.dates))
+    observation.activity_limits.extend(f"最近提交 · {reason}" for reason in page.limits)
+    evidence.append(make_proof(snapshots, doc, "默认分支最近提交原文", "repository"))

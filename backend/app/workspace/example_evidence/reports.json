@@ -5,16 +5,34 @@
     "title": "Project Blackbox",
     "kind": "award",
     "url": "https://devpost.com/software/project-blackbox",
-    "capturedAt": "2026-12-11T09:10:47.196331Z",
+    "capturedAt": "2026-12-12T14:35:43.158558Z",
     "description": "Project Blackbox - Autonomous data incident repair, with proof!",
+    "publisher": "",
     "shape": "正式获奖作品",
     "awardStatus": "confirmed",
     "awardTier": "Grand Prize",
     "awardEvent": "Build with DataHub: The Agent Hackathon",
     "awardInstitution": "",
+    "awardFindings": [
+      {
+        "event": "Build with DataHub: The Agent Hackathon",
+        "edition": "",
+        "year": "2026",
+        "track": "",
+        "tier": "Grand Prize",
+        "institution": "",
+        "people": [],
+        "state": "final",
+        "evidence": [
+          "cdbdbb7f1702bed793a779b6335d20b40b4036d9fb3a33679602aa2f32f50e7f"
+        ],
+        "anchor": "award=1",
+        "exclusiveRank": false
+      }
+    ],
     "awardDate": "2026-09-10",
     "eventDate": "2026-09-10",
-    "firstCapturedAt": "2026-12-11T09:10:47.196331Z",
+    "firstCapturedAt": "2026-12-12T14:35:43.158558Z",
     "latestActivityAt": "2026-11-27T08:05:53.000000Z",
     "vitality": "confirmed_post_award_active",
     "softwareTrack": "software",
@@ -25,38 +43,281 @@
       "delta24h": null,
       "delta7d": null,
       "observation": "baseline",
-      "observedAt": "2026-12-11T09:11:02.505831Z",
+      "observedAt": "2026-12-12T14:35:51.239496Z",
       "latestCommitAt": "2026-11-27T08:05:53.000000Z",
+      "latestReleaseAt": "2026-09-08T06:54:28.000000Z",
       "latestActivityAt": "2026-11-27T08:05:53.000000Z",
       "vitality": "confirmed_post_award_active",
       "license": "Apache-2.0",
       "licenseReview": "permissive",
       "evidenceCount": 3,
-      "commitCount30d": 1
+      "commitCount30d": 1,
+      "activeWeeks90d": 1,
+      "recentCommitEvidence": [
+        "7812e7dd948d3d64eff2d5f26ec17b3ba36e765a5147d58511728e120ac0fdca"
+      ],
+      "activityLimits": [],
+      "postAwardWeeks90d": 1
     },
+    "claims": [
+      {
+        "kind": "award",
+        "verdict": "match",
+        "reason": "主办方正式结果支持该作品与奖项",
+        "value": "Build with DataHub: The Agent Hackathon · Grand Prize",
+        "label": "公开获奖发现",
+        "evidence": [
+          {
+            "url": "https://devpost.com/software/project-blackbox",
+            "label": "Devpost 获奖作品原文 · 发布摘录",
+            "kind": "notice",
+            "sha256": "cdbdbb7f1702bed793a779b6335d20b40b4036d9fb3a33679602aa2f32f50e7f",
+            "anchor": "award=1",
+            "quote": "Project Blackbox · Build with DataHub: The Agent Hackathon · Winner Grand Prize",
+            "mimeType": "text/plain",
+            "fetchedAt": "2026-12-12T14:35:44.620863Z",
+            "httpStatus": 200
+          }
+        ],
+        "input": null,
+        "decidedAt": "2026-12-12T14:35:59.266381Z"
+      },
+      {
+        "kind": "repository-0",
+        "verdict": "match",
+        "reason": "获奖作品提交页列出该仓库，仓库 README 反向链接同一获奖作品",
+        "value": "https://github.com/alejandro-publius/blackbox-datahub",
+        "label": "项目仓库归属",
+        "evidence": [
+          {
+            "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/readme",
+            "label": "提交作品链接的公开 README 原文 · 发布摘录",
+            "kind": "repository",
+            "sha256": "4eae3df6166d0712fd3bdafc02d9552f140b4fed9a43b783e5e1147168624a8b",
+            "anchor": "",
+            "quote": "https://devpost.com/software/project-blackbox",
+            "mimeType": "application/json",
+            "fetchedAt": "2026-12-12T14:35:50.433988Z",
+            "httpStatus": 200
+          }
+        ],
+        "input": null,
+        "decidedAt": "2026-12-12T14:35:59.266381Z"
+      },
+      {
+        "kind": "stars",
+        "verdict": "match",
+        "reason": "所查仓库公开星标字段的时点观测",
+        "value": "16",
+        "label": "公开星标",
+        "evidence": [
+          {
+            "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub",
+            "label": "公开仓库元数据 · 发布摘录",
+            "kind": "repository",
+            "sha256": "aebefb6c5091576c238fabb4d0e336e7bc4310e50534dc9664938bab2240c2fb",
+            "anchor": "JSON /stargazers_count",
+            "quote": "",
+            "mimeType": "application/json",
+            "fetchedAt": "2026-12-12T14:35:51.239496Z",
+            "httpStatus": 200
+          }
+        ],
+        "input": null,
+        "decidedAt": "2026-12-12T14:35:59.266381Z"
+      },
+      {
+        "kind": "commits",
+        "verdict": "match",
+        "reason": "公开默认分支提交接口覆盖完整的 30 天观测区间",
+        "value": "1",
+        "label": "近 30 天提交",
+        "evidence": [
+          {
+            "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/commits?since=2026-09-13T14%3A35%3A51.239496Z&per_page=100",
+            "label": "默认分支近 90 天提交记录 · 发布摘录",
+            "kind": "repository",
+            "sha256": "7812e7dd948d3d64eff2d5f26ec17b3ba36e765a5147d58511728e120ac0fdca",
+            "anchor": "JSON [0].commit.committer.date",
+            "quote": "2026-11-27T08:05:53Z · 9a50d35b66946619a905bd541ce7e7edb59de2dc",
+            "mimeType": "application/json",
+            "fetchedAt": "2026-12-12T14:35:51.942380Z",
+            "httpStatus": 200
+          }
+        ],
+        "input": null,
+        "decidedAt": "2026-12-12T14:35:59.266381Z"
+      },
+      {
+        "kind": "weeks",
+        "verdict": "match",
+        "reason": "公开默认分支提交接口覆盖完整的 90 天观测区间",
+        "value": "1",
+        "label": "近 90 天有提交的周数",
+        "evidence": [
+          {
+            "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/commits?since=2026-09-13T14%3A35%3A51.239496Z&per_page=100",
+            "label": "默认分支近 90 天提交记录 · 发布摘录",
+            "kind": "repository",
+            "sha256": "7812e7dd948d3d64eff2d5f26ec17b3ba36e765a5147d58511728e120ac0fdca",
+            "anchor": "JSON [0].commit.committer.date",
+            "quote": "2026-11-27T08:05:53Z · 9a50d35b66946619a905bd541ce7e7edb59de2dc",
+            "mimeType": "application/json",
+            "fetchedAt": "2026-12-12T14:35:51.942380Z",
+            "httpStatus": 200
+          }
+        ],
+        "input": null,
+        "decidedAt": "2026-12-12T14:35:59.266381Z"
+      },
+      {
+        "kind": "latest-commit",
+        "verdict": "match",
+        "reason": "对应仓库公开接口的时间记录",
+        "value": "2026-11-27T08:05:53.000000Z",
+        "label": "最近提交",
+        "evidence": [
+          {
+            "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/commits?since=2026-09-13T14%3A35%3A51.239496Z&per_page=100",
+            "label": "默认分支近 90 天提交记录 · 发布摘录",
+            "kind": "repository",
+            "sha256": "7812e7dd948d3d64eff2d5f26ec17b3ba36e765a5147d58511728e120ac0fdca",
+            "anchor": "JSON [0].commit.committer.date",
+            "quote": "2026-11-27T08:05:53Z · 9a50d35b66946619a905bd541ce7e7edb59de2dc",
+            "mimeType": "application/json",
+            "fetchedAt": "2026-12-12T14:35:51.942380Z",
+            "httpStatus": 200
+          }
+        ],
+        "input": null,
+        "decidedAt": "2026-12-12T14:35:59.266381Z"
+      },
+      {
+        "kind": "latest-release",
+        "verdict": "match",
+        "reason": "对应仓库公开接口的时间记录",
+        "value": "2026-09-08T06:54:28.000000Z",
+        "label": "最近发版",
+        "evidence": [
+          {
+            "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/releases?per_page=8",
+            "label": "公开版本发布日期 · 发布摘录",
+            "kind": "repository",
+            "sha256": "1e811e7b40ba1c2ab1d2e5eb87b54e1029d13c85ed6ce0ec62d539629585064d",
+            "anchor": "JSON [0].published_at",
+            "quote": "2026-09-08T06:54:28Z · v0.1.0",
+            "mimeType": "application/json",
+            "fetchedAt": "2026-12-12T14:35:51.918442Z",
+            "httpStatus": 200
+          }
+        ],
+        "input": null,
+        "decidedAt": "2026-12-12T14:35:59.266381Z"
+      },
+      {
+        "kind": "activity",
+        "verdict": "match",
+        "reason": "Project Blackbox · Build with DataHub: The Agent Hackathon · Grand Prize，获奖基准日 2026-09-10。已归属仓库的赛后记录为提交 2026-11-27",
+        "value": "赛后曾有开发记录",
+        "label": "赛后开发活动",
+        "evidence": [
+          {
+            "url": "https://devpost.com/software/project-blackbox",
+            "label": "Devpost 获奖作品原文 · 发布摘录",
+            "kind": "notice",
+            "sha256": "cdbdbb7f1702bed793a779b6335d20b40b4036d9fb3a33679602aa2f32f50e7f",
+            "anchor": "award=1",
+            "quote": "Project Blackbox · Build with DataHub: The Agent Hackathon · Winner Grand Prize",
+            "mimeType": "text/plain",
+            "fetchedAt": "2026-12-12T14:35:44.620863Z",
+            "httpStatus": 200
+          },
+          {
+            "url": "https://datahub.devpost.com/project-gallery",
+            "label": "主办方正式获奖作品列表 · 发布摘录",
+            "kind": "notice",
+            "sha256": "8eb43e45c8c5f8794ae92046f1437ec67580b2833663dcb46f1baf3270a091ff",
+            "anchor": "",
+            "quote": "Project Blackbox Autonomous data incident repair, with proof! Winner 22 5",
+            "mimeType": "text/plain",
+            "fetchedAt": "2026-12-12T14:35:46.996562Z",
+            "httpStatus": 200
+          },
+          {
+            "url": "https://datahub.devpost.com/details/dates",
+            "label": "主办方公布获奖日 · 发布摘录",
+            "kind": "notice",
+            "sha256": "b16102a66eebf96a26a92b8ed38bb8781c211d6b6ec3ae49d68ce9ff44b23cc3",
+            "anchor": "",
+            "quote": "Winners Announced September 10 at 2:00pm EDT · 2026-09-10T14:00:00-04:00",
+            "mimeType": "text/plain",
+            "fetchedAt": "2026-12-12T14:35:47.249830Z",
+            "httpStatus": 200
+          },
+          {
+            "url": "https://datahub.devpost.com/updates/45089-meet-the-winners",
+            "label": "主办方已发布获奖结果 · 发布摘录",
+            "kind": "notice",
+            "sha256": "e611ae3307f7862ee3cab8aed2ca9514833405297cca56587947ed1d2ca620c2",
+            "anchor": "",
+            "quote": "Meet the winners 🎉",
+            "mimeType": "text/plain",
+            "fetchedAt": "2026-12-12T14:35:48.579773Z",
+            "httpStatus": 200
+          },
+          {
+            "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/readme",
+            "label": "提交作品链接的公开 README 原文 · 发布摘录",
+            "kind": "repository",
+            "sha256": "4eae3df6166d0712fd3bdafc02d9552f140b4fed9a43b783e5e1147168624a8b",
+            "anchor": "",
+            "quote": "https://devpost.com/software/project-blackbox",
+            "mimeType": "application/json",
+            "fetchedAt": "2026-12-12T14:35:50.433988Z",
+            "httpStatus": 200
+          },
+          {
+            "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/commits?since=2026-09-13T14%3A35%3A51.239496Z&per_page=100",
+            "label": "默认分支近 90 天提交记录 · 发布摘录",
+            "kind": "repository",
+            "sha256": "7812e7dd948d3d64eff2d5f26ec17b3ba36e765a5147d58511728e120ac0fdca",
+            "anchor": "JSON [0].commit.committer.date",
+            "quote": "2026-11-27T08:05:53Z · 9a50d35b66946619a905bd541ce7e7edb59de2dc",
+            "mimeType": "application/json",
+            "fetchedAt": "2026-12-12T14:35:51.942380Z",
+            "httpStatus": 200
+          }
+        ],
+        "input": null,
+        "decidedAt": "2026-12-12T14:35:59.266381Z"
+      }
+    ],
     "signals": [
       {
         "label": "正式奖项",
         "value": "Grand Prize",
         "detail": "Build with DataHub: The Agent Hackathon",
+        "url": "",
         "evidence": [
-          "9806e99c91eac4d41f23349e01e2e8f49bed6e15e1e94bef5f4158ee0dc5cfee"
+          "cdbdbb7f1702bed793a779b6335d20b40b4036d9fb3a33679602aa2f32f50e7f"
         ]
       },
       {
         "label": "获奖公布日",
         "value": "2026-09-10",
-        "detail": "主办方公布日与正式获奖列表共同核验",
+        "detail": "Project Blackbox · Build with DataHub: The Agent Hackathon · Grand Prize",
+        "url": "https://devpost.com/software/project-blackbox#award=1",
         "evidence": [
-          "fa22e36761f2594d1938a2e3311513bb532628622532a305c817c695b823e96b",
-          "75b56bc810df4a879c7fa2a033ebd0abb45028bb827efaff95d3845dd84bbcbb",
-          "3c0ae650e82f13f9bfac2d260014913bd19166a11bc19850804a7d5508e2db54"
+          "8eb43e45c8c5f8794ae92046f1437ec67580b2833663dcb46f1baf3270a091ff",
+          "b16102a66eebf96a26a92b8ed38bb8781c211d6b6ec3ae49d68ce9ff44b23cc3",
+          "e611ae3307f7862ee3cab8aed2ca9514833405297cca56587947ed1d2ca620c2"
         ]
       },
       {
         "label": "已核验仓库的本次公开观测",
         "value": "https://github.com/alejandro-publius/blackbox-datahub",
-        "detail": "2026-12-11T09:11:02.505831Z",
+        "detail": "2026-12-12T14:35:51.239496Z",
+        "url": "",
         "evidence": [
           "aebefb6c5091576c238fabb4d0e336e7bc4310e50534dc9664938bab2240c2fb",
           "7812e7dd948d3d64eff2d5f26ec17b3ba36e765a5147d58511728e120ac0fdca",
@@ -71,12 +332,29 @@
         "evidence": [
           "7812e7dd948d3d64eff2d5f26ec17b3ba36e765a5147d58511728e120ac0fdca"
         ]
+      },
+      {
+        "label": "已核验仓库的最近发版",
+        "value": "2026-09-08T06:54:28.000000Z",
+        "detail": "v0.1.0",
+        "url": "",
+        "evidence": [
+          "1e811e7b40ba1c2ab1d2e5eb87b54e1029d13c85ed6ce0ec62d539629585064d"
+        ]
       }
     ],
     "facts": {
       "stars": 16,
       "commits30d": 1,
       "latestCommitAt": "2026-11-27T08:05:53.000000Z",
+      "latestReleaseAt": "2026-09-08T06:54:28.000000Z",
+      "activeWeeks90d": 1,
+      "postAwardWeeks90d": 1,
+      "recentCommitEvidence": [
+        "7812e7dd948d3d64eff2d5f26ec17b3ba36e765a5147d58511728e120ac0fdca"
+      ],
+      "activityObservedAt": "2026-12-12T14:35:51.239496Z",
+      "activityLimits": [],
       "latestRelease": "",
       "latestReleaseKind": "",
       "releases": null,
@@ -92,55 +370,55 @@
         "url": "https://devpost.com/software/project-blackbox",
         "label": "Devpost 获奖作品原文 · 发布摘录",
         "kind": "notice",
-        "sha256": "9806e99c91eac4d41f23349e01e2e8f49bed6e15e1e94bef5f4158ee0dc5cfee",
-        "anchor": "",
-        "quote": "Project Blackbox Build with DataHub: The Agent Hackathon Winner Grand Prize",
+        "sha256": "cdbdbb7f1702bed793a779b6335d20b40b4036d9fb3a33679602aa2f32f50e7f",
+        "anchor": "award=1",
+        "quote": "Project Blackbox · Build with DataHub: The Agent Hackathon · Winner Grand Prize",
         "mimeType": "text/plain",
-        "fetchedAt": "2026-12-11T09:10:48.414054Z",
+        "fetchedAt": "2026-12-12T14:35:44.620863Z",
         "httpStatus": 200
       },
       {
         "url": "https://datahub.devpost.com/project-gallery",
         "label": "主办方正式获奖作品列表 · 发布摘录",
         "kind": "notice",
-        "sha256": "fa22e36761f2594d1938a2e3311513bb532628622532a305c817c695b823e96b",
+        "sha256": "8eb43e45c8c5f8794ae92046f1437ec67580b2833663dcb46f1baf3270a091ff",
         "anchor": "",
         "quote": "Project Blackbox Autonomous data incident repair, with proof! Winner 22 5",
         "mimeType": "text/plain",
-        "fetchedAt": "2026-12-11T09:10:50.223266Z",
+        "fetchedAt": "2026-12-12T14:35:46.996562Z",
         "httpStatus": 200
       },
       {
         "url": "https://datahub.devpost.com/details/dates",
         "label": "主办方公布获奖日 · 发布摘录",
         "kind": "notice",
-        "sha256": "75b56bc810df4a879c7fa2a033ebd0abb45028bb827efaff95d3845dd84bbcbb",
+        "sha256": "b16102a66eebf96a26a92b8ed38bb8781c211d6b6ec3ae49d68ce9ff44b23cc3",
         "anchor": "",
         "quote": "Winners Announced September 10 at 2:00pm EDT · 2026-09-10T14:00:00-04:00",
         "mimeType": "text/plain",
-        "fetchedAt": "2026-12-11T09:10:50.504261Z",
+        "fetchedAt": "2026-12-12T14:35:47.249830Z",
         "httpStatus": 200
       },
       {
         "url": "https://datahub.devpost.com/updates/45089-meet-the-winners",
         "label": "主办方已发布获奖结果 · 发布摘录",
         "kind": "notice",
-        "sha256": "3c0ae650e82f13f9bfac2d260014913bd19166a11bc19850804a7d5508e2db54",
+        "sha256": "e611ae3307f7862ee3cab8aed2ca9514833405297cca56587947ed1d2ca620c2",
         "anchor": "",
         "quote": "Meet the winners 🎉",
         "mimeType": "text/plain",
-        "fetchedAt": "2026-12-11T09:10:52.934537Z",
+        "fetchedAt": "2026-12-12T14:35:48.579773Z",
         "httpStatus": 200
       },
       {
         "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/readme",
         "label": "提交作品链接的公开 README 原文 · 发布摘录",
         "kind": "repository",
-        "sha256": "cf9843d088b9ed5f946832588f4d3040a7654c647e6196e0f934193cd88e742d",
+        "sha256": "4eae3df6166d0712fd3bdafc02d9552f140b4fed9a43b783e5e1147168624a8b",
         "anchor": "",
         "quote": "https://devpost.com/software/project-blackbox",
         "mimeType": "application/json",
-        "fetchedAt": "2026-12-11T09:10:54.649371Z",
+        "fetchedAt": "2026-12-12T14:35:50.433988Z",
         "httpStatus": 200
       },
       {
@@ -151,18 +429,18 @@
         "anchor": "",
         "quote": "",
         "mimeType": "application/json",
-        "fetchedAt": "2026-12-11T09:11:02.505831Z",
+        "fetchedAt": "2026-12-12T14:35:51.239496Z",
         "httpStatus": 200
       },
       {
-        "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/commits?since=2026-11-11T09%3A11%3A02.505831Z&per_page=100",
-        "label": "默认分支近 30 天提交记录 · 发布摘录",
+        "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/commits?since=2026-09-13T14%3A35%3A51.239496Z&per_page=100",
+        "label": "默认分支近 90 天提交记录 · 发布摘录",
         "kind": "repository",
         "sha256": "7812e7dd948d3d64eff2d5f26ec17b3ba36e765a5147d58511728e120ac0fdca",
-        "anchor": "",
+        "anchor": "JSON [0].commit.committer.date",
         "quote": "2026-11-27T08:05:53Z · 9a50d35b66946619a905bd541ce7e7edb59de2dc",
         "mimeType": "application/json",
-        "fetchedAt": "2026-12-11T09:11:05.440610Z",
+        "fetchedAt": "2026-12-12T14:35:51.942380Z",
         "httpStatus": 200
       },
       {
@@ -170,24 +448,14 @@
         "label": "公开版本发布日期 · 发布摘录",
         "kind": "repository",
         "sha256": "1e811e7b40ba1c2ab1d2e5eb87b54e1029d13c85ed6ce0ec62d539629585064d",
-        "anchor": "",
-        "quote": "",
+        "anchor": "JSON [0].published_at",
+        "quote": "2026-09-08T06:54:28Z · v0.1.0",
         "mimeType": "application/json",
-        "fetchedAt": "2026-12-11T09:11:03.309998Z",
+        "fetchedAt": "2026-12-12T14:35:51.918442Z",
         "httpStatus": 200
       }
     ],
-    "team": [
-      {
-        "name": "Alejandro Velazquez",
-        "role": "获奖作品公开团队成员",
-        "affiliation": "",
-        "profileUrl": "",
-        "publicLinks": [],
-        "representativeRepositories": [],
-        "evidenceSha256": "9806e99c91eac4d41f23349e01e2e8f49bed6e15e1e94bef5f4158ee0dc5cfee"
-      }
-    ],
+    "team": [],
     "related": [
       {
         "title": "blackbox-datahub",
@@ -195,15 +463,16 @@
         "kind": "repository",
         "status": "verified",
         "reason": "获奖作品提交页列出该仓库，仓库 README 反向链接同一获奖作品",
-        "evidenceSha256": "cf9843d088b9ed5f946832588f4d3040a7654c647e6196e0f934193cd88e742d"
+        "evidenceSha256": "4eae3df6166d0712fd3bdafc02d9552f140b4fed9a43b783e5e1147168624a8b"
       }
     ],
     "questions": [
-      "付费客户数、收入与部署采用量，本次公开快照未核验。",
+      "本次公开快照未核验客户数量、商业部署或收入。",
       "核心流程在哪些公开测试、数据或运行实例中可复现？",
       "团队如何区分自研实现、开源依赖和第三方模型服务的贡献？",
       "如提供商业服务，仓库许可、训练数据和外部接口的使用边界如何界定？",
-      "有哪些可回查的用户验证、公开演示或近期迭代证据？"
+      "有哪些可回查的用户验证、公开演示或近期迭代证据？",
+      "公开范例只收录本项目的奖项与已确认仓库，省略个人资料和未确认归属的同名候选。"
     ]
   }
 ]

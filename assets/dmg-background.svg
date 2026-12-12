@@ -35,6 +35,6 @@
     将左侧 ProofVault 拖入右侧 Applications 文件夹即可完成安装
   </text>
   <text x="330" y="380" text-anchor="middle" font-family="SF Mono, ui-monospace, Menlo, monospace" font-size="11.5" fill="#78716C">
-    v1.0.0 · macOS Native Standalone Bundle (Embedded Python Engine)
+    macOS · Apple Silicon · 内含本地核验引擎
   </text>
 </svg>

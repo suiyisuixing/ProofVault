@@ -13,6 +13,7 @@ import { IconExternal, IconGithub, IconRadar, IconShield, IconStar, IconTarget, 
 interface Props {
   records: IntelligenceRecord[];
   backendOnline: boolean;
+  localOnly?: boolean;
   autoRefreshMinutes: AutoRefreshMinutes;
   onChangeAutoRefresh: (minutes: AutoRefreshMinutes) => void;
   onDeepDiveRepo: (repoUrl: string) => Promise<void>;
@@ -23,6 +24,7 @@ const LANGUAGES = ["", "Python", "TypeScript", "Rust", "Go", "C++"];
 export const GithubLeaderboardView: React.FC<Props> = ({
   records,
   backendOnline,
+  localOnly = false,
   autoRefreshMinutes,
   onChangeAutoRefresh,
   onDeepDiveRepo
@@ -75,7 +77,7 @@ export const GithubLeaderboardView: React.FC<Props> = ({
     try {
       if (!backendOnline) {
         setItems(source === "tracked" ? localDerivedItems : []);
-        setRefreshedAt("离线预览");
+        setRefreshedAt("本地记录");
         return;
       }
       const params = { board, source, window: windowSpan, language };
@@ -211,7 +213,7 @@ export const GithubLeaderboardView: React.FC<Props> = ({
         <div className="flex items-center gap-2 flex-wrap">
           <span className="px-2.5 py-1 rounded-md bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] mono font-semibold inline-flex items-center gap-1">
             <IconShield />
-            纯数据直拉 · 0 AI Token 省钱模式
+            不调用 AI 模型
           </span>
 
           <select
@@ -229,12 +231,12 @@ export const GithubLeaderboardView: React.FC<Props> = ({
 
           <button
             type="button"
-            disabled={loading}
+            disabled={loading || !backendOnline || localOnly}
             onClick={() => loadBoard(true)}
             className="px-3 py-1.5 rounded-lg bg-[var(--pv-primary)] hover:bg-[var(--pv-primary-hover)] text-[var(--pv-primary-fg)] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
           >
             <IconRadar />
-            {loading ? "正在拉取..." : "立即刷新榜单"}
+            {loading ? "正在拉取…" : localOnly ? "离线时仅读取缓存" : "立即刷新榜单"}
           </button>
         </div>
       </div>
@@ -253,7 +255,7 @@ export const GithubLeaderboardView: React.FC<Props> = ({
           <div className="rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border)] overflow-hidden divide-y divide-[var(--pv-border)]">
             {items.length === 0 ? (
               <div className="p-10 text-center text-xs text-[var(--pv-text-muted)]">
-                {backendOnline ? "当前榜单与筛选下暂无数据，可刷新以重新获取。" : "离线预览仅可查看本地示例的总星数，连接引擎后可获取真实榜单。"}
+                {!backendOnline ? "连接本地引擎后可读取榜单。" : localOnly ? "没有符合筛选条件的本地榜单缓存。" : "当前榜单与筛选下暂无数据，可刷新以重新获取。"}
               </div>
             ) : (
               items.map(item => (
@@ -315,7 +317,7 @@ export const GithubLeaderboardView: React.FC<Props> = ({
 
                     <button
                       type="button"
-                      disabled={!backendOnline || Boolean(importingUrl)}
+                      disabled={!backendOnline || localOnly || Boolean(importingUrl)}
                       onClick={() => importRepo(item.url)}
                       className="px-3 py-1.5 rounded-lg bg-[var(--pv-bg-elevated)] hover:bg-[var(--pv-primary)] hover:text-[var(--pv-primary-fg)] border border-[var(--pv-border)] font-semibold text-[var(--pv-text)] inline-flex items-center gap-1 transition-colors"
                     >

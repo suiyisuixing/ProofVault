@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import re
 import sqlite3
 import os
 import stat
@@ -19,6 +20,7 @@ PROJECT_KEYS = {
     "section", "outputLanguage", "editorialTitle", "editorialBody", "paper",
     "awardDate", "eventDate", "firstCapturedAt", "latestActivityAt", "vitality", "softwareTrack",
     "verifiedRepositoryUrl",
+    "latestCommitAt", "latestReleaseAt", "commits30d", "activeWeeks90d", "activityObservedAt", "activityLimits",
 }
 SOURCE_KEYS = {"title", "domain", "url", "httpCode", "status", "fetchedAt", "quote", "snapshotPath"}
 GITHUB_KEYS = {
@@ -28,8 +30,10 @@ GITHUB_KEYS = {
 
 
 def test_health_cors_database_pragmas(client, repository, data_dir):
-    assert client.get(f"{API}/health").json() == {
-        "status": "ok", "version": "1.2.0", "dbProjectsCount": 0,
+    health = client.get(f"{API}/health").json()
+    assert re.fullmatch(r"source-[0-9a-f]{64}|bundle-[0-9a-f]{64}", health.pop("buildId"))
+    assert health == {
+        "status": "ok", "version": "1.2.1", "dbProjectsCount": 0,
         "activeSchedulesCount": 0, "llmConfigured": False, "githubTokenConfigured": False,
     }
     headers = {
@@ -82,7 +86,12 @@ def test_contract_camelcase_and_lists(client, seeded):
         assert set(record["curation"]) == {"bookmarked", "rating", "notes", "tags"}
         assert set(record["sources"][0]) == SOURCE_KEYS
     domestic = client.get(f"{API}/projects/docshield").json()
-    assert domestic["metrics"] == [{"label": "复杂专利表格抽取 F1", "value": "94.2%", "refIdx": 0}]
+    [metric] = domestic["metrics"]
+    assert {key: metric[key] for key in ("label", "value", "refIdx")} == {
+        "label": "复杂专利表格抽取 F1", "value": "94.2%", "refIdx": 0,
+    }
+    assert metric["evidence"]["status"] == "matched"
+    assert metric["evidence"]["quote"] in CN_QUOTE
     assert domestic["github"]["postAwardActive"] is False
     assert domestic["awardDate"] == "" and domestic["vitality"] == "insufficient_evidence"
     assert domestic["sources"][0]["url"] == CN_URL

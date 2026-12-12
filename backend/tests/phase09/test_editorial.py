@@ -125,7 +125,7 @@ def test_rule_article_reports_a_verified_award_and_retains_original_excerpt():
         "award": AwardInfo(event="科创竞赛", year="2026", tier="一等奖"),
     })
     _, body = rule_article(record, "en")
-    assert all(term in body for term in ("一等奖", "科创竞赛", "2026", "Apache-2.0", record.summary))
+    assert all(term in body for term in ("一等奖", "科创竞赛", "2026", "Apache-2.0", QUOTE))
 
 
 def test_markdown_preserves_prose_symbols_and_audit_evidence_without_active_tags():

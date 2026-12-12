@@ -23,7 +23,7 @@ from app.provenance_gate import (
     repo_identity,
     validate_source_url,
 )
-from app.schemas import GithubTelemetry, IntelligenceRecord, ManualProject, Region, SourceEvidence
+from app.schemas import GithubTelemetry, IntelligenceRecord, ManualProject, Region, RepositoryCandidate, SourceEvidence
 
 if TYPE_CHECKING:
     from app.audit.recording import RunRecorder
@@ -46,6 +46,7 @@ class PageText:
     text: str
     associations: list[str] = field(default_factory=list)
     has_citation: bool = False
+    repositories: list[RepositoryCandidate] = field(default_factory=list)
 
 
 def region_for_url(url: str) -> Region:
@@ -53,6 +54,37 @@ def region_for_url(url: str) -> Region:
     if host in {"gitee.com", "bilibili.com"} or host.endswith((".cn", ".中国", ".xn--fiqs8s", ".gitee.com", ".bilibili.com")):
         return "cn"
     return "global"
+
+
+def html_source_text(main) -> str:
+    # Keep inline text together while preserving headings, paragraphs and table rows.
+    for element in main.find_all(["h1", "h2", "h3", "h4", "p", "li", "tr", "br", "pre", "blockquote"]):
+        element.insert_before("\n")
+        element.insert_after("\n")
+    return "\n".join(clean for line in main.get_text(" ").splitlines() if (clean := normalize_text(line)))
+
+
+REPOSITORY_ROLES = (
+    ("dependency", re.compile(r"第三方|依赖库|依赖项|依赖于|基于|dependency|dependencies|built on|uses\s+library", re.I)),
+    ("comparison", re.compile(r"对照|基线|比较|baseline|benchmark implementation|comparison", re.I)),
+    ("reference", re.compile(r"引用|参考|reference|example implementation|inspired by", re.I)),
+    ("project", re.compile(r"项目(?:的|官方)?(?:代码|源码|仓库)|官方(?:代码|源码|仓库)|本项目|official\s+(?:repository|repo|source)|(?:our|project(?:'s)?)\s+(?:code|source|repository|repo)", re.I)),
+)
+
+
+def repository_link(document: FetchedDocument, link, url: str, index: int) -> RepositoryCandidate:
+    container = link.find_parent(["p", "li", "tr", "blockquote", "dd"])
+    text = normalize_text((container or link).get_text(" ", strip=True))
+    link_text = normalize_text(link.get_text(" ", strip=True))
+    role = next((label for label, pattern in REPOSITORY_ROLES if pattern.search(link_text)), "unknown")
+    if role == "unknown" and container and len(container.find_all("a", href=True)) == 1:
+        role = next((label for label, pattern in REPOSITORY_ROLES if pattern.search(text)), "unknown")
+    return RepositoryCandidate(
+        url=url, role=role, status="insufficient" if role in {"project", "unknown"} else "not_checked",
+        reason="需取得仓库端对项目来源的公开反向链接" if role in {"project", "unknown"}
+        else "该链接指向依赖、参考资料或对照实现", source_url=document.url,
+        quote=text[:600], anchor=f"链接 {index}", checked_at=document.fetched_at,
+    )
 
 
 def extract_html(document: FetchedDocument) -> PageText:
@@ -76,10 +108,11 @@ def extract_html(document: FetchedDocument) -> PageText:
     )
     if (heading := main.select_one("h1")) is not None:
         title = heading.get_text(" ", strip=True) or title
-    text = main.get_text(" ", strip=True)
-    repo_link = award_link = ""
+    text = html_source_text(main)
+    award_link = ""
+    repositories = []
     already_repo = repo_identity(document.url) is not None
-    for element in main.select("a[href]"):
+    for index, element in enumerate(main.select("a[href]"), 1):
         href = str(element["href"]).strip()
         if not href or href.startswith("#"):
             continue
@@ -88,13 +121,11 @@ def extract_html(document: FetchedDocument) -> PageText:
             validate_source_url(link)
         except ValueError:
             continue
-        if not already_repo and not repo_link and repo_identity(link) is not None:
-            repo_link = link
+        if not already_repo and repo_identity(link) is not None:
+            repositories.append(repository_link(document, element, link, index))
         if not award_link and COMPETITION_LINK.search(element.get_text(" ", strip=True)):
             award_link = link
-        if (already_repo or repo_link) and award_link:
-            break
-    return PageText(title, str(description), text, [link for link in (repo_link, award_link) if link], has_citation)
+    return PageText(title, str(description), text, [award_link] if award_link else [], has_citation, repositories)
 
 
 def extract_pdf(document: FetchedDocument) -> PageText:
@@ -132,7 +163,7 @@ def extract_page(document: FetchedDocument) -> PageText:
     else:
         raise FetchError("来源响应中没有可处理的网页、PDF 或文本")
     page.description = normalize_text(page.description.replace("\x00", ""))
-    page.text = normalize_text(page.text.replace("\x00", ""))
+    page.text = "\n".join(clean for line in page.text.replace("\x00", "").splitlines() if (clean := normalize_text(line)))
     best_text = max(page.description, page.text, key=len)
     if len(best_text) < 10 or not any(char.isalnum() for char in best_text):
         raise FetchError("来源缺少至少 10 字符的可引用原文")
@@ -160,6 +191,7 @@ def read_repository(
     settings: Settings,
     sources: list[SourceEvidence],
     captures: dict[str, str],
+    *, project_source: str = "",
 ) -> GithubTelemetry | None:
     host, owner, name = identity
     api_base = "https://api.github.com/repos" if host == "github.com" else "https://gitee.com/api/v5/repos"
@@ -194,6 +226,9 @@ def read_repository(
     ):
         return None
 
+    if project_source and not source_backlink(data.get("homepage"), project_source):
+        return GithubTelemetry()
+
     def count(key: str) -> int:
         value = data.get(key)
         return value if type(value) is int and 0 <= value < 2**63 else 0
@@ -204,6 +239,8 @@ def read_repository(
     language = data.get("language")
     keys = ("full_name", "html_url", "stargazers_count", "forks_count", "open_issues_count", "description")
     metadata = {key: data[key] for key in keys if key in data}
+    if project_source:
+        metadata["homepage"] = data["homepage"]
     if isinstance(license_info, str):
         metadata["license"] = license_info
     if isinstance(language, str) and language:
@@ -245,6 +282,31 @@ def read_repository(
         last_commit_iso=commit_iso,
         vitality_note="尚未核验最近提交时间",
     )
+
+
+def source_backlink(value, project_source: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        got, expected = (validate_source_url(url) for url in (value, project_source))
+    except ValueError:
+        return False
+
+    def page(parts):
+        return (parts.scheme, parts.hostname.removeprefix("www."), parts.port or 443,
+                parts.path.rstrip("/"), parts.query)
+
+    return page(got) == page(expected)
+
+
+def checked_candidates(page: PageText) -> list[RepositoryCandidate]:
+    candidates = {}
+    ranked = {"dependency": 0, "comparison": 0, "reference": 0, "project": 1, "unknown": 2}
+    for candidate in sorted(page.repositories, key=lambda link: (ranked[link.role], link.url.casefold(), link.quote)):
+        identity = repo_identity(candidate.url)
+        if identity:
+            candidates.setdefault(tuple(part.casefold() for part in identity), candidate)
+    return list(candidates.values())
 
 
 def build_manual_record(
@@ -294,6 +356,7 @@ def build_manual_record(
             description = json.loads(raw_metadata).get("description")
             description = normalize_text(description) if isinstance(description, str) else ""
             page = PageText(github.repo, description, description or sources[0].quote)
+        candidates = checked_candidates(page)
         seen = {submitted_url, primary_url, *captures}
         for idx, url in enumerate(payload.extra_urls):
             if url.strip() in seen:
@@ -303,7 +366,14 @@ def build_manual_record(
             except FetchError as error:
                 raise FetchError(f"extraUrls[{idx}] 核验失败（{error}）") from None
             seen.update((url.strip(), document.url))
-        for url in page.associations:
+            if repo_identity(document.url) and not any(repo_identity(link.url) == repo_identity(document.url) for link in candidates):
+                candidates.append(RepositoryCandidate(
+                    url=document.url, role="unknown", status="not_checked", source_url=primary_url,
+                    reason="用户补充的仓库线索，需独立核验归属", origin="user",
+                    checked_at=document.fetched_at,
+                ))
+        search_urls = [link.url for link in candidates if link.role in {"project", "unknown"}]
+        for url in [*page.associations, *search_urls[:5]]:
             if url not in seen:
                 try:
                     document, _ = add_page(url)
@@ -311,13 +381,34 @@ def build_manual_record(
                     continue
                 seen.update((url, document.url))
 
-        if github is None:
-            candidates = dict.fromkeys(repo_identity(source.url) for source in sources)
-            for identity in candidates:
-                if identity is not None:
-                    github = read_repository(identity, telemetry_fetcher, settings, sources, captures)
-                    if github is not None:
-                        break
+        if (identity := repo_identity(primary_url)) and repo_identity(submitted_url) == identity:
+            github = github or read_repository(identity, telemetry_fetcher, settings, sources, captures)
+            if github:
+                candidates.insert(0, RepositoryCandidate(
+                    url=github.url, role="project", status="matched", reason="输入直接指向该公开仓库",
+                    source_url=sources[0].url, quote=github.repo, checked_at=sources[0].fetched_at,
+                    evidence_urls=[source.url for source in sources if repo_identity(source.url) == identity],
+                ))
+        else:
+            proven = []
+            for index, candidate in enumerate(candidates):
+                if candidate.role != "project":
+                    continue
+                identity = repo_identity(candidate.url)
+                metadata = read_repository(identity, telemetry_fetcher, settings, sources, captures,
+                                           project_source=primary_url) if identity else None
+                if metadata is None:
+                    candidates[index] = candidate.model_copy(update={
+                        "status": "fetch_failed", "reason": "仓库接口未取得可用的公开元数据",
+                    })
+                elif metadata.has_repo:
+                    candidates[index] = candidate.model_copy(update={
+                        "status": "matched", "reason": "项目原文标明官方仓库，公开仓库主页反向指向该项目原文",
+                        "evidence_urls": [source.url for source in sources if repo_identity(source.url) == identity],
+                    })
+                    proven.append(metadata)
+            if len(proven) == 1:
+                github = proven[0]
         github = github or GithubTelemetry()
 
     region = region_for_url(primary_url) if payload.region == "auto" else payload.region
@@ -340,7 +431,8 @@ def build_manual_record(
         topic=normalize_text(payload.topic) or "未分类",
         name=name,
         subtitle=page.description[:120],
-        summary=summary[:220],
+        summary=normalize_text(summary)[:220],
         github=github,
+        repository_candidates=candidates,
         sources=sources,
     ), captures

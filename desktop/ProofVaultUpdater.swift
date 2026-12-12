@@ -29,7 +29,11 @@ private func runningInstances(_ identifier: String) -> [NSRunningApplication] {
 private func launch(_ target: URL, identifier: String, dataDirectory: String) throws {
     let opener = Process()
     opener.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    opener.arguments = ["-n", "--env", "PROOFVAULT_DATA_DIR=\(dataDirectory)", target.path]
+    var arguments = ["-n", "--env", "PROOFVAULT_DATA_DIR=\(dataDirectory)"]
+    if ProcessInfo.processInfo.environment["PROOFVAULT_OFFLINE"] == "1" {
+        arguments += ["--env", "PROOFVAULT_OFFLINE=1"]
+    }
+    opener.arguments = arguments + [target.path]
     try opener.run()
     opener.waitUntilExit()
     guard opener.terminationStatus == 0 else { throw HelperFailure.launchRefused }

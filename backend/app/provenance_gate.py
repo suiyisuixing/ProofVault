@@ -11,7 +11,8 @@ from urllib.parse import SplitResult, urlsplit
 from app.analytics.award_state import assess_vitality
 from app.config import get_data_dir
 from app.filesystem import exclusive_file_lock, write_bytes_atomically, write_json_atomically
-from app.schemas import IntelligenceRecord, SourceEvidence
+from app.metric_grounding import bound_measurement, named_in
+from app.schemas import IntelligenceRecord, MetricEvidence, MetricItem, SourceEvidence
 
 HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.I | re.ASCII)
 REPO_PART = re.compile(r"[a-z0-9_][a-z0-9._-]*", re.I | re.ASCII)
@@ -216,6 +217,36 @@ def metric_occurs(value: str, text: str) -> bool:
     return re.search(pattern, text) is not None
 
 
+
+def metric_can_infer_subject(record: IntelligenceRecord, index: int) -> bool:
+    source = record.sources[index]
+    return index == 0 or named_in(record.name, source.title) or (
+        bool(source.url == record.github.url) and source.domain in {"github.com", "gitee.com"}
+    )
+
+
+def metric_evidence(
+    record: IntelligenceRecord, metric: MetricItem, text: str, *, quote: str = "",
+) -> MetricEvidence | None:
+    index = metric.ref_idx
+    if not 0 <= index < len(record.sources):
+        return None
+    original = assertion_text(text)
+    candidate = bound_measurement(
+        metric.label, metric.value, original, record.name,
+        allow_implicit=metric_can_infer_subject(record, index), quote=quote,
+    )
+    if candidate is None:
+        return None
+    previous = metric.evidence
+    return MetricEvidence(
+        status="matched", origin="public_source", subject=record.name, polarity="affirmative",
+        metric=candidate.metric, condition=candidate.condition, quote=candidate.quote,
+        anchor=f"快照文本第 {candidate.line} 行",
+        checked_at=previous.checked_at if previous and previous.quote == candidate.quote else iso_utc(datetime.now(UTC)),
+        reason="同一断言的主体、指标、数值、单位和报告条件与快照一致",
+    )
+
 def matching_source_texts(
     source: SourceEvidence, snapshots: SnapshotStore, captures: Mapping[str, str] | None = None,
     *, label: str = "source",
@@ -251,20 +282,22 @@ def validate_record(
     if not record.sources:
         raise ProvenanceError("sources 至少需要 1 条已核验来源")
 
-    metrics_by_source: dict[int, list[tuple[int, str]]] = defaultdict(list)
+    metrics_by_source: dict[int, list[tuple[int, MetricItem]]] = defaultdict(list)
     for idx, metric in enumerate(record.metrics):
         if not 0 <= metric.ref_idx < len(record.sources):
             raise ProvenanceError(f"metrics[{idx}].refIdx 越界")
-        metrics_by_source[metric.ref_idx].append((idx, metric.value))
+        metrics_by_source[metric.ref_idx].append((idx, metric))
 
     verified_repos = set()
     for idx, source in enumerate(record.sources):
         label = f"sources[{idx}]"
-        matching = list(map(normalize_text, matching_source_texts(source, snapshots, captures, label=label)))
-        for metric_idx, value in metrics_by_source[idx]:
-            matching = [text for text in matching if metric_occurs(value, text)]
+        matching = matching_source_texts(source, snapshots, captures, label=label)
+        for metric_idx, metric in metrics_by_source[idx]:
+            matching = [text for text in matching if metric_occurs(metric.value, normalize_text(text)) and (
+                not metric.evidence or metric_evidence(record, metric, text, quote=metric.evidence.quote) is not None
+            )]
             if not matching:
-                raise ProvenanceError(f"metrics[{metric_idx}].value 在对应来源快照中未找到")
+                raise ProvenanceError(f"metrics[{metric_idx}].value 或指标绑定在对应来源快照中未找到")
         identity = repo_identity(source.url)
         if identity is not None:
             verified_repos.add(tuple(part.casefold() for part in identity))

@@ -7,6 +7,7 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
+from app.analytics.award_claims import AwardFinding, AwardScope, exact_key
 from app.analytics.diligence_models import DiligenceReport, DiligenceSignal, RelatedEvidence, TeamEvidence
 from app.analytics.diligence_sources import EvidenceReader
 from app.connectors.common import valid_link
@@ -88,27 +89,58 @@ def read_award_date(reader: EvidenceReader, event: str, project_url: str, observ
     return "", []
 
 
-def read_submission(report: DiligenceReport, reader: EvidenceReader, document: FetchedDocument) -> tuple[ResearchItem, set[str]]:
+def read_submission(report: DiligenceReport, reader: EvidenceReader, document: FetchedDocument,
+                    award_scope: AwardScope | None = None, tier: str = "") -> tuple[ResearchItem, set[str]]:
     article = devpost_article(document)
     if not article.award.tier:
         raise FetchError("公开作品页尚未提供可核验的奖项")
     soup = read_soup(document)
     report.title, report.url, report.description = article.name, document.url, article.summary
     report.shape, report.award_status = "正式获奖作品", "confirmed"
-    report.award_tier, report.award_event = article.award.tier, article.award.event
-    source = reader.record(document, "Devpost 获奖作品原文", "notice", quote=article.evidence[0].source.quote)
-    report.evidence.append(source)
+    people = list(dict.fromkeys(name for tag in soup.select("#app-team a.user-profile-link")
+                               if (name := normalize_text(tag.get_text(" ", strip=True))) and len(name) <= 160))
+    event_links = devpost_event_links(soup, document.url)
+    events = dict(event_links)
+    for index, marker in enumerate(soup.select(".software-list-content li > .winner"), start=1):
+        group = marker.find_parent(class_="software-list-content")
+        heading = group.select_one("p a") if group else None
+        event_name = normalize_text(heading.get_text(" ", strip=True)) if heading else ""
+        if event_name not in events:
+            continue
+        award = normalize_text(marker.parent.get_text(" ", strip=True))
+        prize = normalize_text(award[len(marker.get_text(" ", strip=True)):]) or "Winner"
+        source = reader.record(document, "Devpost 获奖作品原文", "notice", anchor=f"award={index}",
+                               quote=f"{article.name} · {event_name} · {award}")
+        report.evidence.append(source)
+        report.award_findings.append(AwardFinding(event=event_name, tier=prize[:180], state="final", people=people,
+                                                   anchor=source.anchor, evidence=[source.sha256]))
+    if not report.award_findings:
+        source = reader.record(document, "Devpost 获奖作品原文", "notice", quote=article.evidence[0].source.quote)
+        report.evidence.append(source)
+        if article.award.event and len(events) == 1:
+            report.award_findings.append(AwardFinding(event=article.award.event, tier=article.award.tier,
+                                                       state="final", people=people, evidence=[source.sha256]))
+    event_scope = AwardScope(award_scope.event, track=award_scope.track) if award_scope else None
+    selection = next((candidate for candidate in report.award_findings
+                      if event_scope and event_scope.matches(candidate.scope) and exact_key(tier) == exact_key(candidate.tier)), None)
+    report.award_tier, report.award_event = ((selection.tier, selection.event) if selection else
+                                           (article.award.tier, article.award.event))
+    selected = selection or next((row for row in report.award_findings
+                                  if row.event == report.award_event and row.tier == report.award_tier), None)
+    source = next((proof for proof in report.evidence if selected and proof.anchor == selected.anchor), report.evidence[0])
     report.signals.append(DiligenceSignal(label="正式奖项", value=report.award_tier, detail=report.award_event, evidence=[source.sha256]))
-    event = next((link for name, link in devpost_event_links(soup, document.url) if name == report.award_event), "")
-    if event:
+    # A shared display name cannot select between different organizers or editions.
+    hosts = {urlsplit(link).hostname for name, link in event_links if name == report.award_event}
+    event = events.get(report.award_event, "")
+    if event and selected and len(hosts) == 1:
         report.award_date, proofs = read_award_date(reader, event, document.url, document.fetched_at)
         report.event_date = report.award_date
         report.evidence.extend(proofs)
         if proofs:
-            report.signals.append(DiligenceSignal(label="获奖公布日", value=report.award_date, detail="主办方公布日与正式获奖列表共同核验",
-                                                  evidence=[proof.sha256 for proof in proofs]))
-    people = list(dict.fromkeys(name for tag in soup.select("#app-team a.user-profile-link")
-                               if (name := normalize_text(tag.get_text(" ", strip=True))) and len(name) <= 160))
+            for finding in report.award_findings:
+                if finding.event == report.award_event:
+                    finding.year = report.award_date[:4]
+            report.record_award_date(source, proofs)
     report.team = [TeamEvidence(name=name, role="获奖作品公开团队成员", evidence_sha256=source.sha256) for name in people]
     item = ResearchItem(id=report.key, title=article.name, region="global", status="confirmed", event=report.award_event,
                         captured_at=document.fetched_at, award_date=report.award_date, tier=report.award_tier,

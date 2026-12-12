@@ -1,4 +1,4 @@
-import type { ContentSection, DailyArticleCard, RegionScope } from "./types/intelligence";
+import type { ContentSection, DailyArchiveDetail, DailyArticleCard, RegionScope } from "./types/intelligence";
 
 export const DAILY_SECTIONS = [
   { id: "all", label: "全部内容", update: "更新今日内容" },
@@ -22,4 +22,18 @@ export function filterDailyItems<T extends Pick<DailyArticleCard, "section" | "r
     (section === "all" || item.section === section) &&
     (viewRegion === "all" || item.region === viewRegion)
   );
+}
+
+// Filtered and unfiltered archives can have different last-run times on the same day.
+// Match the actual articles and versions, irrespective of their presentation order.
+export function matchesReading(archive: DailyArchiveDetail, visible: readonly DailyArticleCard[]): boolean {
+  const expected = new Map(visible.map(card => [card.id, JSON.stringify(card)]));
+  if (!expected.size || archive.projectIds.length !== expected.size ||
+      new Set(archive.projectIds).size !== expected.size || archive.articles?.length !== expected.size ||
+      !archive.projectIds.every(id => expected.has(id))) return false;
+  for (const card of archive.articles) {
+    if (expected.get(card.id) !== JSON.stringify(card)) return false;
+    expected.delete(card.id);
+  }
+  return expected.size === 0;
 }

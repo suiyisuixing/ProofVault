@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AutoRefreshMinutes,
   CollectJobProgress,
@@ -34,12 +34,9 @@ import {
   updateSettings
 } from "./services/apiClient";
 import {
-  IconAuditLog,
   IconCalendar,
   IconFolder,
   IconGithub,
-  IconPalette,
-  IconRefresh,
   IconSearch,
   IconSettings,
   ProofVaultLogo
@@ -58,11 +55,12 @@ import { WorkspaceView } from "./components/WorkspaceView";
 import { DisciplineToggle } from "./components/ProjectEvidenceDates";
 import { initialSettingsTab } from "./workspaceReading";
 
+const START_LAYOUT = "diligence";
+
 const PRIMARY_NAV = [
-  { id: "diligence", label: "项目与名单穿透尽调", icon: IconSearch },
-  { id: "daily", label: "线索发现流", icon: IconCalendar },
-  { id: "folio", label: "档案与盯盘", icon: IconFolder },
-  { id: "audit", label: "运行审计记录", icon: IconAuditLog }
+  { id: START_LAYOUT, label: "项目与名单尽调", icon: IconSearch },
+  { id: "folio", label: "盯盘与异动", icon: IconFolder },
+  { id: "daily", label: "线索发现流", icon: IconCalendar }
 ] as const;
 
 const DISCOVERY_NAV = [
@@ -83,23 +81,26 @@ export const App: React.FC = () => {
     return saved && THEME_OPTIONS.some(t => t.id === saved) ? saved : "daylight-archival";
   });
 
-  const [layout, setLayout] = useState<ViewLayout>(() => {
-    const saved = localStorage.getItem("pv_layout_v3");
-    return [...PRIMARY_NAV, ...DISCOVERY_NAV].find(item => item.id === saved)?.id ?? "diligence";
-  });
-  const [dailySection, setDailySection] = useState<ContentSection>(() => {
-    const saved = localStorage.getItem("pv_layout_v2");
-    return saved === "papers" || saved === "awards" || saved === "github" ? saved : "all";
-  });
+  // An upgrade may leave the old feed or a filtered subpage in local storage.
+  const [layout, setLayout] = useState<ViewLayout>(START_LAYOUT);
+  const [dailySection, setDailySection] = useState<ContentSection>("all");
+  const [readingDate, setReadingDate] = useState("");
+  const readingPosition = useRef({ date: "", top: 0 });
+  const [engineOffline, setEngineOffline] = useState(false);
+  const [settingsReady, setSettingsReady] = useState<boolean | null>(null);
+  const initialRefresh = useRef(true);
+  const refreshSequence = useRef(0);
   const [dailyViewRegion, setDailyViewRegion] = useState<RegionScope>("all");
-  const [folioView, setFolioView] = useState<FolioView>("archive");
+  const [watchTarget, setWatchTarget] = useState<string>();
+  const [folioView, setFolioView] = useState<FolioView>("watchlist");
   const [diligenceTarget, setDiligenceTarget] = useState<{ id?: string; query?: string } | null>(null);
   const [earlyResearch, setEarlyResearch] = useState(false);
   const [showAllDisciplines, setShowAllDisciplines] = useState(false);
   const [researchProject, setResearchProject] = useState<{ id: string; name: string } | null>(null);
   const [searchSeed, setSearchSeed] = useState("");
   const [ledgerDetailOpen, setLedgerDetailOpen] = useState(false);
-  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [quickDiligence, setQuickDiligence] = useState("");
+  const [networkAvailable, setNetworkAvailable] = useState(() => typeof navigator === "undefined" || navigator.onLine !== false);
   const [notice, setNotice] = useState("");
 
   // Secondary filtering states (only shown when user enters advanced ledger/folio views)
@@ -129,7 +130,8 @@ export const App: React.FC = () => {
   const [modalTab, setModalTab] = useState<SettingsModalTab | null>(() =>
     initialSettingsTab(typeof window === "undefined" ? "" : window.location.search));
   const [healthIsTrial, setHealthIsTrial] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.2.0");
+  const [appVersion, setAppVersion] = useState("1.2.1");
+  const [buildId, setBuildId] = useState<string>();
   const [schedules, setSchedules] = useState<ScheduleRule[]>([]);
   const [settings, setSettings] = useState<SystemSettingsView>(() => createDefaultSettings());
   const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus>(() => createDefaultUpdaterStatus());
@@ -140,14 +142,19 @@ export const App: React.FC = () => {
   }, [theme]);
 
   useEffect(() => {
-    saveViewPreference("pv_layout_v3", layout);
-  }, [layout]);
+    saveViewPreference("pv_layout_v3", START_LAYOUT);
+  }, []);
 
   const refreshFromBackend = useCallback(async (): Promise<boolean> => {
+    const sequence = ++refreshSequence.current;
     const health = await checkBackendHealth();
+    if (sequence !== refreshSequence.current) return true;
     setNotice("");
     setBackendOnline(health.online);
+    setEngineOffline(Boolean(health.offline));
+    setBuildId(health.buildId);
     if (!health.online) {
+      setSettingsReady(false);
       setLiveRecords(null);
       setSchedules([]);
       return false;
@@ -158,22 +165,29 @@ export const App: React.FC = () => {
     setAppVersion(health.version);
     setHealthIsTrial(health.releaseChannel === "trial");
     setBootingEngine(false);
+    if (!initialRefresh.current) setRefreshTrigger(n => n + 1);
+    initialRefresh.current = false;
     const [projects, rules, prefs, updater] = await Promise.allSettled([
       fetchProjects({ region: "all", topic: "全部课题", q: "", onlyActive: false, sort: "updated" }),
-      fetchSchedules(), fetchSettings(), fetchUpdaterStatus(health.version)
+      fetchSchedules(), fetchSettings().then(prefs => {
+        if (sequence === refreshSequence.current) {
+          setSettings(prefs);
+          setSettingsReady(true);
+        }
+      }), fetchUpdaterStatus(health.version)
     ]);
+    if (sequence !== refreshSequence.current) return true;
     if (projects.status === "fulfilled") {
       const { items, counts, topics } = projects.value;
       setLiveRecords(items);
       setCounts(counts);
       setTopics(["全部课题", ...topics.filter(topic => topic !== "全部课题")]);
-      setRefreshTrigger(n => n + 1);
     }
     if (rules.status === "fulfilled") setSchedules(rules.value);
-    if (prefs.status === "fulfilled") setSettings(prefs.value);
+    if (prefs.status === "rejected") setSettingsReady(false);
     if (updater.status === "fulfilled" && updater.value) setUpdaterStatus(updater.value);
     if ([projects, rules, prefs].some(result => result.status === "rejected")) {
-      setNotice("部分数据读取失败。点击右上角本地引擎状态可以重试。");
+      setNotice("部分数据读取失败。可在「设置与信源状态」重试。");
     }
     return true;
   }, []);
@@ -182,6 +196,7 @@ export const App: React.FC = () => {
     let cancelled = false;
     let attempts = 0;
     const pollUntilOnline = async () => {
+      if (cancelled) return;
       const ok = await refreshFromBackend();
       if (cancelled || ok) return;
       attempts += 1;
@@ -200,14 +215,24 @@ export const App: React.FC = () => {
     };
   }, [refreshFromBackend]);
 
-  const allPool = liveRecords ?? [];
+  useEffect(() => {
+    const update = () => setNetworkAvailable(navigator.onLine);
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
+
+  const allPool = useMemo(() => liveRecords ?? [], [liveRecords]);
 
   const displayedRecords = useMemo(() => {
     const list = allPool.filter(r => {
       if (region !== "all" && r.region !== region) return false;
       if (selectedTopic !== "全部课题" && r.topic !== selectedTopic) return false;
       if (!showAllDisciplines && r.softwareTrack === "other") return false;
-      if (onlyActive && r.vitality !== "confirmed_post_award_active") return false;
+      if (onlyActive && r.vitality !== "recent_post_award_maintenance") return false;
       if (filterQuery.trim()) {
         const q = filterQuery.trim().toLowerCase();
         const hay = [
@@ -237,10 +262,11 @@ export const App: React.FC = () => {
   }, [allPool, region, selectedTopic, onlyActive, filterQuery, sortBy, showAllDisciplines]);
 
   useEffect(() => {
+    if (layout === "ledger" && ledgerDetailOpen && selectedId && !allPool.some(item => item.id === selectedId)) return;
     if (displayedRecords.length > 0 && !displayedRecords.some(r => r.id === selectedId)) {
       setSelectedId(displayedRecords[0].id);
     }
-  }, [displayedRecords, selectedId]);
+  }, [displayedRecords, selectedId, layout, ledgerDetailOpen, allPool]);
 
   const comparedRecords = useMemo(
     () => allPool.filter(r => compareIds.includes(r.id)),
@@ -284,7 +310,7 @@ export const App: React.FC = () => {
         ? "GitHub 高潜开源仓库"
         : "每日精选内容更新");
 
-    if (backendOnline) {
+    if (backendOnline && !engineOffline && networkAvailable && settingsReady) {
       if (collecting) return;
       setCollecting(true);
       try {
@@ -311,6 +337,8 @@ export const App: React.FC = () => {
           },
           ev => setJobProgress(ev)
         );
+        setReadingDate("");
+        readingPosition.current = { date: "", top: 0 };
         await refreshFromBackend();
         return;
       } catch (err) {
@@ -336,17 +364,7 @@ export const App: React.FC = () => {
       }
     }
 
-    setJobProgress({
-      jobId: "preview",
-      step: 4,
-      totalSteps: 4,
-      stage: "verify_persist",
-      status: "done",
-      progress: 100,
-      message: `已刷新「${sectionName}」本地预览卡片。`,
-      addedCount: 0,
-      addedIds: []
-    });
+    setNotice("暂时无法采集。请检查本地引擎、网络连接和信源设置。");
   };
 
   // Fixed section update button handler: respects settings.confirmBeforeUpdate!
@@ -362,6 +380,7 @@ export const App: React.FC = () => {
     if (backendOnline) {
       const updated = await updateSettings(payload);
       setSettings(updated);
+      setSettingsReady(true);
       const refreshedUpdater = await fetchUpdaterStatus(appVersion);
       if (refreshedUpdater) {
         setUpdaterStatus(refreshedUpdater);
@@ -381,12 +400,16 @@ export const App: React.FC = () => {
 
   const nativeShell = isNativeMacShell();
   const isTrial = healthIsTrial || updaterStatus.releaseChannel === "trial";
-  const currentThemeObj = THEME_OPTIONS.find(t => t.id === theme) || THEME_OPTIONS[0];
-  const engineStatusLabel = backendOnline
-    ? `本地引擎就绪 · 实时库 (${counts.all})`
-    : bootingEngine ? "正在启动引擎…" : "本地引擎未连接";
+  const localOnly = engineOffline || !networkAvailable;
+  const connectionLabel = bootingEngine ? "正在连接" : !backendOnline ? "引擎未连接"
+    : localOnly ? "仅本地" : "引擎已连接";
 
   const openLedgerProject = (id: string) => {
+    if (layout !== "ledger") setSearchSeed("");
+    // The explicitly requested project must not be replaced by the first visible row.
+    if (allPool.some(record => record.id === id && record.softwareTrack === "other")) {
+      setShowAllDisciplines(true);
+    }
     setFilterQuery("");
     setSelectedTopic("全部课题");
     setRegion("all");
@@ -415,135 +438,54 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-screen flex flex-col bg-[var(--pv-bg)] text-[var(--pv-text)] overflow-hidden select-none sm:select-auto">
-      {/* ====================================================================
-          ROW 1: Ultra-Clean Minimalist Top Bar (Brand + Essential Window Actions)
-         ==================================================================== */}
-      <header
-        className={`macos-drag px-3 py-2.5 sm:px-5 bg-[var(--pv-bg-elevated)] border-b border-[var(--pv-border)] flex items-center justify-between gap-2 shrink-0 ${
-          nativeShell ? "pl-20" : ""
-        }`}
-      >
-        <div className="macos-no-drag flex items-center gap-2.5">
-          <ProofVaultLogo className="w-6 h-6 shrink-0" />
-          <h1 className="text-xs sm:text-sm font-bold tracking-tight whitespace-nowrap text-[var(--pv-text)]">
-            ProofVault · 证源库
-          </h1>
-          <span className={`text-xs text-[var(--pv-text-muted)] ${isTrial ? "" : "hidden sm:inline-block"}`}>
-            {isTrial ? `${appVersion} 试用版` : `v${appVersion} · 本地公开证据尽调`}
-          </span>
+      <header className={`executive-header macos-drag ${nativeShell ? "is-native" : ""}`}>
+        <div className="executive-brand macos-no-drag">
+          <ProofVaultLogo className="h-7 w-7 shrink-0" />
+          <h1>ProofVault</h1>
         </div>
-
-        <div className="macos-no-drag flex items-center gap-2">
-          {/* Discreet Engine Status Pill (also satisfies native shell readiness probe) */}
-          <button
-            type="button"
-            onClick={() => refreshFromBackend()}
-            title={`${engineStatusLabel} · 点击刷新`}
-            aria-label={engineStatusLabel}
-            className="shrink-0 px-2.5 py-1 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-xs text-[var(--pv-text-muted)] hover:text-[var(--pv-text)] inline-flex items-center gap-1.5 mono tabular"
-          >
-            <span
-              className="w-1.5 h-1.5 rounded-full inline-block"
-              style={{ backgroundColor: backendOnline ? "var(--pv-verified-fg)" : "#D97706" }}
-            />
-            <span className="hidden sm:inline">{engineStatusLabel}</span>
-          </button>
-
-          {!isTrial && updaterStatus.updateAvailable ? (
-            <button
-              type="button"
-              onClick={() => setModalTab("updater")}
-              className="px-2.5 py-1 rounded-lg bg-[var(--pv-award-bg)] border border-[var(--pv-award-border)] text-xs font-bold text-[var(--pv-award-fg)] inline-flex items-center gap-1 mono tabular"
-            >
-              <IconRefresh />
-              <span>更新 v{updaterStatus.latestVersion}</span>
-            </button>
-          ) : null}
-
-          {/* Theme Switcher */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setThemeMenuOpen(v => !v)}
-              className="px-2.5 py-1 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-xs font-medium text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)] inline-flex items-center gap-1.5"
-            >
-              <IconPalette className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{currentThemeObj.name.split(" · ")[0]}</span>
-            </button>
-            {themeMenuOpen ? (
-              <div className="absolute right-0 mt-1.5 w-56 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] p-1.5 z-40 space-y-1">
-                {THEME_OPTIONS.map(opt => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      setTheme(opt.id);
-                      setThemeMenuOpen(false);
-                    }}
-                    className={`w-full px-2.5 py-2 rounded-lg text-xs flex items-center justify-between ${
-                      theme === opt.id
-                        ? "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)] font-bold"
-                        : "text-[var(--pv-text)] hover:bg-[var(--pv-surface-subtle)]"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <span
-                        className="w-3.5 h-3.5 rounded-full border border-black/20 inline-flex items-center justify-center"
-                        style={{ backgroundColor: opt.swatchBg }}
-                      >
-                        <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: opt.swatchAccent }} />
-                      </span>
-                      <span>{opt.name}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setModalTab("content")}
-            className="px-3 py-1 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-xs font-semibold text-[var(--pv-text)] hover:bg-[var(--pv-surface-subtle)] inline-flex items-center gap-1.5"
-          >
-            <IconSettings className="w-3.5 h-3.5" />
-            <span className="whitespace-nowrap">设置</span>
+        <nav aria-label="主导航" className="executive-nav macos-no-drag">
+          {PRIMARY_NAV.map(({ id, label, icon: Icon }) => {
+            const selected = layout === id || (id === "daily" && discoveryVisible);
+            return (
+              <button key={id} type="button" aria-current={selected ? "page" : undefined}
+                onClick={() => {
+                  if (id === "diligence" && layout !== "diligence") setDiligenceTarget(null);
+                  if (id === "folio") { setWatchTarget(undefined); setFolioView("watchlist"); }
+                  setLayout(id);
+                }}>
+                <Icon className="h-4 w-4" />
+                {label}
+              </button>
+            );
+          })}
+        </nav>
+        <form role="search" aria-label="全局快速尽调" className="executive-search macos-no-drag"
+          onSubmit={event => {
+            event.preventDefault();
+            const query = quickDiligence.trim();
+            if (!query) return;
+            openDiligence({ query });
+            setQuickDiligence("");
+          }}>
+          <input type="search" aria-label="快速尽调项目名称或链接" placeholder="快速尽调…" value={quickDiligence}
+            maxLength={500} onChange={event => setQuickDiligence(event.target.value)} />
+          <button type="submit" aria-label="打开快速尽调" disabled={!quickDiligence.trim()}><IconSearch className="h-4 w-4" /></button>
+        </form>
+        <div className="executive-header-tools macos-no-drag">
+          <span className="executive-connection" data-online={backendOnline && !localOnly} role="status">
+            <i aria-hidden="true" />{connectionLabel}
+          </span>
+          <button type="button" className="executive-button executive-settings" onClick={() => setModalTab("sources")}>
+            <IconSettings className="h-4 w-4" />
+            <span>设置与信源状态</span>
           </button>
         </div>
       </header>
 
-      <nav
-        aria-label="主导航"
-        className="px-3 sm:px-5 py-2 bg-[var(--pv-surface-subtle)] border-b border-[var(--pv-border)] flex flex-wrap items-center gap-1.5 text-xs shrink-0"
-      >
-        {PRIMARY_NAV.map(({ id, label, icon: Icon }) => {
-          const selected = layout === id || (id === "daily" && discoveryVisible);
-          return (
-          <button
-            key={id}
-            type="button"
-            aria-current={selected ? "page" : undefined}
-            onClick={() => {
-              if (id === "diligence" && layout !== "diligence") setDiligenceTarget(null);
-              setLayout(id);
-            }}
-            className={`px-2.5 sm:px-3 py-2 rounded-lg font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-              selected
-                ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
-                : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface)] hover:text-[var(--pv-text)]"
-            }`}
-          >
-            <Icon className="w-3.5 h-3.5" />
-            {label}
-          </button>
-          );
-        })}
-      </nav>
-
       {discoveryVisible && (
         <nav aria-label="线索发现视图" className="flex shrink-0 flex-wrap gap-2 border-b border-[var(--pv-border)] px-4 py-2 text-sm sm:px-5">
           {DISCOVERY_NAV.map(({ id, label }) => <button key={id} type="button" aria-pressed={layout === id}
-            onClick={() => { if (id === "ledger") setLedgerDetailOpen(false); setLayout(id); }}
+            onClick={() => { if (id === "ledger") { setSearchSeed(""); setLedgerDetailOpen(false); } setLayout(id); }}
             className={`rounded-lg px-3 py-1.5 font-semibold focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)] ${layout === id
               ? "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)]"
               : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"}`}>{label}</button>)}
@@ -559,6 +501,7 @@ export const App: React.FC = () => {
               aria-pressed={folioView === view}
               onClick={() => {
                 setResearchProject(null);
+                setWatchTarget(undefined);
                 setFolioView(view);
               }}
               className={
@@ -638,7 +581,7 @@ export const App: React.FC = () => {
                   : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text-secondary)]"
               }`}
             >
-              仅看确认赛后活跃
+              仅看赛后近期有多周提交
             </button>
           </div>
         </div>
@@ -670,7 +613,7 @@ export const App: React.FC = () => {
       ) : null}
 
       {layout === "diligence" ? (
-        <WorkspaceView mode="diligence" backendOnline={backendOnline} seed={diligenceTarget}
+        <WorkspaceView mode="diligence" backendOnline={backendOnline} booting={bootingEngine} seed={diligenceTarget}
           onOpenDiligence={(id, query) => openDiligence({ id, query })} />
       ) : layout === "daily" ? (
         <DailyContentView
@@ -678,8 +621,15 @@ export const App: React.FC = () => {
           onSectionChange={setDailySection}
           viewRegion={dailyViewRegion}
           onViewRegionChange={setDailyViewRegion}
-          records={allPool}
+          readingDate={readingDate}
+          onReadingDate={setReadingDate}
+          position={readingPosition}
           backendOnline={backendOnline}
+          booting={bootingEngine}
+          settingsReady={settingsReady}
+          localOnly={localOnly}
+          onReconnect={refreshFromBackend}
+          onWatchlist={id => { setWatchTarget(id); setFolioView("watchlist"); setLayout("folio"); }}
           settings={settings}
           collecting={collecting}
           onRequestSectionUpdate={handleRequestSectionUpdate}
@@ -701,6 +651,7 @@ export const App: React.FC = () => {
           <div className={ledgerVisible ? "hidden" : "contents"}>
             <LiveSearchView
               initialQuery={searchSeed}
+              localOnly={localOnly}
               backendOnline={backendOnline}
               onOpenProject={openLedgerProject}
               earlyResearch={earlyResearch}
@@ -722,8 +673,11 @@ export const App: React.FC = () => {
                   ← 返回搜索结果
                 </button>
               </div>
+              {selectedId && !allPool.some(item => item.id === selectedId) && <p role="alert" className="px-5 py-2 text-sm">
+                未找到所选项目。<button className="underline" type="button" onClick={() => void refreshFromBackend()}>重新加载</button>
+              </p>}
               <AuditLedgerView
-                records={displayedRecords}
+                records={selectedId && !allPool.some(item => item.id === selectedId) ? [] : displayedRecords}
                 selectedId={selectedId}
                 onSelect={setSelectedId}
                 compareIds={compareIds}
@@ -754,7 +708,9 @@ export const App: React.FC = () => {
             project={researchProject}
             onClearProject={() => setResearchProject(null)}
             onOpenProject={openLedgerProject}
+            onOpenRepository={url => openDiligence({ query: url })}
             onRefreshed={refreshFromBackend}
+            onOpenSourceSettings={() => setModalTab("sources")}
             showAllDisciplines={showAllDisciplines}
             onShowAllDisciplines={setShowAllDisciplines}
           />
@@ -762,7 +718,7 @@ export const App: React.FC = () => {
           <WorkspaceView
             mode="watchlist"
             backendOnline={backendOnline}
-            seed={null}
+            seed={watchTarget ? { id: watchTarget } : null}
             onOpenDiligence={(id, query) => openDiligence({ id, query })}
           />
         )
@@ -772,6 +728,7 @@ export const App: React.FC = () => {
         <GithubLeaderboardView
           records={allPool}
           backendOnline={backendOnline}
+          localOnly={localOnly}
           autoRefreshMinutes={settings.githubLeaderboardAutoMinutes}
           onChangeAutoRefresh={handleChangeLeaderboardInterval}
           onDeepDiveRepo={async repoUrl => {
@@ -814,8 +771,18 @@ export const App: React.FC = () => {
       <SettingsAndManualModal
         openTab={modalTab}
         onClose={() => setModalTab(null)}
+        onOpenRunAudit={() => {
+          setModalTab(null);
+          setLayout("audit");
+        }}
+        onRefreshConnection={refreshFromBackend}
+        connectionLabel={connectionLabel}
+        libraryCount={counts.all}
+        theme={theme}
+        onChangeTheme={setTheme}
         backendOnline={backendOnline}
         appVersion={appVersion}
+        buildId={buildId}
         isTrial={isTrial}
         schedules={schedules}
         onToggleSchedule={async (id, enabled) => {
@@ -832,6 +799,7 @@ export const App: React.FC = () => {
           if (!backendOnline) throw new Error("连接本地引擎后可执行规则。");
           try {
             await runScheduleNow(rule.id, setJobProgress);
+            setReadingDate("");
           } catch (error) {
             if (error instanceof CollectProgressUnavailableError) setJobProgress(null);
             throw error;

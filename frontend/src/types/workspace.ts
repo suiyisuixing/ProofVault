@@ -15,6 +15,19 @@ export interface DiligenceEvidence {
   quote: string;
 }
 
+export type ClaimVerdict = "match" | "conflict" | "insufficient" | "unchecked" | "failed";
+
+export interface ClaimDecision {
+  verdict: ClaimVerdict;
+  reason: string;
+  evidence: DiligenceEvidence[];
+  input?: { origin: "user"; quote: string; anchor: string } | null;
+  decidedAt: string;
+  kind?: string;
+  label?: string;
+  value?: string;
+}
+
 interface SourcedLink {
   label: string;
   url: string;
@@ -47,6 +60,7 @@ export interface DiligenceReport {
   softwareTrack?: SoftwareTrack;
   description: string;
   shape: string;
+  claims?: ClaimDecision[];
   awardStatus?: "confirmed" | "provisional" | "unverified" | "";
   awardTier?: string;
   awardEvent?: string;
@@ -59,6 +73,10 @@ export interface DiligenceReport {
     stars?: number | null;
     commits30d?: number | null;
     latestCommitAt?: string;
+    latestReleaseAt?: string;
+    activeWeeks90d?: number | null;
+    activityObservedAt?: string;
+    activityLimits?: string[];
     latestRelease?: string;
     latestReleaseKind?: "prerelease" | "release" | "";
     license?: string;
@@ -103,17 +121,21 @@ export interface WorkspaceEntry {
   title: string;
   query: string;
   watching: boolean;
+  watchPaused?: boolean;
   state: TrackingState;
   notes: string;
+  notesRevision?: number;
   passReasons: string[];
   intervalHours: number;
   lastCheckedAt: string;
+  lastAttemptAt?: string;
+  lastRefreshError?: string;
   nextCheckAt: string;
   report: DiligenceReport | null;
   changes: WorkspaceChange[];
 }
 
-export type TrackingPatch = Partial<Pick<WorkspaceEntry, "watching" | "state" | "notes" | "passReasons" | "intervalHours">>;
+export type TrackingPatch = Partial<Pick<WorkspaceEntry, "watching" | "watchPaused" | "state" | "notes" | "passReasons" | "intervalHours">>;
 
 export interface WorkspaceWatchlist {
   items: WorkspaceEntry[];
@@ -128,6 +150,10 @@ export interface BatchDiligence {
   inputSha256: string;
   inputFilename?: string;
   inputMimeType?: string;
+  parentId?: string;
+  completedAt?: string;
+  reused?: boolean;
+  verificationState?: string;
   status: "queued" | "running" | "done";
   processed: number;
   totalToCheck: number;
@@ -139,15 +165,49 @@ export interface BatchDiligence {
     softwareTrack: SoftwareTrack;
     status: ResearchVitality;
     repositoryUrl: string;
+    repositoryUrls?: string[];
+    projectIdentity?: string;
+    checkedAt?: string;
+    originalText?: string;
+    disposition?: "valid" | "duplicate" | "excluded";
+    checkStatus?: "pending" | "complete" | "failed" | "unchecked";
+    checkReason?: string;
+    awaitingReview?: boolean;
+    awardClaim?: ClaimDecision;
+    repositoryClaims?: ClaimDecision[];
+    activityClaim?: ClaimDecision;
+    links?: { url: string; kind: string; disposition: string; reason: string }[];
     report?: DiligenceReport | null;
     error: string;
+    projectId?: string;
+    trackingState?: TrackingState | null;
   }[];
   totals: {
     total: number;
+    independentProjects?: number;
+    awardMatches?: number;
+    awardConflicts?: number;
+    awaitingReview?: number;
+    unknown?: number;
+    duplicate?: number;
+    excluded?: number;
+    valid?: number;
+    failed?: number;
     software: number;
     verifiedRepositories: number;
     postAwardActive: number;
+    recentMaintenance?: number;
     stalled: number;
     unresolved: number;
   };
 }
+
+export type BatchRetry = { mode: "failed" | "all" } | {
+  mode: "row";
+  rowIndex: number;
+  softwareTrack: SoftwareTrack;
+  sourceUrl?: string;
+  repositoryUrl?: string;
+};
+
+export type BatchHistoryItem = Pick<BatchDiligence, "id" | "capturedAt" | "inputFilename" | "status" | "parentId">;

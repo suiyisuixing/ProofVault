@@ -29,6 +29,7 @@ export type AiProviderMode =
 export type AutoRefreshMinutes = 0 | 15 | 60 | 360 | 1440;
 
 export type SettingsModalTab =
+  | "sources"
   | "content"
   | "models"
   | "obsidian"
@@ -89,10 +90,24 @@ export interface PaperInfo {
   codeUrl?: string;
 }
 
+export interface MetricEvidence {
+  quote: string;
+  anchor: string;
+  subject: string;
+  metric: string;
+  polarity: "affirmative" | "unknown";
+  condition: string;
+  origin: "public_source" | "legacy";
+  status: "matched" | "insufficient_evidence";
+  reason: string;
+  checkedAt: string;
+}
+
 export interface MetricItem {
   label: string;
   value: string;
   refIdx: number;
+  evidence?: MetricEvidence;
 }
 
 export interface SourceEvidence {
@@ -104,6 +119,8 @@ export interface SourceEvidence {
   fetchedAt: string;
   quote: string;
   snapshotPath?: string;
+  rawSha256?: string;
+  anchor?: string;
 }
 
 export interface CurationInfo {
@@ -113,6 +130,19 @@ export interface CurationInfo {
   tags: string[];
 }
 
+export interface RepositoryCandidate {
+  url: string;
+  role: "project" | "dependency" | "reference" | "comparison" | "unknown";
+  status: "matched" | "insufficient" | "not_checked" | "fetch_failed";
+  reason: string;
+  origin?: "public_source" | "user" | "legacy";
+  evidenceUrls?: string[];
+  sourceUrl: string;
+  quote: string;
+  anchor: string;
+  checkedAt: string;
+}
+
 export interface IntelligenceRecord extends ProjectEvidenceFields {
   researchCategory?: ResearchCategory;
   id: string;
@@ -120,18 +150,22 @@ export interface IntelligenceRecord extends ProjectEvidenceFields {
   outputLanguage?: OutputLanguage;
   editorialTitle?: string;
   editorialBody?: string;
+  editorialOrigin?: "public_source" | "model_summary";
   region: "cn" | "global";
   regionLabel: string;
   topic: string;
   name: string;
   subtitle: string;
   summary: string;
+  summaryOrigin?: "public_source" | "model_summary";
   demoUrl?: string;
   videoUrl?: string;
   award: AwardInfo;
   github: GithubTelemetry;
+  repositoryCandidates?: RepositoryCandidate[];
   paper?: PaperInfo;
   metrics: MetricItem[];
+  unverifiedMetrics?: MetricItem[];
   sources: SourceEvidence[];
   curation?: CurationInfo;
   createdAt?: string;
@@ -155,6 +189,11 @@ export interface DailyArticleCard extends ProjectEvidenceFields {
   primaryUrl: string;
   paragraphs: string[];
   highlights: string[];
+  metricHighlightRefs?: Record<string, number>;
+  sources?: SourceEvidence[];
+  metrics?: MetricItem[];
+  unverifiedMetrics?: MetricItem[];
+  editorialOrigin?: "public_source" | "model_summary" | null;
   links: DailyArticleLink[];
   updatedBadge?: string;
   timestamp?: string;
@@ -184,6 +223,11 @@ export interface LiveSearchItem {
   extraUrls: string[];
   snippet: string;
   highlights: string[];
+  metricHighlightRefs?: Record<string, number>;
+  sources?: SourceEvidence[];
+  metrics?: MetricItem[];
+  unverifiedMetrics?: MetricItem[];
+  editorialOrigin?: "public_source" | "model_summary" | null;
   publishedAt: string;
 }
 
@@ -330,6 +374,8 @@ export interface ObsidianStatusResponse {
 export type ReleaseChannel = "stable" | "trial";
 
 export interface HealthStatus {
+  offline?: boolean;
+  buildId?: string;
   releaseChannel: ReleaseChannel;
   online: boolean;
   version: string;
@@ -408,6 +454,7 @@ export interface DailyArchivesResponse {
 }
 
 export interface DailyArchiveDetail {
+  watchedProjectIds?: string[];
   date: string;
   mdPath: string;
   updatedAt: string;

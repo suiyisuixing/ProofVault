@@ -2,13 +2,13 @@
 
 ## 1. Visual Identity & Core Thesis
 
-The default workspace for **`ProofVault · 证源库`** is project and award-list due diligence. Single-project and batch inputs share the same source-linked reports. Batch results start with aggregate counts and a compact table, then disclose the selected row's evidence. The workbench retains the established dense editorial typography and semantic color tokens.
+ProofVault opens on 项目与名单穿透尽调. The other destinations are 线索发现流 and 盯盘与异动. Keep filters and archive dates visible. Distinguish the latest available archive from today’s collection. Single-project and batch inputs share the same source-linked reports. Batch results start with aggregate counts and a compact table, then disclose the selected row's evidence. The workbench retains the established dense editorial typography and semantic color tokens.
 
-Discovery groups daily reading, search, and the GitHub leaderboard. Archive and watchlist views remain readily accessible. Cards and reports distinguish award or publication, first capture, and latest development activity.
+Discovery groups daily reading, search, and the GitHub leaderboard. Archive and watchlist views remain readily accessible. Article cards show source and reading information. Only project cards display repository, license and development metrics. Reports distinguish award or publication, first capture, and latest development activity.
 
 ## 2. Multi-Theme Semantic Color Architecture
 
-All components bind strictly to `--pv-*` CSS custom properties rather than hardcoded hex classes, guaranteeing `>= 4.5:1` text contrast across four user-switchable themes:
+All components bind strictly to `--pv-*` CSS custom properties rather than hardcoded hex classes, targeting `>= 4.5:1` text contrast across four user-switchable themes:
 
 | Theme ID | Display Name | Ground (`--pv-bg`) | Surface (`--pv-surface`) | Primary Accent (`--pv-primary`) | Character |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -20,7 +20,7 @@ All components bind strictly to `--pv-*` CSS custom properties rather than hardc
 Semantic status roles across all palettes:
 - **Award Seal (`--pv-award-*`)**: Warm gold/amber tint highlighting verified competition tiers.
 - **Verified & Post-Award Active (`--pv-verified-*`)**: Forest/signal green confirming `HTTP 200 OK` links and active post-competition commits.
-- **Post-Award Stale Warning (`--pv-stale-*`)**: Muted crimson flagging repositories abandoned after winning an award.
+- **Post-Award Stale Warning (`--pv-stale-*`)**: Muted crimson indicating that only pre-award commits were observed.
 
 ## 3. Typography & Numeric Discipline
 

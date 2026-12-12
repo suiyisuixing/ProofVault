@@ -8,6 +8,8 @@ import {
   saveClientFile
 } from "../services/apiClient";
 import { IconCalendar, IconCheck, IconDownload } from "./Icons";
+import { BusinessDate } from "./ProjectEvidenceDates";
+import { businessText } from "./ExecutiveEvidence";
 
 interface Props {
   records: IntelligenceRecord[];
@@ -329,7 +331,7 @@ export const DailyArchiveView: React.FC<Props> = ({
                         当日运行 {item.runCount} 次 · 国内 {item.cnCount} / 海外 {item.globalCount}
                       </div>
                       <div className="mono text-[var(--pv-text-muted)] truncate">
-                        最后运行：{item.lastRunAt}
+                        最后更新 <BusinessDate value={item.lastRunAt} />
                       </div>
                     </div>
                   </div>
@@ -356,9 +358,9 @@ export const DailyArchiveView: React.FC<Props> = ({
             <div className="max-w-5xl mx-auto space-y-3">
               <div className="p-3.5 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div>
-                  <h2 className="text-base font-bold text-[var(--pv-text)] mono">{detail.mdPath}</h2>
+                  <h2 className="text-base font-bold text-[var(--pv-text)]">{detail.date} 每日归档</h2>
                   <div className="text-[var(--pv-text-muted)] mt-0.5">
-                    更新时刻：{detail.updatedAt} · 当日运行 {detail.runCount} 批次 · 收录 {detail.projectCount} 项已核验情报
+                    更新日 <BusinessDate value={detail.updatedAt} /> · 收录 {detail.projectCount} 项情报
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -389,7 +391,7 @@ export const DailyArchiveView: React.FC<Props> = ({
 
               <div className="p-5 rounded-xl bg-[var(--pv-surface)] border border-[var(--pv-border)]">
                 <pre className="whitespace-pre-wrap break-words text-xs mono text-[var(--pv-text-secondary)] leading-relaxed">
-                  {detail.markdown}
+                  {businessText(detail.markdown)}
                 </pre>
               </div>
             </div>

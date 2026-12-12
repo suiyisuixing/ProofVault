@@ -9,6 +9,7 @@ import {
   SettingsModalTab,
   SettingsUpdatePayload,
   SystemSettingsView,
+  ThemeId,
   UpdaterStatus
 } from "../types/intelligence";
 import {
@@ -23,6 +24,7 @@ import {
   describeActiveEngineHost,
   downloadGithubUpdate,
   fetchUpdaterStatus,
+  fetchResearch,
   fetchModelPrices,
   installGithubUpdate,
   probeLocalLlmModels,
@@ -43,12 +45,22 @@ import {
   IconRefresh,
   IconShield
 } from "./Icons";
+import type { ResearchResponse } from "../types/research";
+import { THEME_OPTIONS } from "../theme/themes";
+import { ResearchSourceDiagnostics } from "./ResearchView";
 
 interface Props {
   openTab: SettingsModalTab | null;
   onClose: () => void;
+  onOpenRunAudit?: () => void;
+  onRefreshConnection?: () => Promise<boolean>;
+  connectionLabel?: string;
+  libraryCount?: number;
+  theme?: ThemeId;
+  onChangeTheme?: (theme: ThemeId) => void;
   backendOnline: boolean;
   appVersion: string;
+  buildId?: string;
   isTrial: boolean;
   schedules: ScheduleRule[];
   onToggleSchedule: (id: string, enabled: boolean) => Promise<void>;
@@ -77,8 +89,15 @@ function normalizeRepoPreview(input: string): string {
 export const SettingsAndManualModal: React.FC<Props> = ({
   openTab,
   onClose,
+  onOpenRunAudit,
+  onRefreshConnection,
+  connectionLabel,
+  libraryCount,
+  theme,
+  onChangeTheme,
   backendOnline,
   appVersion,
+  buildId,
   isTrial,
   schedules,
   onToggleSchedule,
@@ -95,6 +114,21 @@ export const SettingsAndManualModal: React.FC<Props> = ({
     return t;
   };
   const [activeTab, setActiveTab] = useState<SettingsModalTab>(() => mapInitialTab(openTab));
+  const [sources, setSources] = useState<ResearchResponse["sources"] | null>(null);
+  const [checkingSources, setCheckingSources] = useState(false);
+  useEffect(() => {
+    if (!openTab || activeTab !== "sources" || !backendOnline) return;
+    const controller = new AbortController();
+    setCheckingSources(true);
+    fetchResearch(controller.signal).then(result => {
+      if (!controller.signal.aborted) setSources(result.sources);
+    }).catch(() => {
+      if (!controller.signal.aborted) setSources(null);
+    }).finally(() => {
+      if (!controller.signal.aborted) setCheckingSources(false);
+    });
+    return () => controller.abort();
+  }, [openTab, activeTab, backendOnline]);
 
   // Tab 1: Daily Content, Scope, Language, Sections & Confirmation Preferences
   const [regionScope, setRegionScope] = useState<RegionScope>(settings.defaultRegionScope);
@@ -467,7 +501,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="证源库设置"
+      aria-label="设置与信源状态"
     >
       <div
         className="w-full max-w-4xl rounded-2xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] overflow-hidden"
@@ -476,6 +510,10 @@ export const SettingsAndManualModal: React.FC<Props> = ({
         {/* Clean 5-Tab Modal Header */}
         <header className="px-5 py-3.5 bg-[var(--pv-bg-elevated)] border-b border-[var(--pv-border)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 flex-wrap">
+            <button type="button" onClick={() => setActiveTab("sources")}
+              className={`executive-button ${activeTab === "sources" ? "is-primary" : ""}`}>
+              <IconShield className="w-3.5 h-3.5" /> 信源状态
+            </button>
             <button
               type="button"
               onClick={() => setActiveTab("content")}
@@ -562,6 +600,27 @@ export const SettingsAndManualModal: React.FC<Props> = ({
               TAB 1: 每日内容范围、统一语言、板块开关与确认交互
              ================================================================ */}
           {formError && <p role="alert" className="pb-3 text-sm text-[var(--pv-danger-fg)]">{formError}</p>}
+          {activeTab === "sources" && (
+            <div className="space-y-5">
+              <section className="executive-card space-y-3" aria-label="本机连接">
+                <h2 className="text-base font-semibold">本机连接与信源</h2>
+                <p>ProofVault {appVersion} · {connectionLabel || (backendOnline ? "在线" : "离线核验模式")}{typeof libraryCount === "number" && libraryCount > 0 && ` · 实时库 ${libraryCount} 项`}</p>
+                <div className="flex flex-wrap gap-2">
+                  {onRefreshConnection && <button type="button" className="executive-button" onClick={() => void onRefreshConnection()}>重新检查连接</button>}
+                  <button type="button" className="executive-button" onClick={() => setActiveTab("content")}>管理订阅源</button>
+                  {onOpenRunAudit && <button type="button" className="executive-button" onClick={onOpenRunAudit}>打开运行审计记录</button>}
+                </div>
+                {theme && onChangeTheme && <label className="flex items-center gap-3">
+                  外观
+                  <select className="executive-input" value={theme} onChange={event => onChangeTheme(event.target.value as ThemeId)}>
+                    {THEME_OPTIONS.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+                  </select>
+                </label>}
+              </section>
+              {sources && <ResearchSourceDiagnostics sources={sources} />}
+              {!sources && backendOnline && <p role="status">{checkingSources ? "正在读取信源状态…" : "暂未读取到信源状态。"}</p>}
+            </div>
+          )}
           {activeTab === "content" ? (
             <div className="space-y-4">
               {/* 1. Region Scope for .md Generation */}
@@ -689,7 +748,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
               <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
                 <label htmlFor="research-feed-urls" className="block text-sm font-bold text-[var(--pv-text)]">投研公开订阅源</label>
                 <p id="research-feed-help" className="text-[var(--pv-text-muted)]">
-                  每行一个公开 RSS、Atom 或 JSON Feed 地址。留空并保存会关闭订阅采集。
+                  每行一个公开订阅地址。合并预设会保留自定义地址；留空并保存会停用订阅。
                 </p>
                 <textarea
                   id="research-feed-urls"
@@ -705,6 +764,19 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span role="status" className="font-semibold text-[var(--pv-verified-fg)]">{feedSavedMsg}</span>
                   <div className="flex gap-2">
+                    <button
+                      type="button"
+                      className="px-3 py-2 rounded-xl border border-[var(--pv-border)] text-[var(--pv-text)]"
+                      onClick={() => saveForm(async () => {
+                        const current = feedInput.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+                        const merged = [...new Set([...current, ...settings.researchFeedDefaults])];
+                        await onSaveSettings({ researchFeedUrls: merged });
+                        setFeedInput(merged.join("\n"));
+                        setFeedSavedMsg("已合并最新默认源并保留当前地址。");
+                      })}
+                    >
+                      合并最新预设
+                    </button>
                     <button
                       type="button"
                       className="px-3 py-2 rounded-xl border border-[var(--pv-border)] text-[var(--pv-text)]"
@@ -1538,6 +1610,11 @@ export const SettingsAndManualModal: React.FC<Props> = ({
           {/* ================================================================
               TAB 5: GitHub 自动拉取更新
              ================================================================ */}
+          {activeTab === "updater" && (
+            <p className="mb-3 text-[var(--pv-text-muted)] break-all">
+              构建标识 <code className="mono">{buildId || (backendOnline ? "旧版未提供" : "引擎未连接")}</code>
+            </p>
+          )}
           {activeTab === "updater" && isTrial && (
             <section className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2">
               <h3 className="text-sm font-bold text-[var(--pv-text)]">ProofVault {appVersion} 试用版</h3>

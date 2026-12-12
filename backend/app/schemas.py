@@ -76,10 +76,31 @@ class GithubTelemetry(WireModel):
     vitality_note: str = "暂未关联开源仓库"
 
 
+class MetricEvidence(WireModel):
+    status: Literal["matched", "insufficient_evidence"]
+    reason: str
+    origin: Literal["public_source", "legacy"]
+    subject: str = ""
+    metric: str = ""
+    quote: str = ""
+    anchor: str = ""
+    condition: str = ""
+    polarity: Literal["affirmative", "unknown"] = "unknown"
+    checked_at: str = ""
+
+
 class MetricItem(WireModel):
     label: str
     value: str
     ref_idx: int
+    evidence: MetricEvidence | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_empty_evidence(self, handler):
+        data = handler(self)
+        if self.evidence is None:
+            data.pop("evidence", None)
+        return data
 
 
 class SourceEvidence(WireModel):
@@ -133,6 +154,19 @@ class PaperInfo(WireModel):
     code_url: str = ""
 
 
+class RepositoryCandidate(WireModel):
+    url: str
+    role: Literal["project", "dependency", "reference", "comparison", "unknown"]
+    status: Literal["matched", "insufficient", "not_checked", "fetch_failed"]
+    reason: str
+    origin: Literal["public_source", "user", "legacy"] = "public_source"
+    evidence_urls: list[str] = Field(default_factory=list)
+    source_url: str = ""
+    quote: str = ""
+    anchor: str = ""
+    checked_at: str = ""
+
+
 class IntelligenceRecord(WireModel):
     id: str = Field(min_length=1)
     region: Region
@@ -141,11 +175,13 @@ class IntelligenceRecord(WireModel):
     name: str = Field(min_length=1)
     subtitle: str = ""
     summary: str = ""
+    summary_origin: Literal["public_source", "model_summary"] | None = None
     demo_url: str = ""
     video_url: str = ""
     award: AwardInfo = Field(default_factory=AwardInfo)
     github: GithubTelemetry = Field(default_factory=GithubTelemetry)
     metrics: list[MetricItem] = Field(default_factory=list)
+    unverified_metrics: list[MetricItem] = Field(default_factory=list)
     sources: list[SourceEvidence]
     curation: CurationInfo = Field(default_factory=CurationInfo)
     created_at: str = ""
@@ -154,15 +190,36 @@ class IntelligenceRecord(WireModel):
     output_language: OutputLanguage | None = None
     editorial_title: str = ""
     editorial_body: str = ""
+    editorial_origin: Literal["public_source", "model_summary"] | None = None
     paper: PaperInfo | None = None
     award_date: str = ""
     event_date: str = ""
     first_captured_at: str = ""
     latest_activity_at: str = ""
+    latest_commit_at: str = ""
+    latest_release_at: str = ""
+    commits_30d: int | None = Field(default=None, alias="commits30d")
+    active_weeks_90d: int | None = Field(default=None, alias="activeWeeks90d")
+    activity_observed_at: str = ""
+    activity_limits: list[str] = Field(default_factory=list)
     vitality: Vitality = "no_public_repo_found"
     software_track: SoftwareTrack = "unknown"
     verified_repository_url: str = ""
+    repository_candidates: list[RepositoryCandidate] = Field(default_factory=list)
 
+
+    @model_serializer(mode="wrap")
+    def omit_empty_annotations(self, handler, info):
+        data = handler(self)
+        if not self.repository_candidates:
+            data.pop("repositoryCandidates" if info.by_alias else "repository_candidates", None)
+        if not self.unverified_metrics:
+            data.pop("unverifiedMetrics" if info.by_alias else "unverified_metrics", None)
+        if self.editorial_origin is None:
+            data.pop("editorialOrigin" if info.by_alias else "editorial_origin", None)
+        if self.summary_origin is None:
+            data.pop("summaryOrigin" if info.by_alias else "summary_origin", None)
+        return data
 
 class RegionCounts(WireModel):
     all: int
@@ -353,9 +410,11 @@ class SettingsView(GenerationOptions):
 
 
 class HealthResponse(WireModel):
+    offline: Literal[True] | None = None
     release_channel: Literal["trial"] | None = None
     status: Literal["ok"] = "ok"
     version: str = Field(default_factory=current_version)
+    build_id: str | None = None
     db_projects_count: int
     active_schedules_count: int
     llm_configured: bool
@@ -450,6 +509,7 @@ class ExportRequest(WireModel):
     section: ContentSection = "all"
     region: RegionScope = "all"
     early_research: bool = False
+    software_only: bool = False
 
     @field_validator("dates")
     @classmethod

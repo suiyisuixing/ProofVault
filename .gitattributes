@@ -1,2 +1,5 @@
 # Frozen evidence filenames are SHA-256 digests of the exact file bytes.
 backend/app/workspace/example_evidence/*.bin -text
+
+# Preserve the exact imported CSV bytes (BOM, CRLF and input hash).
+docs/examples/*.csv -text -diff

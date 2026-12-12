@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from io import BytesIO, StringIO
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from app.archives.rendering import render_csv, render_markdown
 from app.archives.service import ArchiveBatch, ArchiveScope, latest_projects, nested_markdown, render_day
@@ -16,6 +16,7 @@ from app.routers.dependencies import Repo
 from app.schemas import ContentSection, ExportRequest, ExportResponse, IntelligenceRecord, OutputLanguage
 
 router = APIRouter()
+EMPTY_SELECTION = "当前筛选范围内没有可导出的项目"
 
 
 def record_json(record: IntelligenceRecord) -> dict:
@@ -72,14 +73,18 @@ def build_sections(payload: ExportRequest, repository: Repository, scope: Archiv
         remaining = []
         # Explicit archive selections must contain exactly the frozen projects in the reader.
         # Grouping the live library (or a legacy day with no archive) still includes dated projects.
-        if not payload.dates or not day_batches:
+        if not payload.dates or (not day_batches and not scope.software_only):
             archived = {record.id for batch in day_batches for record in batch.records}
             remaining = [record for record in repository.list_projects(dates=[day], region=scope.region).items
                          if record.id not in archived and scope.matches(record)]
+        if scope.software_only and not batches and not remaining:
+            continue
         audits = repository.audit.details_for_day(day) if payload.include_audit_trail or payload.format == "zip" else []
         audits = repository.archives.relevant_audits(audits, batches, filtered=scope.filtered)
         sections.append(DayExport(day, batches, remaining, audits, settings.output_language,
                                   settings.audit_default_expanded, payload.section))
+    if scope.software_only and not sections:
+        raise HTTPException(status_code=422, detail=EMPTY_SELECTION)
     return sections
 
 
@@ -117,7 +122,7 @@ def export_projects(payload: ExportRequest, repository: Repo) -> ExportResponse:
     scope = ArchiveScope(payload.section, payload.region,
                          tuple(payload.sections) if payload.sections is not None else None,
                          frozenset() if payload.dates else frozenset(payload.project_ids),
-                         early_research=payload.early_research,
+                         early_research=payload.early_research, software_only=payload.software_only,
                          documentation_repos=repository.documentation_repos() if payload.early_research else frozenset())
     by_date = bool(payload.dates or payload.group_by_date or payload.include_audit_trail)
     if payload.format == "zip":
@@ -148,6 +153,8 @@ def export_projects(payload: ExportRequest, repository: Repo) -> ExportResponse:
     else:
         records = [record for record in repository.projects_for_export(payload.project_ids)
                    if scope.matches(record)]
+        if payload.software_only and not records:
+            raise HTTPException(status_code=422, detail=EMPTY_SELECTION)
         if payload.format == "markdown":
             extension, mime_type, content = "md", "text/markdown", render_markdown(
                 records, language=settings.output_language, opened=settings.audit_default_expanded,

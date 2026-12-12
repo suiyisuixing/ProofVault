@@ -16,16 +16,20 @@ def main() -> None:
     parser.add_argument("--web-dir", default=os.environ.get("PROOFVAULT_WEB_DIR") or None)
     parser.add_argument("--app-bundle", default=os.environ.get("PROOFVAULT_APP_BUNDLE") or None)
     parser.add_argument("--parent-pid", type=int)
+    parser.add_argument("--offline", action="store_true", default=os.environ.get("PROOFVAULT_OFFLINE") == "1",
+                        help="关闭出站请求和自动任务，使用指定的本地数据目录")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("端口须在 1 至 65535 之间")
     if args.parent_pid is not None and (args.parent_pid <= 1 or args.parent_pid != os.getppid()):
         parser.error("parent-pid 须是当前桌面宿主的进程号")
+    if args.offline and not os.environ.get("PROOFVAULT_DATA_DIR"):
+        parser.error("离线验收须显式设置 PROOFVAULT_DATA_DIR")
     if getattr(sys, "frozen", False):
         os.environ.setdefault("SSL_CERT_FILE", certifi.where())
     try:
         app = create_app(seed_default_schedules=True, web_dir=args.web_dir,
-                         app_bundle=args.app_bundle, parent_pid=args.parent_pid)
+                         app_bundle=args.app_bundle, parent_pid=args.parent_pid, offline=args.offline)
     except ValueError as error:
         parser.error(str(error))
 

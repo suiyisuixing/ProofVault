@@ -6,6 +6,9 @@ COORDINATES = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
 def normalize_update_repo(value: str) -> str:
+    # Check C0, DEL and C1 before strip() or URL parsing can erase them.
+    if any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value):
+        raise ValueError("GitHub 更新仓库格式无效")
     repo = value.strip()
     if not repo:
         return ""
@@ -24,6 +27,9 @@ def normalize_update_repo(value: str) -> str:
         raise ValueError("GitHub 更新仓库格式无效")
     if repo.lower().endswith(".git"):
         repo = repo[:-4]
-    if not COORDINATES.fullmatch(repo) or repo.split("/")[-1] in {".", "-"}:
+    # Settings and update requests may each normalize the same value.
+    # Never let a second validation pass select a different repository.
+    if (repo.lower().endswith(".git") or not COORDINATES.fullmatch(repo)
+            or repo.split("/")[-1] in {".", "-"}):
         raise ValueError("GitHub 更新仓库格式无效")
     return repo

@@ -24,6 +24,7 @@ class DiligenceRequest(WireModel):
 
 class TrackingPatch(WireModel):
     watching: bool | None = None
+    watch_paused: bool | None = None
     state: TrackingState | None = None
     notes: str | None = Field(default=None, max_length=14000)
     pass_reasons: list[str] | None = Field(default=None, max_length=12)
@@ -42,11 +43,15 @@ class Entry(WireModel):
     title: str
     query: str
     watching: bool = False
+    watch_paused: bool = False
     state: TrackingState = "unread"
     notes: str = ""
+    notes_revision: int = 0
     pass_reasons: list[str] = Field(default_factory=list)
     interval_hours: int = 0
     last_checked_at: str = ""
+    last_attempt_at: str = ""
+    last_refresh_error: str = ""
     next_check_at: str = ""
     report: dict[str, object] | None = None
     changes: list[Change] = Field(default_factory=list)

@@ -1,4 +1,5 @@
 import csv
+import json
 import re
 from io import StringIO
 from urllib.parse import quote, urlsplit
@@ -10,7 +11,6 @@ from app.archives.models import DailyArticleCard, DailyArticleLink
 from app.audit.models import AuditDetail
 from app.editorial import (
     SECTION_NAMES, article_language, article_paragraphs, award_headline, metric_name, plain, rule_article, valid_article_url,
-    wording_language,
 )
 from app.schemas import IntelligenceRecord, OutputLanguage
 
@@ -41,6 +41,7 @@ def make_article(record: IntelligenceRecord, default_language: OutputLanguage = 
     paper, award, repo = record.paper, record.award, record.github
     title, body = (record.editorial_title, record.editorial_body) if record.editorial_title and record.editorial_body else rule_article(record, language)
     highlights: list[str] = []
+    metric_highlight_refs: dict[str, int] = {}
     links: dict[str, DailyArticleLink] = {}
 
     def link(label: str, url: str) -> None:
@@ -68,13 +69,14 @@ def make_article(record: IntelligenceRecord, default_language: OutputLanguage = 
             highlights.append(plain(repo.license))
         if section == "github":
             link("Repository" if english else "开源仓库", repo.url)
-    for metric in record.metrics:
+    for index, metric in enumerate(record.metrics):
         if len(highlights) >= 6:
             break
         text = plain(metric_name(metric.label, english) if language != "original" else metric.label)
-        if language != "original" and wording_language(text) != ("en" if english else "zh"):
-            text = "Verified result" if english else "核验指标"
-        highlights.append(f"{text} {plain(metric.value)}")
+        condition = f" ({plain(metric.evidence.condition)})" if metric.evidence and metric.evidence.condition else ""
+        label = f"{text} {plain(metric.value)}{condition}"
+        metric_highlight_refs.setdefault(label, index)
+        highlights.append(label)
     for source in record.sources:
         link(source.title or source.domain, source.url)
     if repo.url:
@@ -85,10 +87,15 @@ def make_article(record: IntelligenceRecord, default_language: OutputLanguage = 
         region_label=("China" if english else "国内") if record.region == "cn" else ("Global" if english else "海外"),
         title=plain(title) or record.name, primary_url=next(iter(links), ""),
         paragraphs=article_paragraphs(body), highlights=list(dict.fromkeys(highlights))[:6],
+        metric_highlight_refs=metric_highlight_refs, editorial_origin=record.editorial_origin,
+        sources=record.sources, metrics=record.metrics, unverified_metrics=record.unverified_metrics,
         links=list(links.values()), updated_badge=badge, timestamp=record.updated_at or record.created_at,
         research_category=project_category(record, documentation_repos),
         software_track=record.software_track, award_date=record.award_date, event_date=record.event_date,
         first_captured_at=record.first_captured_at, latest_activity_at=record.latest_activity_at, vitality=record.vitality,
+        latest_commit_at=record.latest_commit_at, latest_release_at=record.latest_release_at,
+        commits_30d=record.commits_30d, active_weeks_90d=record.active_weeks_90d,
+        activity_observed_at=record.activity_observed_at, activity_limits=record.activity_limits,
         award_headline=headline,
     )
 
@@ -104,10 +111,22 @@ def render_articles(articles: list[DailyArticleCard], *, notes: dict[str, str] |
         dates = [(value, english_label if english else chinese) for value, chinese, english_label in (
             (item.event_date, "获奖/发布日", "Award/publication date"),
             (item.first_captured_at, "首次捕获日", "First captured"),
-            (item.latest_activity_at, "最新开发异动日", "Latest development activity"),
+            (item.latest_commit_at, "最近观测提交", "Last observed commit"),
+            (item.latest_release_at, "最近观测发版", "Last observed release"),
+            (item.activity_observed_at, "观测时刻", "Observed at"),
         ) if value]
         if dates:
             lines.extend((" · ".join(f"{label} {markdown_text(value)}" for value, label in dates), ""))
+        if item.activity_observed_at or item.activity_limits:
+            labels = ("Commits in 30 days", "Weeks with commits in 90 days") if english else ("近 30 日提交", "近 90 日有提交的周数")
+            unknown = "Unknown" if english else "待观测"
+            counts = (item.commits_30d, item.active_weeks_90d)
+            lines.extend((" · ".join(f"{label} {value if value is not None else unknown}" for label, value in zip(labels, counts)), ""))
+        if item.activity_limits:
+            prefix = "Observation limits" if english else "观测限制"
+            lines.extend((prefix + " · " + " · ".join(map(markdown_text, item.activity_limits)), ""))
+        if item.editorial_origin == "model_summary":
+            lines.extend(("Model summary" if english else "模型概括", ""))
         for paragraph in item.paragraphs:
             lines.extend((markdown_text(paragraph), ""))
         highlights = [value for value in item.highlights if value != item.award_headline]
@@ -161,6 +180,29 @@ def render_audit(records: list[IntelligenceRecord], audits: list[AuditDetail], *
             lines.append(f"  > {markdown_text(source.quote)}")
             if source.raw_sha256:
                 lines.append(f"  > 本地原始快照 SHA-256 `{source.raw_sha256}` · {markdown_text(source.anchor)}")
+    for record in records:
+        for candidate in record.repository_candidates:
+            verdict = {"matched": "匹配", "insufficient": "证据不足", "not_checked": "未检查", "fetch_failed": "采集失败"}
+            lines.append(f"- {markdown_link(candidate.role, candidate.url)} · {verdict[candidate.status]} · "
+                         f"{markdown_text(candidate.reason)}")
+            if candidate.quote:
+                lines.append(f"  > {markdown_text(candidate.quote)}")
+    seen_metrics = set()
+    for record in records:
+        for metric in [*record.metrics, *record.unverified_metrics]:
+            verdict = metric.evidence
+            identity = (record.id, metric.label, metric.value, verdict.quote if verdict else "")
+            if verdict is None or identity in seen_metrics:
+                continue
+            seen_metrics.add(identity)
+            label = f"{record.name} · {metric.label} {metric.value}"
+            if verdict.status != "matched":
+                lines.append(f"- {markdown_text(label)} · {markdown_text(verdict.reason)}")
+            elif 0 <= metric.ref_idx < len(record.sources):
+                source = record.sources[metric.ref_idx]
+                ref = markdown_link(verdict.anchor or source.title or source.domain, source.url)
+                lines.append(f"- {markdown_text(label)} · {ref}")
+                lines.append(f"  > {markdown_text(verdict.quote)}")
     lines.extend(("", "</details>"))
     return lines
 
@@ -184,18 +226,29 @@ def render_csv(records: list[IntelligenceRecord], *, include_notes: bool = False
     writer.writerow((
         "项目ID", "项目名称", "赛区", "课题", "赛事全称", "奖项等级", "年份", "仓库链接",
         "Stars", "Forks", "Issues", "赛后活跃", "活跃判定", "获奖/发布日", "首次捕获日", "最新开发异动日",
-        "已确认归属的公开仓库", "来源序号", "来源标题", "来源链接",
-        "抓取时间", "状态", "原文引文", "快照路径", *(("研读批注",) if include_notes else ()),
+        "最近观测提交", "最近观测发版", "近 30 日提交", "近 90 日有提交的周数", "活动观测时刻", "活动观测限制",
+        "已确认归属的公开仓库", "仓库候选及归属判定", "来源序号", "来源标题", "来源链接",
+        "抓取时间", "状态", "原文引文", "快照路径", "指标及判定", *(("研读批注",) if include_notes else ()),
     ))
     for record in records:
         for idx, source in enumerate(record.sources, start=1):
+            metric_evidence = [
+                metric.model_dump(by_alias=True)
+                for metric in [*record.metrics, *record.unverified_metrics]
+                if metric.ref_idx == idx - 1
+            ]
             writer.writerow(map(csv_cell, (
                 record.id, record.name, record.region, record.topic, record.award.event,
-                record.award.tier, record.award.year, record.github.url, record.github.stars,
-                record.github.forks, record.github.issues, vitality_label(record.vitality), record.vitality,
-                record.event_date, record.first_captured_at, record.latest_activity_at, record.verified_repository_url,
+                record.award.tier, record.award.year, record.github.url, record.github.stars if record.github.has_repo else "",
+                record.github.forks if record.github.has_repo else "", record.github.issues if record.github.has_repo else "", vitality_label(record.vitality), record.vitality,
+                record.event_date, record.first_captured_at, record.latest_activity_at,
+                record.latest_commit_at, record.latest_release_at,
+                record.commits_30d if record.commits_30d is not None else "",
+                record.active_weeks_90d if record.active_weeks_90d is not None else "",
+                record.activity_observed_at, " · ".join(record.activity_limits), record.verified_repository_url,
+                json.dumps([candidate.model_dump(by_alias=True) for candidate in record.repository_candidates], ensure_ascii=False),
                 idx, source.title, source.url, source.fetched_at, source.status, source.quote,
-                source.snapshot_path, *((record.curation.notes,) if include_notes else ()),
+                source.snapshot_path, json.dumps(metric_evidence, ensure_ascii=False), *((record.curation.notes,) if include_notes else ()),
             )))
     return "\ufeff" + output.getvalue()
 

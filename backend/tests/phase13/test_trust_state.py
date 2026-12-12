@@ -28,7 +28,7 @@ COMMITS = "https://api.github.com/repos/school/vision-lab/commits"
     ("2026-12-10", "2026-12-04T20:00:00Z", True, True, "pre_award_only_stalled"),
     ("", "2026-12-04T20:00:00Z", True, True, "recent_activity_award_date_unknown"),
     ("2026", "2026-12-04T20:00:00Z", True, True, "recent_activity_award_date_unknown"),
-    ("2026-12-10", "2026-12-10T20:00:00Z", True, True, "pre_award_only_stalled"),
+    ("2026-12-10", "2026-12-10T20:00:00Z", True, True, "same_day_timing_unknown"),
     ("2026-12-10T11:00:00Z", "2026-12-10T11:00:01Z", True, True, "confirmed_post_award_active"),
     ("2025-01-01", "2025-01-03T09:00:00Z", True, True, "confirmed_post_award_active"),
     ("2026-12-10", "2026-12-01T09:00:00Z", False, False, "no_public_repo_found"),
@@ -153,4 +153,4 @@ def test_verified_workspace_observation_projects_only_onto_same_official_result(
     assert item.award_date == awarded and item.latest_activity_at == latest
     assert item.verified_repository_url == REPOSITORY and item.github.post_award_active
     assert repository.get_project("unrelated").vitality == "no_public_repo_found"
-    assert [item.id for item in repository.list_projects(only_active=True).items] == ["original"]
+    assert repository.list_projects(only_active=True).items == []

@@ -33,7 +33,7 @@ import {
   UpdaterStatus
 } from "../types/intelligence";
 import type { ResearchEvidence, ResearchResponse } from "../types/research";
-import type { BatchDiligence, BatchInput, DiligenceReport, TrackingPatch, WorkspaceEntry, WorkspaceWatchlist } from "../types/workspace";
+import type { BatchDiligence, BatchHistoryItem, BatchInput, BatchRetry, DiligenceReport, TrackingPatch, WorkspaceEntry, WorkspaceWatchlist } from "../types/workspace";
 import { vitalityLabel } from "../researchReading";
 
 declare global {
@@ -135,8 +135,10 @@ export async function checkBackendHealth(): Promise<HealthStatus> {
     const data = await res.json();
     return {
       online: data.status === "ok",
+      offline: data.offline === true,
       releaseChannel: data.releaseChannel === "trial" ? "trial" : "stable",
-      version: typeof data.version === "string" && data.version ? data.version : "1.2.0",
+      version: typeof data.version === "string" && data.version ? data.version : "1.2.1",
+      buildId: typeof data.buildId === "string" && /^(source|bundle)-[0-9a-f]{64}$/.test(data.buildId) ? data.buildId : undefined,
       dbProjectsCount: data.dbProjectsCount ?? 0,
       activeSchedulesCount: data.activeSchedulesCount ?? 0,
       llmConfigured: Boolean(data.llmConfigured),
@@ -146,7 +148,7 @@ export async function checkBackendHealth(): Promise<HealthStatus> {
     return {
       online: false,
       releaseChannel: "stable",
-      version: "1.2.0",
+      version: "1.2.1",
       dbProjectsCount: 0,
       activeSchedulesCount: 0,
       llmConfigured: false,
@@ -238,6 +240,28 @@ export async function saveResearchSnapshot(evidence: Pick<ResearchEvidence, "sha
     extensions[mimeType] ? mimeType : "application/octet-stream", "base64");
 }
 
+export interface SnapshotPreview {
+  sha256: string;
+  text: string;
+  kind: string;
+  nextOffset: number | null;
+}
+
+export async function fetchSnapshotPreview(
+  sha256: string, { mimeType = "", offset = 0, signal }: {
+    mimeType?: string; offset?: number; signal?: AbortSignal;
+  } = {},
+): Promise<SnapshotPreview> {
+  const digest = sha256.toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error("缺少可核验的快照指纹。");
+  const query = new URLSearchParams({ mimeType, offset: String(offset) });
+  const res = await fetch(`${resolveApiBase()}/research/snapshots/${digest}/preview?${query}`, { signal });
+  if (!res.ok) throw await requestError(res);
+  const result: SnapshotPreview = await res.json();
+  if (result.sha256 !== digest) throw new Error("快照版本与所选指纹不一致。");
+  return result;
+}
+
 function workspaceProjectPath(id: string): string {
   return "/workspace/projects/" + encodeURIComponent(id);
 }
@@ -277,11 +301,16 @@ export function refreshWatchlist(signal?: AbortSignal): Promise<WorkspaceWatchli
   return requestWorkspace("/workspace/watchlist/refresh", { method: "POST", signal });
 }
 
-export async function exportDiligenceMemo(id: string, includeNotes = false): Promise<void> {
+export async function exportDiligenceMemo(id: string, includeNotes = false, {
+  expectedCapturedAt, notesRevision, signal,
+}: { expectedCapturedAt?: string; notesRevision?: number; signal?: AbortSignal } = {}): Promise<void> {
+  const params = new URLSearchParams({ includeNotes: String(includeNotes) });
+  if (expectedCapturedAt) params.set("expectedCapturedAt", expectedCapturedAt);
+  if (includeNotes && notesRevision !== undefined) params.set("notesRevision", String(notesRevision));
   const data = await requestWorkspace<{ filename: string; content: string; mimeType: string; encoding?: "base64" }>(
-    workspaceProjectPath(id) + "/memo?includeNotes=" + includeNotes
+    workspaceProjectPath(id) + "/memo?" + params, { signal }
   );
-  saveClientFile(data.filename, data.content, data.mimeType, data.encoding ?? "utf-8");
+  if (!signal?.aborted) saveClientFile(data.filename, data.content, data.mimeType, data.encoding ?? "utf-8");
 }
 
 export function fetchDiligenceExamples(signal?: AbortSignal): Promise<{ items: DiligenceReport[] }> {
@@ -301,10 +330,27 @@ export function fetchBatchDiligence(id: string, signal?: AbortSignal): Promise<B
   return requestWorkspace("/workspace/batches/" + encodeURIComponent(id), { signal });
 }
 
-export async function exportDiligenceBrief(scope: "project" | "batch", id: string): Promise<void> {
+export function fetchBatchHistory(signal?: AbortSignal): Promise<{ items: BatchHistoryItem[] }> {
+  return requestWorkspace("/workspace/batches", { signal });
+}
+
+export function retryBatchDiligence(
+  id: string, input: BatchRetry, operationId: string = crypto.randomUUID(),
+): Promise<BatchDiligence> {
+  return requestWorkspace("/workspace/batches/" + encodeURIComponent(id) + "/retry", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...input, operationId }),
+  });
+}
+
+export async function exportDiligenceBrief(scope: "project" | "batch", id: string, {
+  expectedCapturedAt, signal,
+}: { expectedCapturedAt?: string; signal?: AbortSignal } = {}): Promise<void> {
   const base = scope === "project" ? workspaceProjectPath(id) : "/workspace/batches/" + encodeURIComponent(id);
-  const data = await requestWorkspace<{ filename: string; content: string; mimeType: string }>(base + "/brief");
-  saveClientFile(data.filename, data.content, data.mimeType, "utf-8");
+  const query = scope === "project" && expectedCapturedAt ? "?expectedCapturedAt=" + encodeURIComponent(expectedCapturedAt) : "";
+  const data = await requestWorkspace<{ filename: string; content: string; mimeType: string }>(base + "/brief" + query, { signal });
+  if (!signal?.aborted) saveClientFile(data.filename, data.content, data.mimeType, "utf-8");
 }
 
 export async function patchProjectCuration(
@@ -717,9 +763,10 @@ export async function fetchDailyArchiveDetail(
   section: ContentSection = "all",
   region: RegionScope = "all",
   sections?: ConcreteSection[],
-  earlyResearch?: boolean
+  earlyResearch?: boolean,
+  softwareOnly?: boolean
 ): Promise<DailyArchiveDetail> {
-  const filters = archiveFilters(section, region, sections, earlyResearch);
+  const filters = archiveFilters(section, region, sections, earlyResearch) + (softwareOnly ? "&softwareOnly=true" : "");
   const res = await fetch(`${resolveApiBase()}/archives/daily/${encodeURIComponent(date)}?${filters}`);
   if (res.status === 404) {
     return { date, mdPath: "", updatedAt: "", projectCount: 0, runCount: 0, markdown: "", projectIds: [], articles: [], runs: [] };
@@ -748,10 +795,10 @@ export async function fetchProjectAudit(projectId: string): Promise<ProjectAudit
   return res.json();
 }
 
-export async function fetchRawSnapshot(url: string, sha256?: string): Promise<RawSnapshotView> {
+export async function fetchRawSnapshot(url: string, sha256?: string, signal?: AbortSignal): Promise<RawSnapshotView> {
   const query = new URLSearchParams({ url });
   if (sha256) query.set("sha256", sha256);
-  const res = await fetch(`${resolveApiBase()}/snapshots/raw?${query}`);
+  const res = await fetch(`${resolveApiBase()}/snapshots/raw?${query}`, { signal });
   if (!res.ok) throw await requestError(res);
   const result: RawSnapshotView = await res.json();
   if (sha256 && (result.snapshotMatch !== "exact" || result.snapshotSha256 !== sha256)) {
@@ -801,7 +848,7 @@ export async function refreshGithubLeaderboard(params: {
 // GitHub Releases Auto-Updater APIs
 // ============================================================================
 
-export function createDefaultUpdaterStatus(settings?: SystemSettingsView, currentVersion = "1.2.0"): UpdaterStatus {
+export function createDefaultUpdaterStatus(settings?: SystemSettingsView, currentVersion = "1.2.1"): UpdaterStatus {
   const repo = settings ? settings.githubUpdateRepo : DEFAULT_GITHUB_UPDATE_REPO;
   return {
     currentVersion,
@@ -831,7 +878,7 @@ export function createDefaultUpdaterStatus(settings?: SystemSettingsView, curren
   };
 }
 
-function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "1.2.0"): UpdaterStatus {
+function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "1.2.1"): UpdaterStatus {
   const currentVersion = raw.currentVersion || fallbackVersion;
   return {
     currentVersion,
@@ -861,7 +908,7 @@ function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "
   };
 }
 
-export async function fetchUpdaterStatus(fallbackVersion = "1.2.0"): Promise<UpdaterStatus | null> {
+export async function fetchUpdaterStatus(fallbackVersion = "1.2.1"): Promise<UpdaterStatus | null> {
   try {
     const res = await fetch(`${resolveApiBase()}/updater/status`);
     if (!res.ok) return null;
@@ -871,7 +918,7 @@ export async function fetchUpdaterStatus(fallbackVersion = "1.2.0"): Promise<Upd
   }
 }
 
-export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.2.0"): Promise<UpdaterStatus> {
+export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.2.1"): Promise<UpdaterStatus> {
   const body = repo !== undefined && repo.trim() ? { repo: repo.trim() } : {};
   const res = await fetch(`${resolveApiBase()}/updater/check`, {
     method: "POST",
@@ -885,7 +932,7 @@ export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.2.0"
   return normalizeUpdaterStatus(await res.json(), fallbackVersion);
 }
 
-export async function downloadGithubUpdate(fallbackVersion = "1.2.0"): Promise<UpdaterStatus> {
+export async function downloadGithubUpdate(fallbackVersion = "1.2.1"): Promise<UpdaterStatus> {
   const res = await fetch(`${resolveApiBase()}/updater/download`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1004,6 +1051,7 @@ export function recordToArticleCard(
   }
 
   const highlights: string[] = [];
+  const metricHighlightRefs: Record<string, number> = {};
   if (r.paper) {
     const ver =
       r.paper.previousVersion && r.paper.previousVersion !== r.paper.version
@@ -1028,9 +1076,13 @@ export function recordToArticleCard(
   if (r.github.license && r.github.license !== "—") {
     highlights.push(`协议 ${r.github.license}`);
   }
-  for (const m of r.metrics.slice(0, 3)) {
-    highlights.push(`${cleanPlainText(m.label)} ${cleanPlainText(m.value)}`);
-  }
+  r.metrics.slice(0, 3).forEach((metric, index) => {
+    if (metric.evidence?.status !== "matched") return;
+    const condition = metric.evidence.condition ? ` (${cleanPlainText(metric.evidence.condition)})` : "";
+    const label = `${cleanPlainText(metric.label)} ${cleanPlainText(metric.value)}${condition}`;
+    metricHighlightRefs[label] = index;
+    highlights.push(label);
+  });
 
   const seenUrls = new Set<string>();
   const links: DailyArticleLink[] = [];
@@ -1075,12 +1127,23 @@ export function recordToArticleCard(
     primaryUrl,
     paragraphs: paragraphs.length > 0 ? paragraphs : [title],
     highlights,
+    metricHighlightRefs,
+    sources: r.sources,
+    metrics: r.metrics,
+    unverifiedMetrics: r.unverifiedMetrics,
+    editorialOrigin: r.editorialBody ? r.editorialOrigin : r.summaryOrigin,
     links,
     updatedBadge,
     eventDate: r.eventDate,
     awardDate: r.awardDate,
     firstCapturedAt: r.firstCapturedAt,
     latestActivityAt: r.latestActivityAt,
+    latestCommitAt: r.latestCommitAt,
+    latestReleaseAt: r.latestReleaseAt,
+    commits30d: r.commits30d,
+    activeWeeks90d: r.activeWeeks90d,
+    activityObservedAt: r.activityObservedAt,
+    activityLimits: r.activityLimits,
     vitality: r.vitality,
     softwareTrack: r.softwareTrack,
     timestamp: (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || "").slice(0, 16)
@@ -1291,16 +1354,26 @@ export function generateLocalMarkdownBriefing(
       const moments = lang === "en" ? [
         "Award / publication: " + (r.awardDate || r.eventDate || undated),
         "First capture: " + (r.firstCapturedAt || undated),
-        "Latest development activity: " + (r.latestActivityAt || undated)
+        "Last observed commit: " + (r.latestCommitAt || undated),
+        "Last observed release: " + (r.latestReleaseAt || undated)
       ] : [
         "获奖/发布日 " + (r.awardDate || r.eventDate || undated),
         "首次捕获日 " + (r.firstCapturedAt || undated),
-        "最新开发异动日 " + (r.latestActivityAt || undated)
+        "最近提交观测 " + (r.latestCommitAt || undated),
+        "最近发版观测 " + (r.latestReleaseAt || undated)
       ];
       if (card.section === "awards") {
-        moments.push(lang === "en" ? (r.vitality || "insufficient_evidence").replaceAll("_", " ") : vitalityLabel(r.vitality));
+        moments.push(vitalityLabel(r.vitality, lang === "en"));
       }
       lines.push(moments.join(" · "), "");
+      if (r.activityObservedAt || r.activityLimits?.length) {
+        const labels = lang === "en"
+          ? ["Observed at", "Commits in 30 days", "Weeks with commits in 90 days", "Observation limits"]
+          : ["观测时刻", "近 30 日提交", "近 90 日有提交的周数", "观测限制"];
+        lines.push(labels[0] + " " + (r.activityObservedAt || undated), "");
+        lines.push(labels[1] + " " + (r.commits30d ?? undated) + " · " + labels[2] + " " + (r.activeWeeks90d ?? undated), "");
+        if (r.activityLimits?.length) lines.push(labels[3] + " · " + r.activityLimits.join(" · "), "");
+      }
       card.paragraphs.forEach(p => {
         lines.push(p, "");
       });
@@ -1377,6 +1450,7 @@ export async function exportRecordsFile(
     language?: OutputLanguage;
     auditDefaultExpanded?: boolean;
     earlyResearch?: boolean;
+    softwareOnly?: boolean;
   }
 ): Promise<void> {
   if (backendOnline) {
@@ -1392,6 +1466,7 @@ export async function exportRecordsFile(
         groupByDate: options?.groupByDate ?? Boolean(options?.dates?.length),
         includeAuditTrail: options?.includeAuditTrail ?? false,
         ...(options?.earlyResearch ? { earlyResearch: true } : {}),
+        ...(options?.softwareOnly ? { softwareOnly: true } : {}),
         format
       })
     });
@@ -1428,7 +1503,7 @@ export async function exportRecordsFile(
       "utf-8"
     );
   } else {
-    const header = "日期,板块,项目或论文标题,赛区,课题,奖项或论文版本,GitHub仓库,主链接,Stars" + (includeNotes ? ",研读批注" : "");
+    const header = "日期,板块,项目或论文标题,赛区,课题,奖项或论文版本,GitHub仓库,主链接,Stars,活跃判定,最近提交观测,最近发版观测,近30日提交,近90日有提交的周数,观测时刻,观测限制" + (includeNotes ? ",研读批注" : "");
     const rows = records.map(r => {
       const d = localCalendarDay(r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || dateStr);
       const sec = inferRecordSection(r);
@@ -1445,6 +1520,13 @@ export async function exportRecordsFile(
         r.github.repo,
         r.paper?.absUrl || r.github.url || r.sources[0]?.url || "",
         String(r.github.stars),
+        vitalityLabel(r.vitality),
+        r.latestCommitAt || "",
+        r.latestReleaseAt || "",
+        r.commits30d == null ? "" : String(r.commits30d),
+        r.activeWeeks90d == null ? "" : String(r.activeWeeks90d),
+        r.activityObservedAt || "",
+        r.activityLimits?.join(" · ") || "",
         ...(includeNotes ? [r.curation?.notes || ""] : [])
       ]
         .map(cell => {

@@ -6,7 +6,7 @@ from typing import Literal, TypeAlias
 
 ReleaseChannel: TypeAlias = Literal["stable", "trial"]
 
-DEFAULT_VERSION = "1.2.0"
+DEFAULT_VERSION = "1.2.1"
 _NUMBER = r"(?:0|[1-9][0-9]*)"
 SEMVER = re.compile(
     rf"(?:v)?(?P<version>(?P<core>{_NUMBER}\.{_NUMBER}\.{_NUMBER})"

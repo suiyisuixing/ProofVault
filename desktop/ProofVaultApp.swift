@@ -61,6 +61,7 @@ private enum StartupError: LocalizedError {
 private struct HealthResponse: Decodable {
     let status: String
     let version: String
+    let buildId: String?
 }
 
 @MainActor
@@ -270,7 +271,8 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
 
     private func waitForHealth(port: UInt16, launchID: String, child: Process) async throws {
         let url = URL(string: "http://\(loopbackHost):\(port)/api/v1/health")!
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.1"
+        let buildID = Bundle.main.object(forInfoDictionaryKey: "ProofVaultBuildID") as? String
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 0.5
         config.timeoutIntervalForResource = 1
@@ -284,7 +286,8 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
                let http = response as? HTTPURLResponse, http.statusCode == 200,
                http.value(forHTTPHeaderField: "X-ProofVault-Launch-ID") == launchID,
                let health = try? JSONDecoder().decode(HealthResponse.self, from: data),
-               health.status == "ok", health.version == version, child.isRunning {
+               health.status == "ok", health.version == version,
+               buildID == nil || health.buildId == buildID, child.isRunning {
                 return
             }
             try await Task.sleep(nanoseconds: 100_000_000)
@@ -294,6 +297,10 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
 
     private func showWebView(port: UInt16) {
         let configuration = WKWebViewConfiguration()
+        let offline = ProcessInfo.processInfo.environment["PROOFVAULT_OFFLINE"] == "1"
+        if offline {
+            configuration.websiteDataStore = .nonPersistent()
+        }
         let bridge = configuration.userContentController
         bridge.add(self, name: "saveFile")
         bridge.add(self, name: "quitForUpdate")
@@ -310,7 +317,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
            let stored = try? JSONDecoder().decode([String: String].self, from: data) {
             viewPreferences = stored.filter { viewPreferenceKeys.contains($0.key) }
         }
-        if viewPreferences.isEmpty, port != preferredPort,
+        if !offline, viewPreferences.isEmpty, port != preferredPort,
            let legacy = URL(string: "http://\(loopbackHost):\(preferredPort)/") {
             // Use WebKit's own origin storage without sending a request to the process occupying the port.
             legacyPreferenceURL = legacy
@@ -373,15 +380,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         guard !revealed, revealTask == nil else { return }
         revealTask = Task { [weak self] in
             guard let self else { return }
-            let ready = """
-            (() => {
-              if (window.__PROOFVAULT_APP_READY__ === true) return true;
-              const badge = document.querySelector('button[title="点击刷新本地采集引擎状态"]')?.textContent || "";
-              const count = Number(badge.match(/\\((\\d+)\\)/)?.[1] || "0");
-              const empty = Array.from(document.querySelectorAll("button")).some(b => /^预览 [0-9]+ 条样本$/.test(b.textContent.trim()));
-              return badge.includes("本地引擎就绪 · 实时库") && (count > 0 || empty);
-            })()
-            """
+            let ready = "window.__PROOFVAULT_APP_READY__ === true"
             while !Task.isCancelled && ProcessInfo.processInfo.systemUptime < self.startDeadline {
                 if let online = try? await webView.evaluateJavaScript(ready) as? Bool, online {
                     self.revealed = true

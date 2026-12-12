@@ -6,11 +6,12 @@ from app.audit.store import Redactor
 from app.fetching import FetchError
 from app.provenance_gate import ProvenanceError
 from app.schemas import ExportResponse
-from app.workspace.batch_models import BatchImport, BatchReport, MAX_INPUT_BYTES
+from app.workspace.batch_models import BatchHistoryItem, BatchImport, BatchReport, BatchRetry, MAX_INPUT_BYTES
+from app.workspace.batches import BatchInProgress, BatchMissing
 from app.workspace.brief import batch_brief, single_brief
 from app.workspace.example_data import example_reports
 from app.workspace.models import DiligenceRequest, Entry, TrackingPatch, Watchlist
-from app.workspace.service import ProjectMissing, Workspace, WorkspaceBusy
+from app.workspace.service import ExportOutdated, ProjectMissing, Workspace, WorkspaceBusy
 
 def prevent_caching(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
@@ -23,10 +24,17 @@ def workspace(request: Request) -> Workspace:
     return request.app.state.workspace
 
 
+def report_view(entry: Entry) -> Entry:
+    if not entry.report:
+        return entry
+    report = DiligenceReport.model_validate(entry.report)
+    return entry.model_copy(update={"report": report.model_dump(mode="json", by_alias=True)})
+
+
 @router.post("/diligence")
 def diligence(payload: DiligenceRequest, request: Request) -> Entry:
     try:
-        return workspace(request).diligence(payload)
+        return report_view(workspace(request).diligence(payload))
     except ProjectMissing:
         raise HTTPException(404, "项目不存在") from None
     except FetchError:
@@ -60,6 +68,23 @@ async def submit_batch(request: Request) -> BatchReport:
         raise HTTPException(422, str(error)) from None
 
 
+@router.get("/batches")
+def batch_history(request: Request) -> dict[str, list[BatchHistoryItem]]:
+    return {"items": workspace(request).batches.history()}
+
+
+@router.post("/batches/{key}/retry", status_code=202)
+def retry_batch(key: str, payload: BatchRetry, request: Request) -> BatchReport:
+    try:
+        return workspace(request).batches.retry(key, payload)
+    except BatchMissing:
+        raise HTTPException(404, "找不到原批次") from None
+    except BatchInProgress:
+        raise HTTPException(409, "原批次仍在运行，请等待其完成") from None
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+
+
 @router.get("/batches/{key}")
 def batch_entry(key: str, request: Request) -> BatchReport:
     result = workspace(request).batches.get(key)
@@ -81,7 +106,7 @@ def export_batch_brief(key: str, request: Request) -> ExportResponse:
 @router.get("/projects/{key}")
 def entry(key: str, request: Request) -> Entry:
     try:
-        return workspace(request).entry(key)
+        return report_view(workspace(request).entry(key))
     except ProjectMissing:
         raise HTTPException(404, "项目不存在") from None
 
@@ -89,22 +114,26 @@ def entry(key: str, request: Request) -> Entry:
 @router.patch("/projects/{key}/tracking")
 def patch(key: str, payload: TrackingPatch, request: Request) -> Entry:
     try:
-        return workspace(request).patch(key, payload)
+        return report_view(workspace(request).patch(key, payload))
     except ProjectMissing:
         raise HTTPException(404, "项目不存在") from None
 
 
 @router.get("/projects/{key}/memo", response_model_exclude_none=True)
-def memo(key: str, request: Request, includeNotes: bool = False) -> ExportResponse:
+def memo(key: str, request: Request, includeNotes: bool = False, expectedCapturedAt: str = "",
+         notesRevision: int | None = None) -> ExportResponse:
     try:
-        body = workspace(request).memo(key, includeNotes)
+        body = workspace(request).memo(key, includeNotes, expected_capture=expectedCapturedAt,
+                                       notes_revision=notesRevision)
     except ProjectMissing:
         raise HTTPException(404, "请先生成技术尽调底稿") from None
+    except ExportOutdated:
+        raise HTTPException(409, "报告或私人笔记已更新，重新打开项目后再导出") from None
     return ExportResponse(filename="ProofVault_项目技术尽调.md", mime_type="text/markdown", content=body)
 
 
 @router.get("/projects/{key}/brief", response_model_exclude_none=True)
-def export_project_brief(key: str, request: Request) -> ExportResponse:
+def export_project_brief(key: str, request: Request, expectedCapturedAt: str = "") -> ExportResponse:
     service = workspace(request)
     try:
         entry = service.entry(key)
@@ -114,18 +143,21 @@ def export_project_brief(key: str, request: Request) -> ExportResponse:
         raw = entry.report
     if not raw:
         raise HTTPException(404, "请先生成项目尽调报告")
+    if expectedCapturedAt and raw.get("capturedAt") != expectedCapturedAt:
+        raise HTTPException(409, "报告已更新，重新打开项目后再导出")
     cleaned = DiligenceReport.model_validate(Redactor(service.repository.settings.read()).data(raw))
     return ExportResponse(filename="ProofVault_项目调查简报.html", mime_type="text/html", content=single_brief(cleaned))
 
 
 @router.get("/watchlist")
 def watchlist(request: Request) -> Watchlist:
-    return Watchlist(items=workspace(request).store.watched())
+    return Watchlist(items=[report_view(item) for item in workspace(request).store.watched()])
 
 
 @router.post("/watchlist/refresh")
 def refresh(request: Request) -> Watchlist:
     try:
-        return workspace(request).refresh()
+        result = workspace(request).refresh()
+        return Watchlist(items=[report_view(item) for item in result.items], errors=result.errors)
     except WorkspaceBusy:
         raise HTTPException(409, "盯盘复测正在运行") from None

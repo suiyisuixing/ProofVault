@@ -300,7 +300,9 @@ def test_both_real_entry_points_persist_verified_model_award_and_drop_fiction(ro
             }).status_code == 202
         [project] = client.get("/api/v1/projects").json()["items"]
         assert project["award"]["tier"] == "全国一等奖" and project["award"]["year"] == "2025"
-        assert any(item["label"] == "验证数值" for item in project["metrics"])
+        assert any(item["label"] == "准确率" and item["value"] == "94.2%" for item in project["metrics"])
+        # A value-only label does not identify the reported accuracy measurement.
+        assert not any(item["label"] == "验证数值" for item in project["metrics"])
         assert not any(item["value"] == "99.9%" for item in project["metrics"])
 
 

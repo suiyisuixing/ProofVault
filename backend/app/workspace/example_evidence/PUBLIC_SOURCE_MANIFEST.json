@@ -1,49 +1,49 @@
 [
   {
     "url": "https://devpost.com/software/project-blackbox",
-    "capturedAt": "2026-12-11T09:10:48.414054Z",
-    "originalSha256": "fa9f800ad34fd2e941eddad54ba19d8ec04322e56e2601694c489c74367603b0",
-    "distributedExcerptSha256": "9806e99c91eac4d41f23349e01e2e8f49bed6e15e1e94bef5f4158ee0dc5cfee"
+    "capturedAt": "2026-12-12T14:35:44.620863Z",
+    "originalSha256": "03285a456764b5428023d4f295fd9ad209ae3302e197646a9c3ab6f40e58a69f",
+    "distributedExcerptSha256": "cdbdbb7f1702bed793a779b6335d20b40b4036d9fb3a33679602aa2f32f50e7f"
   },
   {
     "url": "https://datahub.devpost.com/project-gallery",
-    "capturedAt": "2026-12-11T09:10:50.223266Z",
-    "originalSha256": "18fdb7a0e6ef98ed9b5c38a15007c3688208cbce0d59d1592864fdde9e330b55",
-    "distributedExcerptSha256": "fa22e36761f2594d1938a2e3311513bb532628622532a305c817c695b823e96b"
+    "capturedAt": "2026-12-12T14:35:46.996562Z",
+    "originalSha256": "981cadc3ad1a10752ee65464476ed93190c4e75087ba50234ce049d020afd69f",
+    "distributedExcerptSha256": "8eb43e45c8c5f8794ae92046f1437ec67580b2833663dcb46f1baf3270a091ff"
   },
   {
     "url": "https://datahub.devpost.com/details/dates",
-    "capturedAt": "2026-12-11T09:10:50.504261Z",
-    "originalSha256": "15ebddc15258b4e9c20367bf0af84402b1c4cca8842cc6d59dec073762ee5d61",
-    "distributedExcerptSha256": "75b56bc810df4a879c7fa2a033ebd0abb45028bb827efaff95d3845dd84bbcbb"
+    "capturedAt": "2026-12-12T14:35:47.249830Z",
+    "originalSha256": "fb0ba02141b71e7f06b4c0410a2a1c86d68a1390ff2e85ef3b3db89cc9c6f31a",
+    "distributedExcerptSha256": "b16102a66eebf96a26a92b8ed38bb8781c211d6b6ec3ae49d68ce9ff44b23cc3"
   },
   {
     "url": "https://datahub.devpost.com/updates/45089-meet-the-winners",
-    "capturedAt": "2026-12-11T09:10:52.934537Z",
-    "originalSha256": "74973c9b403c0f8988a1227962cf04484a81646447890980a9d2bf0ddc66ed47",
-    "distributedExcerptSha256": "3c0ae650e82f13f9bfac2d260014913bd19166a11bc19850804a7d5508e2db54"
+    "capturedAt": "2026-12-12T14:35:48.579773Z",
+    "originalSha256": "33e66cc09ee87ca0e6df5732e06b6d890b497c4590bbdcd68021f7c1cb275e45",
+    "distributedExcerptSha256": "e611ae3307f7862ee3cab8aed2ca9514833405297cca56587947ed1d2ca620c2"
   },
   {
     "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/readme",
-    "capturedAt": "2026-12-11T09:10:54.649371Z",
+    "capturedAt": "2026-12-12T14:35:50.433988Z",
     "originalSha256": "9dcfa279c4e681cf6f0eb69f76703f6f8647ba70f1aa4c91118a93f5f62f6e43",
-    "distributedExcerptSha256": "cf9843d088b9ed5f946832588f4d3040a7654c647e6196e0f934193cd88e742d"
+    "distributedExcerptSha256": "4eae3df6166d0712fd3bdafc02d9552f140b4fed9a43b783e5e1147168624a8b"
   },
   {
     "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub",
-    "capturedAt": "2026-12-11T09:11:02.505831Z",
+    "capturedAt": "2026-12-12T14:35:51.239496Z",
     "originalSha256": "85f784c0c820cb6944485b43247b112558f0f1ccea867b24b5c4cf3d521111d7",
     "distributedExcerptSha256": "aebefb6c5091576c238fabb4d0e336e7bc4310e50534dc9664938bab2240c2fb"
   },
   {
-    "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/commits?since=2026-11-11T09%3A11%3A02.505831Z&per_page=100",
-    "capturedAt": "2026-12-11T09:11:05.440610Z",
+    "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/commits?since=2026-09-13T14%3A35%3A51.239496Z&per_page=100",
+    "capturedAt": "2026-12-12T14:35:51.942380Z",
     "originalSha256": "9063ca50dcdc8596dd3e554f556e8e548f357531b3035a255a64ff83aa0ccf15",
     "distributedExcerptSha256": "7812e7dd948d3d64eff2d5f26ec17b3ba36e765a5147d58511728e120ac0fdca"
   },
   {
     "url": "https://api.github.com/repos/alejandro-publius/blackbox-datahub/releases?per_page=8",
-    "capturedAt": "2026-12-11T09:11:03.309998Z",
+    "capturedAt": "2026-12-12T14:35:51.918442Z",
     "originalSha256": "45770517a6f3f5010ac8b95d269ff44dfbb34b74c0d904597ebd69ed6b32a5c9",
     "distributedExcerptSha256": "1e811e7b40ba1c2ab1d2e5eb87b54e1029d13c85ed6ce0ec62d539629585064d"
   }

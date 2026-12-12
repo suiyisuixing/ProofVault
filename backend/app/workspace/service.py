@@ -5,6 +5,7 @@ from threading import Lock
 
 import httpx
 
+from app.analytics.award_claims import AwardScope
 from app.analytics.due_diligence import DiligenceReport, render_memo, run_due_diligence
 from app.analytics.snapshot_diff import Observation
 from app.audit.store import Redactor
@@ -24,6 +25,10 @@ class WorkspaceBusy(Exception):
 
 
 class ProjectMissing(Exception):
+    pass
+
+
+class ExportOutdated(Exception):
     pass
 
 
@@ -70,12 +75,22 @@ class Workspace:
         return None
 
     def diligence(self, payload: DiligenceRequest, *, institution: str = "") -> Entry:
+        entry, _ = self.inspect_diligence(payload, institution=institution)
+        return entry
+
+    def inspect_diligence(self, payload: DiligenceRequest, *, institution: str = "",
+                          award_scope: AwardScope | None = None, award_tier: str = "", award_source: str = "",
+                          repository_hints: tuple[str, ...] = (), refresh_award: bool = False) -> tuple[Entry, DiligenceReport]:
         requested = self.entry(payload.project_id) if payload.project_id else None
         if requested and query_key(payload.query) not in {query_key(requested.query), query_key(requested.title)}:
             raise ValueError("尽调输入与当前项目不一致，可从空白尽调台另行发起")
         settings = self.repository.settings.read()
+        target = {}
+        if award_scope or award_source or repository_hints or refresh_award:
+            target.update(award_scope=award_scope, award_tier=award_tier, award_source=award_source,
+                          repository_hints=repository_hints, refresh_award=refresh_award)
         report = run_due_diligence(payload.query, repository=self.repository, settings=settings, transport=self.transport,
-                                   institution=institution)
+                                   institution=institution, **target)
         existing = requested or self.linked_entry(report.url) or self.store.get(report.key)
         if existing and existing.report and existing.report.get("kind") == report.kind:
             prior = existing.report.get("firstCapturedAt") or existing.report.get("capturedAt")
@@ -98,10 +113,29 @@ class Workspace:
             "query": existing.query if existing else report.url if report.kind != "award" else report.query,
             "report": report.model_dump(mode="json", by_alias=True),
         })
-        return self.store.save_report(entry, observation, self.repository.clock())
+        return self.store.save_report(entry, observation, self.repository.clock()), report
 
     def has_due(self, now: datetime) -> bool:
         return self.store.due(now)
+
+    def refresh_entry(self, target: Entry, *, automatic: bool) -> WatchError | None:
+        entry = self.store.get(target.id)
+        if not entry or not entry.watching or entry.watch_paused:
+            return None
+        if automatic and (not entry.interval_hours or entry.next_check_at != target.next_check_at):
+            return None
+        started = self.repository.clock()
+        try:
+            self.diligence(DiligenceRequest(query=entry.query, project_id=entry.id))
+        except (FetchError, ProvenanceError, ProjectMissing, ValueError):
+            error = "本次暂未取得可核验的新资料，保留上次观测"
+        except Exception as exc:
+            LOGGER.warning("盯盘复测失败（%s）", type(exc).__name__)
+            error = "复测失败，原记录已保留"
+        else:
+            return None
+        self.store.save_refresh_failure(entry, error, started, self.repository.clock(), automatic=automatic)
+        return WatchError(id=entry.id, detail=error)
 
     def refresh(self, *, automatic: bool = False) -> Watchlist:
         if not self.refresh_lock.acquire(blocking=False):
@@ -111,25 +145,21 @@ class Workspace:
         try:
             targets = self.store.claim_due(self.repository.clock(), 10) if automatic else self.store.watched()
             with ThreadPoolExecutor(max_workers=3) as pool:
-                jobs = [(entry, pool.submit(self.diligence, DiligenceRequest(query=entry.query, project_id=entry.id)))
-                        for entry in targets]
-                errors = []
-                for entry, future in jobs:
-                    try:
-                        future.result()
-                    except (FetchError, ProvenanceError, ProjectMissing, ValueError):
-                        errors.append(WatchError(id=entry.id, detail="本次暂未取得可核验的新资料，保留上次观测"))
-                    except Exception as exc:
-                        LOGGER.warning("盯盘复测失败（%s）", type(exc).__name__)
-                        errors.append(WatchError(id=entry.id, detail="复测失败，原记录已保留"))
+                jobs = [pool.submit(self.refresh_entry, entry, automatic=automatic) for entry in targets]
+                errors = [error for job in jobs if (error := job.result())]
             return Watchlist(items=self.store.watched(), errors=errors)
         finally:
             self.refresh_lock.release()
 
-    def memo(self, key: str, include_notes: bool) -> str:
+    def memo(self, key: str, include_notes: bool, *, expected_capture: str = "",
+             notes_revision: int | None = None) -> str:
         entry = self.entry(key)
         if not entry.report:
             raise ProjectMissing
         report = DiligenceReport.model_validate(entry.report)
+        if expected_capture and report.captured_at != expected_capture:
+            raise ExportOutdated
+        if include_notes and notes_revision is not None and entry.notes_revision != notes_revision:
+            raise ExportOutdated
         body = render_memo(report, notes=entry.notes if include_notes else "")
         return Redactor(self.repository.settings.read()).text(body)

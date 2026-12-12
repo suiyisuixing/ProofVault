@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 
+from app.analytics.award_state import observed_timestamp
 from app.analytics.software_track import classify_software
 from app.audit.models import AiAudit, UrlLog
 from app.audit.recording import RunRecorder
@@ -18,18 +19,21 @@ from app.connectors.cn_sources.cn_feeds_and_wechat import FeedEntry, article_ide
 from app.connectors.cn_sources.crawl4ai_fetcher import render_public_page, renderer_available, should_render
 from app.connectors.cn_sources.free_search import search_public_web
 from app.connectors.cn_sources.official_awards import OfficialAwardEntry, discover_official_awards
+from app.connectors.cn_sources.open_competition_solutions import discover_open_competition_solutions
+from app.connectors.cn_sources.reverse_award_repos import discover_award_repositories
 from app.connectors.cn_sources.wechat_article_exporter import exporter_status, poll_exporter
 from app.connectors.cn_sources.wechat_public import (
     WeChatArticle, canonical_wechat_url, discover_wechat_articles, fetch_wechat_article,
 )
-from app.connectors.common import capture
+from app.connectors.common import Candidate, capture
 from app.db.repository import Repository
 from app.editorial import classified_record
 from app.fetching import FetchError, FetchedDocument, PublicFetcher, open_fetcher
 from app.manual_ingest import extract_page
 from app.provenance_gate import ProvenanceError, iso_utc, normalize_text, sha256_text
 from app.research.enrichment import canonical_url, discover_associations, entity_key, linked_targets, make_proof, observe_repository
-from app.research.models import ResearchEvidence, ResearchItem, ResearchResponse, ResearchSources, SourceState
+from app.research.models import Association, FeedSourceState, ResearchEvidence, ResearchItem, ResearchResponse, ResearchSources, SourceState
+from app.research.repository_links import extract_repository_links, repository_link
 from app.research.signals import calculate_signals
 from app.research.store import ResearchStore
 from app.research_feed_config import DEFAULT_RESEARCH_FEED_URLS
@@ -45,6 +49,7 @@ EXPORTER_DETAILS = {
     "not_configured": "未启用本地公众号导出服务",
 }
 WECHAT_QUERY = "大学生竞赛 科创 获奖公告"
+PAPER_FEED_HOSTS = {"rss.arxiv.org", "huggingface.co", "papers.takara.ai"}
 EARLY_TERMS = (
     ('site:gitee.com 竞赛 "开源方案"', ("开源", "复盘", "获奖", "方案")),
     ('site:bilibili.com 高校科创 "项目路演"', ("路演", "演示", "作品")),
@@ -108,6 +113,8 @@ class ResearchService:
                                    updated_at=exporter.updated_at if exporter else "")
         return ResearchResponse(items=items, total=len(items), sources=ResearchSources(
             official=official, crawl4ai=crawl, public_feeds=public_feeds, wechat_public=wechat, wechat_exporter=exporter,
+            open_competitions=states.get("open_competitions", SourceState(status="pending", detail="更新投研时抓取公开方案")),
+            award_repositories=states.get("award_repositories", SourceState(status="pending", detail="更新投研时反查仓库披露")),
         ))
 
     def render(self, document: FetchedDocument) -> FetchedDocument:
@@ -135,16 +142,19 @@ class ResearchService:
             completed = False
             try:
                 with open_fetcher(settings, self.transport) as fetcher:
-                    with ThreadPoolExecutor(max_workers=3) as pool:
+                    with ThreadPoolExecutor(max_workers=4) as pool:
                         official = pool.submit(self.collect_official, fetcher, recorder, 24) if settings.enable_cn_sources else None
                         leads = pool.submit(self.collect_feeds, fetcher, settings) if settings.enable_cn_sources else None
                         early = pool.submit(self.collect_early, fetcher) if settings.enable_cn_sources else None
+                        open_repos = pool.submit(self.collect_open_discovery, fetcher, settings) if settings.enable_cn_sources else None
                         if official:
                             official.result()
                         if leads:
                             leads.result()
                         if early:
                             early.result()
+                        if open_repos:
+                            open_repos.result()
                     self.refresh_associations(fetcher)
                 completed = True
             finally:
@@ -268,27 +278,43 @@ class ResearchService:
         return result
 
     def collect_feeds(self, fetcher: PublicFetcher, settings: Settings) -> None:
-        urls = settings.research_feed_urls
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            public_task = pool.submit(poll_public_feeds, fetcher, DEFAULT_RESEARCH_FEED_URLS if urls is None else urls, limit=25)
-            private_task = pool.submit(poll_exporter)
+        urls = DEFAULT_RESEARCH_FEED_URLS if settings.research_feed_urls is None else settings.research_feed_urls
+        with ThreadPoolExecutor(max_workers=5) as ingest, ThreadPoolExecutor(max_workers=2) as sources:
+            tasks = []
+            submitted = set()
+
+            def submit_public(entries: tuple[FeedEntry, ...]) -> None:
+                for entry in entries:
+                    if entry.url in submitted:
+                        continue
+                    submitted.add(entry.url)
+                    article_fetcher = fetcher.fast_requests(connect=2.5, read=4).limited(10)
+                    tasks.append(ingest.submit(self.ingest_feed, article_fetcher, entry))
+
+            public_task = sources.submit(
+                poll_public_feeds, fetcher, urls, limit=max(25, len(urls)),
+                on_ready=lambda _source, entries: submit_public(entries),
+            )
+            private_task = sources.submit(poll_exporter)
             public = public_task.result()
+            submit_public(public.items)
+            self.store.status("public_feeds", SourceState(
+                status=public.status, updated_at=public.checked_at,
+                detail=f"读取 {public.succeeded}/{public.total} 个公开订阅源，取得 {len(public.items)} 条线索",
+                feeds=[FeedSourceState(
+                    url=row.url, final_url=row.final_url, status=row.status, http_status=row.http_status,
+                    elapsed_ms=row.elapsed_ms, articles=len(row.items),
+                    detail="网络受限 · 本轮跳过" if row.status == "offline" else row.reason,
+                ) for row in public.sources],
+            ))
             private = private_task.result()
-        self.store.status("public_feeds", SourceState(
-            status=public.status, updated_at=public.checked_at,
-            detail=f"读取 {public.succeeded}/{public.total} 个公开订阅源，取得 {len(public.items)} 条线索",
-        ))
-        self.store.status("wechat_exporter", SourceState(
-            status=private.status, updated_at=iso_utc(self.repository.clock()),
-            detail=f"{EXPORTER_DETAILS[private.status]} · 取得 {len(private.items)} 条线索",
-        ))
-        article_fetcher = fetcher.fast_requests(connect=2.5, read=4).limited(12)
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            tasks = [pool.submit(self.ingest_feed, article_fetcher, entry) for entry in public.items]
+            self.store.status("wechat_exporter", SourceState(
+                status=private.status, updated_at=iso_utc(self.repository.clock()),
+                detail=f"{EXPORTER_DETAILS[private.status]} · 取得 {len(private.items)} 条线索",
+            ))
             for item in private.items:
                 entry = FeedEntry(item.url, item.title, item.summary, item.published_at, item.document, item.publisher)
-                tasks.append(pool.submit(self.ingest_feed, article_fetcher, entry, article=item.document,
-                                         is_subscription=False))
+                tasks.append(ingest.submit(self.ingest_feed, fetcher, entry, article=item.document, is_subscription=False))
             for task in tasks:
                 try:
                     task.result()
@@ -351,6 +377,7 @@ class ResearchService:
             return
         summary = entry.summary
         publisher = entry.publisher
+        repositories = dict.fromkeys((*entry.repository_urls, *extract_repository_links(summary)))
         try:
             if wechat_article is None and wechat_url and article is None:
                 wechat_article = fetch_wechat_article(fetcher, entry.url)
@@ -368,25 +395,139 @@ class ResearchService:
                 title, summary = page.title, page.description or page.text or summary
             kind = "rendered" if (wechat_article and wechat_article.rendered) or "Crawl4AI" in document.reason else "notice"
             evidence.append(make_proof(self.snapshots, document, title, kind, quote=summary[:260]))
+            html = document.body[:160_000].decode("utf-8", errors="replace")
+            repositories.update(dict.fromkeys(extract_repository_links(html)))
         except FetchError:
             pass
         if not evidence:
             return
         with self.lead_lock:
             old = self.store.get(key)
+            feed_source = urlsplit(entry.document.url)
+            international_feed = (
+                feed_source.hostname in PAPER_FEED_HOSTS
+                or (feed_source.hostname == "raw.githubusercontent.com"
+                    and "/huggingface-daily-paper-feed/" in feed_source.path)
+            )
+            associations = {row.url.casefold(): row for row in old.associations} if old else {}
+            for link in repositories:
+                if url := repository_link(link):
+                    associations.setdefault(url.casefold(), Association(
+                        url=url, title=urlsplit(url).path.strip("/"), kind="repository", status="candidate",
+                        reason="订阅条目或文章原文直接给出仓库链接，团队归属待核验",
+                    ))
             item = ResearchItem(
-                id=key, title=entry.title, status="lead", region="cn",
+                id=key, title=entry.title, status="lead", region="global" if international_feed else "cn",
                 description=normalize_text(summary)[:1200], published_at=entry.published_at or (old.published_at if old else ""),
                 publisher=publisher or (old.publisher if old else ""),
                 software_track=classify_software(entry.title, summary),
                 captured_at=old.captured_at if old else entry.document.fetched_at,
-                evidence=merge_proofs(old.evidence if old else [], evidence), associations=old.associations if old else [],
+                evidence=merge_proofs(old.evidence if old else [], evidence), associations=list(associations.values())[:30],
                 enriched_at=old.enriched_at if old else "",
             )
             repository_url = next((link.url for link in item.associations
                                    if link.kind == "repository" and link.status == "verified"), "")
             item.signals = calculate_signals(item, self.store.observations(item.id, repository_url) if repository_url else [])
             self.store.put(item)
+
+    def collect_open_discovery(self, fetcher: PublicFetcher, settings: Settings) -> None:
+        confirmed = [row for row in self.store.list_items() if row.status == "confirmed"]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            venues = pool.submit(
+                discover_open_competition_solutions, fetcher, limit=6,
+                render=self.render if renderer_available() else None,
+            )
+            search = pool.submit(
+                discover_award_repositories, fetcher, limit=6, github_token=settings.github_token.get_secret_value(),
+            )
+            venue_count = 0
+            try:
+                for solution in venues.result():
+                    sources = [
+                        make_proof(self.snapshots, solution.source, "赛场公开方案原文", "notice", quote=solution.quote[:300]),
+                        make_proof(self.snapshots, solution.repository, "公开代码仓证据", "repository"),
+                    ]
+                    if solution.implementation is not None:
+                        sources.append(make_proof(self.snapshots, solution.implementation, "公开源码目录证据", "repository"))
+                    saved = self.store_open_repository(
+                        solution.repository_url, solution.title, solution.event, solution.rank,
+                        solution.quote, "国内开源赛场", sources,
+                    )
+                    venue_count += int(saved)
+                    if saved and confirmed:
+                        self.check_known_award(confirmed, solution.title, solution.event, solution.repository_url, fetcher)
+            except (FetchError, ProvenanceError):
+                LOGGER.info("开源赛场部分证据暂不可用")
+            reverse_count = 0
+            try:
+                for candidate in search.result().candidates:
+                    sources = [
+                        make_proof(self.snapshots, document, "公开仓库披露与代码证据", "repository",
+                                   quote=candidate.quote[:300] if document == candidate.disclosure_document else "")
+                        for document in candidate.documents
+                    ]
+                    saved = self.store_open_repository(
+                        candidate.url, candidate.title, candidate.event, candidate.award,
+                        candidate.quote, "国内获奖仓反查", sources, latest_commit=candidate.latest_commit_at,
+                    )
+                    reverse_count += int(saved)
+                    if saved and confirmed:
+                        self.check_known_award(confirmed, candidate.title, candidate.event, candidate.url, fetcher)
+            except (FetchError, ProvenanceError):
+                LOGGER.info("获奖仓反查部分证据暂不可用")
+        now = iso_utc(self.repository.clock())
+        self.store.status("open_competitions", SourceState(
+            status="ready" if venue_count else "empty", updated_at=now,
+            detail=f"留存 {venue_count} 个有公开代码仓证据的赛场方案",
+        ))
+        self.store.status("award_repositories", SourceState(
+            status="ready" if reverse_count else "empty", updated_at=now,
+            detail=f"留存 {reverse_count} 个有参赛或获奖披露的候选代码仓",
+        ))
+
+    def check_known_award(self, awards: list[ResearchItem], title: str, event: str, repo: str,
+                          fetcher: PublicFetcher) -> None:
+        project_key, event_key = entity_key(title), entity_key(event)
+        if len(project_key) < 4 or not event_key:
+            return
+        matches = [
+            award for award in awards
+            if entity_key(award.title) == project_key and (known := entity_key(award.event))
+            and (event_key in known or known in event_key)
+        ]
+        if len(matches) == 1:
+            self.enrich_item(matches[0], fetcher.fast_requests(connect=2, read=3).limited(7),
+                             extra_candidates=(Candidate(repo, title),))
+
+    def store_open_repository(self, repo: str, title: str, event: str, rank: str, quote: str,
+                              source: str, proofs: list[ResearchEvidence], *, latest_commit: str = "") -> bool:
+        url = repository_link(repo)
+        if not url or not any(proof.kind == "repository" for proof in proofs):
+            return False
+        key = "research-open-repo-" + sha256_text(url.casefold())[:32]
+        with self.lead_lock:
+            old = self.store.get(key)
+            previous = old.evidence if old else []
+            now = self.repository.clock()
+            commit = observed_timestamp(latest_commit)
+            item = ResearchItem(
+                id=key, title=normalize_text(title)[:180] or urlsplit(url).path.strip("/"), status="lead", region="cn",
+                event=normalize_text(event)[:160], publisher=old.publisher if old else source, track="开源软件 / AI 方案",
+                reported_competition_result=normalize_text(rank)[:160] or (old.reported_competition_result if old else ""),
+                repository_latest_commit_at=(latest_commit if commit and commit <= now else
+                                             old.repository_latest_commit_at if old else ""),
+                description=normalize_text(quote)[:1000],
+                captured_at=old.captured_at if old else proofs[0].fetched_at or iso_utc(now),
+                evidence=merge_proofs(previous, proofs),
+                associations=[Association(
+                    url=url, title=urlsplit(url).path.strip("/"), kind="repository", status="candidate",
+                    reason="已有公开代码证据，赛事结果和团队归属仍按官方名单及独立来源核验",
+                )],
+                enriched_at=old.enriched_at if old else "",
+            )
+            item.signals = calculate_signals(item, [], now=now)
+            self.store.put(item)
+        return True
 
     def refresh_associations(self, fetcher: PublicFetcher) -> None:
         targets = sorted(self.store.list_items(), key=lambda row: row.enriched_at)[:6]
@@ -399,7 +540,8 @@ class ResearchService:
                 except (FetchError, ProvenanceError):
                     continue
 
-    def enrich_item(self, item: ResearchItem, fetcher: PublicFetcher) -> None:
+    def enrich_item(self, item: ResearchItem, fetcher: PublicFetcher, *,
+                    extra_candidates: tuple[Candidate, ...] = ()) -> None:
         original = [proof for proof in item.evidence if proof.kind in {"notice", "rendered", "attachment"}]
         official_urls = {canonical_url(proof.url, retain_query=True) for proof in original}
         official_links: set[str] = set()
@@ -413,7 +555,8 @@ class ResearchService:
                         proof.url, raw, proof.mime_type, None, proof.http_status, "", proof.fetched_at,
                     )))
         roles, proofs = discover_associations(item, fetcher, self.snapshots,
-                                              official_urls=official_urls, official_links=official_links)
+                                              official_urls=official_urls, official_links=official_links,
+                                              extra_candidates=extra_candidates)
         associations = {row.url: row for row in item.associations}
         for role in roles:
             prior = associations.get(role.url)

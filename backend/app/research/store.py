@@ -37,6 +37,11 @@ class ResearchStore:
         ]
         repo = next((link.url for link in associations if link.kind == "repository" and link.status == "verified"), "")
         observations = [sample for sample in self.observations(item.id, repo) if has_snapshot(sample.evidence_sha256)] if repo else []
+        observations = [
+            sample if all(has_snapshot(digest) for digest in sample.recent_commit_evidence) else
+            sample.model_copy(update={"recent_commit_evidence": [], "activity_limits": [*sample.activity_limits, "提交原文快照待复核"]})
+            for sample in observations
+        ]
         item = item.model_copy(update={
             "associations": associations,
             "software_track": classify_software(item.title, item.track, item.description if item.status == "lead" else ""),

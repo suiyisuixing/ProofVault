@@ -99,7 +99,8 @@ INSTRUCTIONS = """你从当前项目已抓取的快照中提取一份 JSON 对�
 summary 和 subtitle 各给出 summaryEvidence 或 subtitleEvidence，
 其 refIdx 指向输入编号，quote 必须是快照中 10 至 600 字符的连续原文。
 award 可含 shortEvent、event、track、tier、year、org 以及 refIdx 和 quote。
-metrics 每项含 label、value（字符串，保留原文数值和单位）、refIdx 和能证明数值的 quote。
+metrics 每项含 label、value（字符串，保留原文指标名、数值和单位）、refIdx 和完整句 quote。
+quote 必须保留指标所属项目及评测条件。对照组、依赖、否定、预测和目标值不得作为当前项目实测数据。
 quotes 可用于推荐某一来源的更精确引文。无法确认的字段省略。
 格式示例：{"metrics":[{"label":"准确率","value":"94.2%","refIdx":0,
 "quote":"独立评测集上的准确率为 94.2%。"}],"quotes":[]}。示例是格式说明，不是此项目证据。"""
@@ -110,7 +111,7 @@ def instructions(language: OutputLanguage) -> str:
     return INSTRUCTIONS + (
         f"\n用 {target} 写 summary、subtitle、editorialTitle 与 editorialBody，正文写一至两段。"
         "引文始终保留原始语种。只翻译或编译已给出的事实，"
-        "保留专名和原始数字，勿添加外链、主张、数字或 Markdown 符号。为文章给出 editorialEvidence 数组，"
+        "保留专名、肯定或否定、指标名及测量条件，勿添加外链、主张、数字或 Markdown 符号。为文章给出 editorialEvidence 数组，"
         "包含支持正文的 refIdx 与 10 至 600 字符连续原文。找不到原文时省略文章字段。"
     )
 

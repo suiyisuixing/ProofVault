@@ -8,7 +8,7 @@ const vite = await createServer({
   configFile: false,
   appType: "custom",
   optimizeDeps: { noDiscovery: true },
-  server: { middlewareMode: true, hmr: false, watch: null }
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null }
 });
 after(() => vite.close());
 const { CollectProgressUnavailableError, createManualProject, exportRecordsFile, fetchRawSnapshot, runScheduleNow, startCollectJob, updateSettings } =
@@ -190,15 +190,19 @@ test("a historical snapshot requires the archived digest even if a legacy server
 
 test("trial status is explicit and older engines use the stable channel", async t => {
   const { checkBackendHealth, fetchUpdaterStatus } = await vite.ssrLoadModule("/src/services/apiClient.ts");
+  const buildId = `bundle-${"a".repeat(64)}`;
   const request = t.mock.method(globalThis, "fetch", async () =>
-    Response.json({ status: "ok", version: "0.1", currentVersion: "0.1", releaseChannel: "trial" }));
+    Response.json({ status: "ok", version: "0.1", currentVersion: "0.1", releaseChannel: "trial", buildId }));
   const health = await checkBackendHealth();
   assert.equal(health.version, "0.1");
   assert.equal(health.releaseChannel, "trial");
+  assert.equal(health.buildId, buildId);
   assert.equal((await fetchUpdaterStatus()).releaseChannel, "trial");
 
   request.mock.mockImplementation(async () => Response.json({ status: "ok", version: "1.1.3" }));
-  assert.equal((await checkBackendHealth()).releaseChannel, "stable");
+  const older = await checkBackendHealth();
+  assert.equal(older.releaseChannel, "stable");
+  assert.equal(older.buildId, undefined);
   assert.equal((await fetchUpdaterStatus()).releaseChannel, "stable");
 });
 
@@ -213,11 +217,26 @@ test("trial settings preserve saved update preferences and do not offer a public
   const trial = renderToStaticMarkup(createElement(SettingsAndManualModal, { ...props, isTrial: true }));
   assert.match(trial, /ProofVault 0\.1 试用版/);
   assert.doesNotMatch(trial, /1\.1\.3|检查最新发版|一键拉取并更新/);
-  const stable = renderToStaticMarkup(createElement(SettingsAndManualModal, { ...props, isTrial: false }));
+  assert.match(trial, /旧版未提供/);
+  const buildId = `bundle-${"b".repeat(64)}`;
+  const stable = renderToStaticMarkup(createElement(SettingsAndManualModal, { ...props, isTrial: false, buildId }));
   assert.match(stable, /检查最新发版/);
+  assert.match(stable, new RegExp(buildId));
   assert.match(stable, /一键拉取并更新/);
 });
 
+
+test("source settings only show a library count for a populated collection", async () => {
+  const { SettingsAndManualModal } = await vite.ssrLoadModule("/src/components/SettingsAndManualModal.tsx");
+  const { createDefaultSettings, createDefaultUpdaterStatus } = await vite.ssrLoadModule("/src/services/apiClient.ts");
+  const render = libraryCount => renderToStaticMarkup(createElement(SettingsAndManualModal, {
+    libraryCount, openTab: "sources", backendOnline: true, settings: createDefaultSettings(),
+    schedules: [], updaterStatus: createDefaultUpdaterStatus()
+  }));
+  assert.doesNotMatch(render(0), /实时库/);
+  assert.doesNotMatch(render(undefined), /实时库/);
+  assert.match(render(4), /实时库 4 项/);
+});
 
 test("model picker shows the actual official Flash mode while keeping the saved model option", async () => {
   const { QuickModelSelect } = await vite.ssrLoadModule("/src/components/QuickModelSelect.tsx");
@@ -278,25 +297,66 @@ test("daily reading filters keep both historical regions independent of the next
   assert.equal(settings.defaultRegionScope, "cn");
 });
 
-test("primary navigation defaults to diligence and groups discovery destinations", async t => {
+test("primary navigation starts on diligence with monitoring and discovery one click away", async t => {
   const { App } = await vite.ssrLoadModule("/src/App.tsx");
   stubGlobal(t, "localStorage", { getItem: () => null });
   const html = renderToStaticMarkup(createElement(App));
   const nav = html.match(/<nav aria-label="主导航"[^>]*>(.*?)<\/nav>/s)?.[1] ?? "";
-  assert.equal((nav.match(/<button /g) ?? []).length, 4);
-  assert.match(nav, /aria-current="page".*项目与名单穿透尽调.*线索发现流.*档案与盯盘.*运行审计记录/s);
+  assert.equal((nav.match(/<button /g) ?? []).length, 3);
+  assert.match(nav, /aria-current="page".*项目与名单尽调.*盯盘与异动.*线索发现流/s);
   assert.doesNotMatch(nav, /论文迭代|比赛获奖|GitHub 开源|手工补录|Obsidian|更多/);
-  assert.match(html, /单项目尽调.*获奖名单批量尽调/s);
+  const header = html.match(/<header [^>]*executive-header[^>]*>(.*?)<\/header>/s)?.[1] ?? "";
+  assert.match(header, /全局快速尽调.*role="status".*设置与信源状态/s);
+  assert.doesNotMatch(header, /deepseek-chat|本地引擎就绪|实时库|https?:\/\//);
+  assert.match(html, /项目与名单穿透尽调.*单项目尽调.*获奖名单批量尽调/s);
+  assert.doesNotMatch(html, /线索发现视图|本地记录暂时不可读取/);
   assert.doesNotMatch(html, /预览 7 条样本/);
 });
 
-test("investor research sits alongside archive cards under the same primary navigation", async t => {
+test("legacy pages and section filters cannot displace the diligence home", async t => {
   const { App } = await vite.ssrLoadModule("/src/App.tsx");
-  stubGlobal(t, "localStorage", { getItem: key => key === "pv_layout_v3" ? "folio" : null });
-  const html = renderToStaticMarkup(createElement(App));
-  const nav = html.match(/<nav aria-label="档案册视图"[^>]*>(.*?)<\/nav>/s)?.[1] ?? "";
-  assert.match(nav, /aria-pressed="true"[^>]*>档案卡片/);
-  assert.match(nav, /aria-pressed="false"[^>]*>投研研究/);
+  let previous = "";
+  stubGlobal(t, "localStorage", { getItem: key => key === "pv_layout_v3" ? previous : key === "pv_layout_v2" ? "papers" : null });
+  for (previous of ["daily", "diligence", "ledger", "leaderboard", "folio", "audit", "unknown"]) {
+    const html = renderToStaticMarkup(createElement(App));
+    assert.match(html, /aria-current="page"[^>]*>.*?项目与名单尽调<\/button>/s);
+    assert.match(html, /aria-pressed="true"[^>]*>单项目尽调/);
+    assert.doesNotMatch(html, /线索发现视图|盯盘池暂无项目/);
+  }
+});
+
+test("reading exports match the articles, not the timestamp of a different collection run", async () => {
+  const { matchesReading } = await vite.ssrLoadModule("/src/dailyReading.ts");
+  const visible = [{id: "a", title: "new"}, {id: "b"}];
+  const archived = {projectIds: ["a", "b"], articles: [...visible].reverse(), updatedAt: "another-run"};
+  assert.ok(matchesReading(archived, visible));
+  for (const articles of [[visible[0], visible[0]], [{id: "a", title: "old"}, visible[1]], [visible[0]]]) {
+    assert.equal(matchesReading({...archived, articles}, visible), false);
+  }
+  assert.equal(matchesReading({...archived, projectIds: ["a", "extra"]}, visible), false);
+  assert.equal(matchesReading({...archived, projectIds: [], articles: []}, []), false);
+});
+
+test("single and multi-date archive requests retain region, discipline and research filters", async t => {
+  const { fetchDailyArchiveDetail } = await vite.ssrLoadModule("/src/services/apiClient.ts");
+  const saved = watchSavedFiles(t);
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({filename:"daily.md", content:"test"}));
+  await fetchDailyArchiveDetail("2026-12-10", "papers", "cn", undefined, true, true);
+  const params = new URL(fetch.mock.calls[0].arguments[0]).searchParams;
+  assert.deepEqual(Object.fromEntries(params), {section:"papers",region:"cn",earlyResearch:"true",softwareOnly:"true"});
+  await exportRecordsFile([], "markdown", true, {dates:["2026-12-10"],section:"papers",region:"cn",earlyResearch:true,softwareOnly:true});
+  const payload = JSON.parse(fetch.mock.calls[1].arguments[1].body);
+  assert.ok(payload.softwareOnly && payload.earlyResearch);
+  assert.equal(payload.section, "papers");
+  assert.equal(payload.region, "cn");
+  assert.equal(saved.length, 1);
+});
+
+test("forced offline mode is separate from the local engine connection", async t => {
+  const { checkBackendHealth } = await vite.ssrLoadModule("/src/services/apiClient.ts");
+  t.mock.method(globalThis, "fetch", async () => Response.json({status: "ok", offline: true}));
+  const health = await checkBackendHealth();
+  assert.ok(health.online && health.offline);
 });
 
 test("research listing is read-only and a conflicting incremental collection is reported", async t => {
@@ -377,17 +437,74 @@ test("research filters capture time, award state, evidence, licence and vitality
   assert.equal(filterResearch(places, researchDefaultFilters).at(-1), stale);
 });
 
+test("article leads preserve dates, source and evidence without claiming repository metrics", async () => {
+  const { ResearchRecord } = await vite.ssrLoadModule("/src/components/ResearchView.tsx");
+  const { filterResearch, researchDefaultFilters } = await vite.ssrLoadModule("/src/researchReading.ts");
+  const article = {
+    ...researchFixture, status: "lead", title: "比赛公告", event: "", track: "", tier: "", publisher: "组委会",
+    publishedAt: "2026-12-08", evidence: [{ ...researchFixture.evidence[0], kind: "notice" }],
+    signals: { ...researchFixture.signals, vitality: "no_public_repo_found", stars: null, observedAt: "", observation: "none" },
+    associations: []
+  };
+  const blog = {
+    ...article, title: "软件选型指南", publisher: "技术博客",
+    evidence: [...article.evidence, { ...article.evidence[0], kind: "feed" }, { ...article.evidence[0], kind: "repository" }],
+    associations: researchFixture.associations, signals: researchFixture.signals
+  };
+  for (const item of [article, blog]) {
+    const html = renderToStaticMarkup(createElement(ResearchRecord, { item, onOpenProject() {} }));
+    assert.match(html, /资讯线索.*证据 · 1 份本地快照.*发布日期.*首次收录.*文章原文/s);
+    assert.doesNotMatch(html, /未找到公开仓库|协议未声明|星标|许可证|提交|开发活动|待核验|待观测|获奖\/发布日/);
+    assert.equal(filterResearch([item], researchDefaultFilters).length, 1);
+    for (const filter of [{ vitality: item.signals.vitality }, { licenseReview: "unknown" }]) {
+      assert.deepEqual(filterResearch([item], { ...researchDefaultFilters, ...filter }), []);
+    }
+  }
+});
+
+test("a repository submission is still a project before its award is verified", async () => {
+  const { ResearchRecord } = await vite.ssrLoadModule("/src/components/ResearchView.tsx");
+  const item = { ...researchFixture, status: "lead", tier: "",
+    evidence: [{ ...researchFixture.evidence[0], kind: "repository" }] };
+  const html = renderToStaticMarkup(createElement(ResearchRecord, { item, onOpenProject() {} }));
+  assert.match(html, /早期线索.*最近提交观测.*星标 0/s);
+  assert.doesNotMatch(html, /资讯线索/);
+});
+
 test("research record identifies provisional notice, missing baselines and candidate links", async () => {
   const { ResearchRecord } = await vite.ssrLoadModule("/src/components/ResearchView.tsx");
-  const html = renderToStaticMarkup(createElement(ResearchRecord, { item: researchFixture, openEvidence: true, onOpenProject() {} }));
+  const item = { ...researchFixture, description: "2026-12-10T00:31:57.190509Z，HTTP 200 OK。" +
+    " https://api.github.com/repos/example/demo/commits " + "a".repeat(64) };
+  const html = renderToStaticMarkup(createElement(ResearchRecord, { item, onOpenProject() {} }));
   assert.match(html, /拟授奖公示 · 一等奖/);
   assert.match(html, /首次观测基线（待后续复测增量）/);
   assert.match(html, /候选待核实关联/);
-  assert.match(html, /第 2 页 · 第 5 行/);
-  assert.match(html, /<details[^>]*open/);
-  assert.match(html, /HTTP 200/);
-  assert.match(html, /保存原始快照/);
+  assert.match(html, /aria-haspopup="dialog"/);
+  assert.match(html, /证据 · 1 份本地快照/);
+  assert.doesNotMatch(html, /第 2 页 · 第 5 行|HTTP 200|api\.github\.com|\.190509Z|[a-f0-9]{64}/);
   assert.doesNotMatch(html, /正式获奖|交叉核验通过|24 小时 [+]?0/);
+});
+
+test("research links the disclosed repository to diligence and retains unverified award status", async () => {
+  const { ResearchRecord } = await vite.ssrLoadModule("/src/components/ResearchView.tsx");
+  const item = {
+    ...researchFixture,
+    status: "lead",
+    awardDate: "",
+    reportedCompetitionResult: "AdventureX · 一等奖",
+    repositoryLatestCommitAt: "2026-08-24T00:00:00Z",
+    signals: { ...researchFixture.signals, latestActivityAt: "" }
+  };
+  const html = renderToStaticMarkup(createElement(ResearchRecord, {
+    item, onOpenProject() {}, onOpenRepository() {}
+  }));
+  assert.match(html, /<button[^>]*>代码仓尽调<\/button>/);
+  assert.match(html, /原文披露待核验 · AdventureX · 一等奖/);
+  assert.match(html, /最近提交观测/);
+  assert.match(html, /最近发版观测/);
+  assert.match(html, /近 30 日提交 待观测/);
+  assert.match(html, /近 90 日有提交的周数 待观测/);
+  assert.doesNotMatch(html, /正式获奖|交叉核验通过/);
 });
 
 test("archive cards expose research evidence for awards without applying it to ordinary records", async () => {
@@ -431,6 +548,31 @@ test("the memo excludes private notes by default and passes explicit inclusion t
   assert.deepEqual(req.mock.calls.map(call => call.arguments[0]), [false, true].map(flag =>
     base + "/workspace/projects/memo/memo?includeNotes=" + flag));
   assert.deepEqual(saved, Array.from({ length: 2 }, () => ({ filename: "ProofVault_尽调.md", content: "# 尽调", encoding: "utf-8" })));
+});
+
+test("project exports pin the displayed report and the saved note revision, and discard a cancelled export", async t => {
+  const { exportDiligenceBrief, exportDiligenceMemo } = await vite.ssrLoadModule("/src/services/apiClient.ts");
+  const saved = watchSavedFiles(t);
+  const expectedCapturedAt = "2026-12-12T06:00:00.000000Z";
+  const controller = new AbortController();
+  let releaseBrief;
+  const pending = new Promise(resolve => { releaseBrief = resolve; });
+  const request = t.mock.method(globalThis, "fetch", async url => {
+    if (url.includes("/brief?")) return pending;
+    return Response.json({ filename: "fixture.md", content: "保存版本", mimeType: "text/markdown" });
+  });
+  await exportDiligenceMemo("project", true, { expectedCapturedAt, notesRevision: 4 });
+  const cancelled = exportDiligenceBrief("project", "project", { expectedCapturedAt, signal: controller.signal });
+  controller.abort();
+  releaseBrief(Response.json({ filename: "fixture.html", content: "过期报告", mimeType: "text/html" }));
+  await cancelled;
+  assert.deepEqual(saved, [{ filename: "fixture.md", content: "保存版本", encoding: "utf-8" }]);
+  const [[memoURL], [briefURL, init]] = request.mock.calls.map(call => call.arguments);
+  const memoParams = new URLSearchParams(memoURL.split("?")[1]);
+  assert.equal(memoParams.get("expectedCapturedAt"), expectedCapturedAt);
+  assert.equal(memoParams.get("notesRevision"), "4");
+  assert.ok(briefURL.endsWith("/brief?expectedCapturedAt=" + encodeURIComponent(expectedCapturedAt)));
+  assert.equal(init.signal, controller.signal);
 });
 
 test("batch rescan returns individual failures and surfaces a concurrent rescan", async t => {
@@ -482,8 +624,8 @@ test("daily early-research filter keeps only evaluated early candidates and Wind
   stubGlobal(t, "window", { location: { search: "?settings=api" } });
   const html = renderToStaticMarkup(createElement(App));
   assert.match(html, /API Key/);
-  assert.match(html, /早期投研模式/);
-  assert.match(html, /线索发现视图.*每日内容.*全网与库内搜索.*GitHub 实时排行榜/s);
+  assert.doesNotMatch(html, /线索发现视图/);
+  assert.match(html, /项目与名单穿透尽调.*单项目尽调.*获奖名单批量尽调/s);
 });
 
 test("public subscription settings distinguish restoring defaults from disabling all feeds", async t => {
@@ -499,7 +641,7 @@ test("public subscription settings distinguish restoring defaults from disabling
   assert.equal(request.mock.callCount(), 2);
 });
 
-test("public WeChat diligence displays the publisher and source digest", async () => {
+test("public WeChat diligence displays the publisher and keeps forensic evidence behind the audit button", async () => {
   const { DiligenceReportView } = await vite.ssrLoadModule("/src/components/DiligenceReportView.tsx");
   const url = "https://mp.weixin.qq.com/s/article";
   const report = {
@@ -508,8 +650,8 @@ test("public WeChat diligence displays the publisher and source digest", async (
     signals: [], team: [], related: [], questions: []
   };
   const html = renderToStaticMarkup(createElement(DiligenceReportView, { report }));
-  assert.match(html, /公众号文章.*公开科创公众号.*公众号 HTML 原文.*SHA-256/s);
-  assert.doesNotMatch(html, /获奖状态/);
+  assert.match(html, /公开情报.*aria-haspopup="dialog".*证据 · 1 份本地快照.*公开科创公众号.*文章原文/s);
+  assert.doesNotMatch(html, /最近开发活动|协议未声明|公开星标|获奖状态|公众号 HTML 原文|SHA-256|HTTP 200|[a-f0-9]{64}/);
 });
 
 test("the engineering report renders sourced facts and separates verified from candidate associations", async () => {
@@ -517,18 +659,19 @@ test("the engineering report renders sourced facts and separates verified from c
   const digest = "a".repeat(64);
   const report = {
     title: "真实字段展示测试", kind: "repository", url: "https://github.com/independent/tool",
-    description: "测量来自响应快照。", capturedAt: "2026-12-11T08:00:00Z", shape: "含测试与部署",
+    description: "测量来自响应快照 2026-12-10T00:31:57.190509Z，HTTP 200 OK。", capturedAt: "2026-12-11T08:00:00Z", shape: "含测试与部署",
     facts: { stars: 0, commits30d: null, licenseReview: "unknown" },
-    evidence: [{ url: "https://github.com/independent/tool", sha256: digest, label: "目录树", anchor: "row=2", httpStatus: 200, mimeType: "application/json" }],
+    evidence: [{ url: "https://api.github.com/repos/independent/tool", sha256: digest, label: "目录树", anchor: "row=2", httpStatus: 200, mimeType: "application/json" }],
     signals: [{ label: "测试目录", value: "找到", detail: "收录目录树", evidence: [digest] }],
     team: [{ name: "Maintainer", role: "作者", affiliation: "", profileUrl: "", evidenceSha256: digest,
       publicLinks: [{ url: "https://www.python.org/about/", label: "公开主页", evidenceSha256: digest }], representativeRepositories: [] }],
-    related: [{ status: "candidate", title: "同名论文", url: "https://arxiv.org/abs/2601.12345", reason: "出处未互链", evidenceSha256: "" }],
+    related: [{ status: "candidate", kind: "paper", title: "同名论文", url: "https://arxiv.org/abs/2601.12345", reason: "出处未互链", evidenceSha256: "" }],
     questions: ["评测是否可重现？"]
   };
   const html = renderToStaticMarkup(createElement(DiligenceReportView, { report }));
-  assert.match(html, /Stars.*>0<.*测试目录.*证据 1.*团队与公开来源.*公开主页.*候选待核实.*待核实问题.*第 2 行.*SHA-256/s);
-  assert.doesNotMatch(html, /近 30 日提交|获奖状态|投研分类/);
+  assert.match(html, /证据 · 1 份本地快照.*含测试与部署.*团队归属.*Maintainer.*开源代码仓.*aria-haspopup="dialog"><span>公开星标<\/span><strong>0<\/strong>/s);
+  assert.match(html, /待核实 1 项/);
+  assert.doesNotMatch(html, /获奖状态|同名论文|公开主页|第 2 行|SHA-256|HTTP 200|api\.github\.com|[a-f0-9]{64}|\.190509Z/);
 });
 
 test("Chinese contest diligence shows official award status, classification and snapshot coordinates", async () => {
@@ -545,19 +688,24 @@ test("Chinese contest diligence shows official award status, classification and 
       { url: "https://example.edu.cn/results.xlsx", sha256: sheet, label: "公示名单表格", anchor: "sheet=公示名单&row=17", httpStatus: 200 }
     ],
     related: [
-      { status: "verified", title: "项目代码仓", url: "https://gitee.com/example/verified", reason: "学校交叉核对", evidenceSha256: pdf },
-      { status: "candidate", title: "同名演示", url: "https://www.bilibili.com/video/BV1234", reason: "待核对团队", evidenceSha256: "" }
+      { status: "verified", kind: "repository", title: "项目代码仓", url: "https://gitee.com/example/verified", reason: "学校交叉核对", evidenceSha256: pdf },
+      { status: "candidate", kind: "demo", title: "同名演示", url: "https://www.bilibili.com/video/BV1234", reason: "待核对团队", evidenceSha256: "" }
     ]
   };
-  const render = awardStatus => renderToStaticMarkup(createElement(DiligenceReportView, { report: { ...report, awardStatus } }));
+  const render = awardStatus => renderToStaticMarkup(createElement(DiligenceReportView, {
+    report: { ...report, awardStatus, claims: [
+      { kind: "repository-0", verdict: "match", value: report.related[0].url, evidence: [report.evidence[0]] },
+      { kind: "award", verdict: awardStatus === "confirmed" ? "match" : "insufficient", evidence: [report.evidence[0]] },
+    ] }
+  }));
   const provisional = render("provisional");
-  assert.match(provisional, /示例竞赛 · 一等奖.*获奖状态.*拟授奖公示.*示例大学.*独立团队／高校线索/s);
-  assert.match(provisional, /证据 1.*证据 2.*已核验关联.*候选待核实关联/s);
-  assert.match(provisional, /第 2 页.*保存本地快照.*SHA-256.*工作表 公示名单 · 第 17 行.*保存本地快照/s);
-  assert.doesNotMatch(provisional, /正式获奖/);
+  assert.match(provisional, /示例竞赛 · 一等奖.*证据 · 2 份本地快照.*拟授奖公示.*示例大学/s);
+  assert.match(provisional, /href="https:\/\/gitee\.com\/example\/verified"[^>]*>开源代码仓/);
+  assert.match(provisional, /仓库归属 · 匹配/);
+  assert.doesNotMatch(provisional, /正式获奖|第 2 页|工作表 公示名单 · 第 17 行|BV1234|SHA-256|[a-f0-9]{64}/);
   assert.match(render("confirmed"), /正式获奖/);
   const unverified = render("unverified");
-  assert.match(unverified, /获奖待核验/);
+  assert.match(unverified, /获奖 · 证据不足/);
   assert.doesNotMatch(unverified, /一等奖|拟授奖公示|正式获奖/);
 });
 
@@ -573,21 +721,26 @@ test("contest diligence shows only measured repository signals and historical de
     licenseReview: "unknown", license: "", evidenceCount: 1
   };
   const render = (signals, observedRepository) => renderToStaticMarkup(createElement(DiligenceReportView, {
-    report: { ...report, investorSignals: signals, observedRepository }
+    report: { ...report, investorSignals: signals, observedRepository, vitality: signals.vitality,
+      related: [{ kind: "repository", url: observedRepository, status: "verified" }],
+      claims: [{ kind: "repository-0", value: observedRepository, verdict: "match", evidence: [] }],
+    }
   }));
   const baseline = render(investorSignals, "javascript:void(0)");
-  assert.match(baseline, /本地投研观测.*星标观测.*>0<.*首次观测基线（待后续复测增量）.*项目活跃度.*证据不足.*1／4 类证据/s);
-  assert.doesNotMatch(baseline, /24 小时|7 天|30 天|已观测代码仓|Stars|工程形态/);
+  assert.match(baseline, /证据不足.*公开星标.*<strong>0<\/strong>.*首次观测基线（待后续复测增量）/s);
+  assert.match(baseline, /近 30 天提交<\/span><strong>—<\/strong>/);
+  assert.doesNotMatch(baseline, /24 小时|近 7 日|javascript:/);
   const history = render({
     ...investorSignals, observation: "history", delta24h: 0, commitCount30d: 2, vitality: "confirmed_post_award_active",
     licenseReview: "copyleft", license: "AGPL-3.0", evidenceCount: 3
   }, "https://github.com/example/team-project");
-  assert.match(history, /href="https:\/\/github\.com\/example\/team-project".*已观测代码仓.*24 小时 0.*确认赛后活跃.*近 30 天观测到 2 次提交.*需核对互惠义务.*AGPL-3.0.*3／4 类证据/s);
-  assert.doesNotMatch(history, /7 天|首次观测基线/);
+  assert.match(history, /赛后曾有开发记录.*AGPL-3\.0 · 核对开源义务.*href="https:\/\/github\.com\/example\/team-project".*近 24 小时 0.*近 30 天提交<\/span><strong>2<\/strong>/s);
+  assert.doesNotMatch(history, /近 7 日|首次观测基线/);
 });
 
-test("watchlist prioritizes recent real changes and displays independently downloadable comparison snapshots", async () => {
+test("watchlist prioritizes recent real changes and uses an audit dialog for the comparison", async () => {
   const { ChangeComparison } = await vite.ssrLoadModule("/src/components/WorkspaceView.tsx");
+  const { AuditEvidenceDrawer } = await vite.ssrLoadModule("/src/components/AuditEvidenceDrawer.tsx");
   const { latestChanges, orderWatchlist, compareValue } = await vite.ssrLoadModule("/src/workspaceReading.ts");
   const change = { kind: "license", title: "许可证变化", priority: 100, observedAt: "2026-12-11T00:00:00Z", window: "previous",
     previousValue: "MIT", currentValue: "AGPL-3.0", beforeSha256: "a".repeat(64), afterSha256: "b".repeat(64), textDiff: "+ pricing" };
@@ -597,7 +750,12 @@ test("watchlist prioritizes recent real changes and displays independently downl
   assert.deepEqual(latestChanges(watched[1]).map(row => row.priority), [100, 80]);
   assert.equal(compareValue(0), "0");
   const html = renderToStaticMarkup(createElement(ChangeComparison, { change }));
-  assert.match(html, /许可证变化.*上次观测.*MIT.*对比快照原文.*AGPL-3\.0.*本次快照原文.*pricing/s);
+  assert.match(html, /许可证变化.*aria-haspopup="dialog">核对新旧快照/s);
+  assert.doesNotMatch(html, /MIT|pricing|[a-f0-9]{64}/);
+  const open = renderToStaticMarkup(createElement(AuditEvidenceDrawer, {
+    request: { title: "许可证变化", change, initialTab: "diff" }, onClose() {}
+  }));
+  assert.match(open, /文本差异.*pricing.*MIT.*AGPL-3\.0/s);
 });
 
 test("list diligence submits pasted rows and encoded files and reads persistent progress", async t => {
@@ -635,21 +793,47 @@ test("project and list HTML briefs use scoped GET and pass UTF-8 directly to nat
   assert.deepEqual(saved, [0, 1].map(() => ({ filename: artifact.filename, content: artifact.content, encoding: "utf-8" })));
 });
 
-test("list result folds other disciplines and keeps aggregate counts, authoritative labels and input anchors", async () => {
+test("list result folds other disciplines and places input anchors in the audit drawer", async () => {
   const { BatchResults } = await vite.ssrLoadModule("/src/components/BatchDiligenceView.tsx");
   const rows = [
     { title: "回归样本软件", institution: "测试大学", award: "测试赛事 · 一等奖", softwareTrack: "software",
-      status: "pre_award_only_stalled", anchor: "sheet=名单&row=12", repositoryUrl: "https://github.com/example/target" },
+      status: "pre_award_only_stalled", anchor: "sheet=名单&row=12", repositoryUrl: "https://github.com/example/target",
+      projectId: "workspace-target", trackingState: "review" },
     { title: "回归样本土壤材料", softwareTrack: "other", status: "insufficient_evidence", anchor: "row=13" }
   ];
   const html = renderToStaticMarkup(createElement(BatchResults, {
     batch: { id: "test", rows, inputSha256: "a".repeat(64), capturedAt: "2026-12-11T04:00:00Z",
       totals: { total: 2, software: 1, verifiedRepositories: 1, postAwardActive: 0, stalled: 1, unresolved: 0 } }
   }));
-  assert.match(html, /名单总数.*>2<.*软件类目标数.*>1<.*显示全学科原始记录/s);
-  assert.match(html, /回归样本软件.*仅赛前提交 \/ 赛后停更.*工作表 名单 · 第 12 行/s);
-  assert.match(html, /保存输入名单快照/);
-  assert.doesNotMatch(html, /回归样本土壤材料/);
+  assert.match(html, /名单 2 行.*独立项目.*显示全学科原始记录/s);
+  assert.match(html, /回归样本软件.*奖项 · 旧版待复核.*证据 · 1 份本地快照/s);
+  assert.match(html, /核验名单原件/);
+  assert.match(html, /<select aria-label="回归样本软件 跟进状态">.*value="review" selected="">待深看/s);
+  assert.doesNotMatch(html, /回归样本土壤材料|工作表 名单 · 第 12 行|[a-f0-9]{64}/);
+});
+
+test("executive list KPIs use deterministic vitality and confirmed observed change windows", async () => {
+  const { batchFilterMatches } = await vite.ssrLoadModule("/src/components/BatchDiligenceView.tsx");
+  const { isRecentMajorChange } = await vite.ssrLoadModule("/src/executiveReading.ts");
+  const target = {
+    softwareTrack: "software", status: "recent_post_award_maintenance",
+    awardClaim: { verdict: "match" }, repositoryClaims: [{ verdict: "match" }], activityClaim: { verdict: "match" },
+    report: { key: "target-project", vitality: "recent_post_award_maintenance" }
+  };
+  const keys = new Set(["target-project"]);
+  assert.equal(batchFilterMatches(target, "active", keys), true);
+  assert.equal(batchFilterMatches(target, "review", keys), false);
+  assert.equal(batchFilterMatches({ ...target, report: null, awardClaim: { verdict: "unchecked" } }, "review", keys), true);
+  assert.equal(batchFilterMatches({ ...target, status: "insufficient_evidence" }, "active", keys), false);
+  assert.equal(batchFilterMatches({ ...target, status: "confirmed_post_award_active" }, "active", keys), false);
+  assert.equal(batchFilterMatches({ ...target, report: { vitality: "confirmed_post_award_active" } }, "active", keys), true);
+  assert.equal(batchFilterMatches(target, "major", keys), true);
+  assert.equal(batchFilterMatches({ ...target, softwareTrack: "other" }, "major", keys), false);
+  const now = Date.parse("2026-12-12T12:00:00Z");
+  assert.equal(isRecentMajorChange({ observedAt: "2026-12-06T12:00:00Z", priority: 60 }, now), true);
+  assert.equal(isRecentMajorChange({ observedAt: "2026-12-04T12:00:00Z", priority: 100 }, now), false);
+  assert.equal(isRecentMajorChange({ observedAt: "2026-12-13T12:00:00Z", priority: 100 }, now), false);
+  assert.equal(isRecentMajorChange({ observedAt: "2026-12-12T11:00:00Z", priority: 45 }, now), false);
 });
 
 test("research default excludes other disciplines and exact date labels preserve historical precision", async () => {
@@ -661,5 +845,23 @@ test("research default excludes other disciplines and exact date labels preserve
   const html = renderToStaticMarkup(createElement(ProjectEvidenceDates, {
     eventDate: "2025", firstCapturedAt: "2026-12-10", latestActivityAt: "2026-12-04"
   }));
-  assert.match(html, /获奖\/发布日.*2025 年.*首次捕获日.*2026-12-10.*最新开发异动日.*2026-12-04/s);
+  assert.match(html, /获奖\/发布日.*2025 年.*最近开发活动.*dateTime="2026-12-04".*首次捕获日.*2026-12-10/s);
+});
+
+test("rechecking a historical batch starts a new operation, transport retries retain their ID", async t => {
+  const { retryBatchDiligence } = await vite.ssrLoadModule("/src/services/apiClient.ts");
+  const calls = [];
+  stubGlobal(t, "fetch", async (url, init) => {
+    assert.ok(url.endsWith("/workspace/batches/failed-parent/retry"));
+    calls.push(JSON.parse(init.body));
+    return Response.json({});
+  });
+  const input = { mode: "failed" };
+  await retryBatchDiligence("failed-parent", input);
+  await retryBatchDiligence("failed-parent", input);
+  assert.match(calls[0].operationId, /^[A-Za-z0-9_-]{1,64}$/);
+  assert.notEqual(calls[0].operationId, calls[1].operationId);
+  await retryBatchDiligence("failed-parent", input, calls[0].operationId);
+  assert.deepEqual(calls[2], calls[0]);
+  assert.deepEqual(input, { mode: "failed" });
 });

@@ -2,17 +2,17 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   IntelligenceRecord,
   LinkVerifyReport,
-  ProjectAuditResponse,
-  RawSnapshotView
+  ProjectAuditResponse
 } from "../types/intelligence";
-import { saveViewPreference, fetchProjectAudit, fetchRawSnapshot, verifyProjectLinks } from "../services/apiClient";
-import { ProjectEvidenceDates, ProjectVitality } from "./ProjectEvidenceDates";
+import { saveViewPreference, fetchProjectAudit, verifyProjectLinks } from "../services/apiClient";
+import { BusinessDate, ProjectEvidenceDates, ProjectVitality } from "./ProjectEvidenceDates";
+import { AuditEvidenceDrawer, type AuditDrawerRequest, type AuditClaim } from "./AuditEvidenceDrawer";
+import { archiveAudit, businessLink, businessText, EvidenceBadge, evidenceCount, repositoryRoleLabels, legacyMetricCount, metricLabel } from "./ExecutiveEvidence";
 import {
   IconAuditLog,
   IconAward,
   IconCheck,
   IconChevronDown,
-  IconClose,
   IconExternal,
   IconGithub,
   IconGrip,
@@ -61,11 +61,11 @@ const DEFAULT_MODULE_LAYOUT: ModuleLayoutConfig = {
 };
 
 const MODULE_TITLES: Record<ModuleId, string> = {
-  telemetry: "项目核心档案与代码工程遥测",
-  ledger: "逐项声明与原网页铁证对账单 (Claim ↔ Source Proof)",
-  audit: "公开可视化证据：爬取链路、原始快照与 AI 防幻觉核验记录",
-  sources: "完整交叉印证链接库与实时存活复检",
-  notes: "个人研读与借鉴批注"
+  telemetry: "项目概况",
+  ledger: "关键声明",
+  audit: "溯源记录",
+  sources: "公开来源",
+  notes: "个人研读批注"
 };
 
 export const AuditLedgerView: React.FC<Props> = ({
@@ -110,7 +110,6 @@ export const AuditLedgerView: React.FC<Props> = ({
 
   // Notes, Link Verify & Project Audit states
   const [noteError, setNoteError] = useState("");
-  const [snapshotError, setSnapshotError] = useState("");
   const [noteDraft, setNoteDraft] = useState<string>("");
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
@@ -118,9 +117,7 @@ export const AuditLedgerView: React.FC<Props> = ({
   const [verifyError, setVerifyError] = useState<string>("");
 
   const [projectAudit, setProjectAudit] = useState<ProjectAuditResponse | null>(null);
-  const [snapshotModal, setSnapshotModal] = useState<RawSnapshotView | null>(null);
-  const [snapshotLoadingUrl, setSnapshotLoadingUrl] = useState<string | null>(null);
-  const snapshotRequest = useRef(0);
+  const [auditDrawer, setAuditDrawer] = useState<AuditDrawerRequest | null>(null);
 
   useEffect(() => {
     saveViewPreference("pv_sidebar_width", String(sidebarWidth));
@@ -135,10 +132,7 @@ export const AuditLedgerView: React.FC<Props> = ({
   }, [modLayout]);
 
   useEffect(() => {
-    ++snapshotRequest.current;
-    setSnapshotLoadingUrl(null);
-    setSnapshotModal(null);
-    setSnapshotError("");
+    setAuditDrawer(null);
     setProjectAudit(null);
     if (!current || !backendOnline) return;
     let cancelled = false;
@@ -211,27 +205,30 @@ export const AuditLedgerView: React.FC<Props> = ({
     setModLayout(DEFAULT_MODULE_LAYOUT);
   };
 
-  const openSnapshotViewer = async (url: string, fallbackQuote: string, snapshotPath?: string) => {
-    if (!backendOnline) {
-      setSnapshotModal({
-        url,
-        snapshotPath: snapshotPath || "演示样本快照",
-        revisionCount: 1,
-        latestText: fallbackQuote
-      });
-      return;
-    }
-    const request = ++snapshotRequest.current;
-    setSnapshotError("");
-    setSnapshotLoadingUrl(url);
-    try {
-      const raw = await fetchRawSnapshot(url);
-      if (request === snapshotRequest.current) setSnapshotModal(raw);
-    } catch {
-      if (request === snapshotRequest.current) setSnapshotError("快照全文读取失败，请重试或打开原文链接。");
-    } finally {
-      if (request === snapshotRequest.current) setSnapshotLoadingUrl(null);
-    }
+  const openAudit = (focusClaim?: string) => {
+    if (!current) return;
+    const base = archiveAudit(current);
+    const extraction: AuditClaim[] = (projectAudit?.aiAudits ?? []).map((event, index) => ({
+      id: "extract-" + index,
+      label: "自动抽取核验",
+      value: event.status,
+      detail: [
+        "执行模型 " + event.activeProvider,
+        event.attemptedProviders.join(" → "),
+        event.acceptedFields.length ? "通过 " + event.acceptedFields.join("；") : "",
+        event.rejectedHallucinations.length ? "未采信 " + event.rejectedHallucinations.join("；") : ""
+      ].filter(Boolean).join("\n"),
+      status: event.rejectedHallucinations.length ? "review" : undefined
+    }));
+    const verifications: AuditClaim[] = (verifyMap[current.id]?.results ?? []).map((result, index) => ({
+      id: "verify-" + index,
+      label: "外链复检 " + (index + 1),
+      value: result.detail,
+      detail: result.hasLocalSnapshot ? "已留存本地快照" : "未留存可读快照",
+      evidence: current.sources[index] ? [current.sources[index].url] : []
+    }));
+    setAuditDrawer({ ...base, claims: [...base.claims ?? [], ...extraction, ...verifications],
+      initialTab: focusClaim ? "claims" : "sources", focusClaim });
   };
 
   if (records.length === 0) {
@@ -271,7 +268,7 @@ export const AuditLedgerView: React.FC<Props> = ({
         {records.map(r => {
           const active = current?.id === r.id;
           const inCompare = compareIds.includes(r.id);
-          const dateBadge = (r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt || "").slice(0, 10);
+          const dateBadge = r.updatedAt || r.createdAt || r.sources[0]?.fetchedAt;
           return (
             <div
               key={r.id}
@@ -311,7 +308,7 @@ export const AuditLedgerView: React.FC<Props> = ({
                 </span>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {dateBadge ? <span className="mono text-[var(--pv-text-muted)]">{dateBadge.slice(5)}</span> : null}
+                  {dateBadge ? <span className="mono text-[var(--pv-text-muted)]"><BusinessDate value={dateBadge} /></span> : null}
                   <span className="mono text-[var(--pv-text-secondary)] inline-flex items-center gap-1">
                     <IconStar />
                     {r.github.url ? r.github.stars.toLocaleString() : "—"}
@@ -368,16 +365,27 @@ export const AuditLedgerView: React.FC<Props> = ({
                     {current.github.license}
                   </span>
                 ) : null}
-                <span className="px-2 py-0.5 rounded bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] text-xs mono inline-flex items-center gap-1">
-                  <IconShield />
-                  已归档 {current.sources.length} 条来源
-                </span>
+                <EvidenceBadge count={evidenceCount(archiveAudit(current).evidence ?? [])}
+                  onClick={() => openAudit()} />
               </div>
               {current.award.tier && <p className="text-sm font-semibold text-[var(--pv-award-fg)]">
                 {[current.award.event || current.award.shortEvent, current.award.tier].filter(Boolean).join(" · ")}
               </p>}
+              {Boolean(current.repositoryCandidates?.length) && <details className="text-sm">
+                <summary className="cursor-pointer">仓库关联与用途</summary>
+                <ul className="space-y-1 pt-1">
+                  {current.repositoryCandidates?.map(candidate => <li key={candidate.url}>
+                    <span>{repositoryRoleLabels[candidate.role]} · {candidate.status === "matched" ? "匹配" : candidate.reason}</span>
+                    {businessLink(candidate.url) && <a href={businessLink(candidate.url)} target="_blank" rel="noopener noreferrer"
+                      className="ml-2 text-[var(--pv-link)] underline">{candidate.url}</a>}
+                  </li>)}
+                </ul>
+              </details>}
               <ProjectEvidenceDates {...current} />
-              <p className="text-sm text-[var(--pv-text-secondary)] leading-relaxed">{current.summary}</p>
+              <p className="text-sm text-[var(--pv-text-secondary)] leading-relaxed">
+                {current.summaryOrigin === "model_summary" && <span className="mr-2 text-xs text-[var(--pv-text-muted)]">模型概括</span>}
+                {businessText(current.summary)}
+              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -407,9 +415,9 @@ export const AuditLedgerView: React.FC<Props> = ({
                 {compareIds.includes(current.id) ? "已入横向对比" : "加入横向对比"}
               </button>
 
-              {current.github.url ? (
+              {businessLink(current.github.url) ? (
                 <a
-                  href={current.github.url}
+                  href={businessLink(current.github.url)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-3 py-1.5 rounded-lg bg-[var(--pv-primary)] hover:bg-[var(--pv-primary-hover)] text-[var(--pv-primary-fg)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
@@ -424,7 +432,7 @@ export const AuditLedgerView: React.FC<Props> = ({
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-[var(--pv-border)] text-xs">
             <div>
-              <span className="text-[var(--pv-text-muted)] block">GitHub Stars & 增速</span>
+              <span className="text-[var(--pv-text-muted)] block">公开星标与动量</span>
               <span className="mono text-base font-bold text-[var(--pv-text)] mt-0.5 block">
                 {current.github.url ? (
                   <>
@@ -441,7 +449,7 @@ export const AuditLedgerView: React.FC<Props> = ({
               </span>
             </div>
             <div>
-              <span className="text-[var(--pv-text-muted)] block">Forks / Open Issues</span>
+              <span className="text-[var(--pv-text-muted)] block">派生仓 / 未关闭议题</span>
               <span className="mono text-base font-bold text-[var(--pv-text)] mt-0.5 block">
                 {current.github.url ? `${current.github.forks} / ${current.github.issues}` : "—"}
               </span>
@@ -451,7 +459,7 @@ export const AuditLedgerView: React.FC<Props> = ({
               <ProjectVitality value={current.vitality} />
             </div>
             <div>
-              <span className="text-[var(--pv-text-muted)] block">自动嗅探技术栈</span>
+              <span className="text-[var(--pv-text-muted)] block">技术栈</span>
               <span className="mono text-xs font-medium text-[var(--pv-text-secondary)] mt-0.5 block">
                 {current.github.stack.length > 0 ? current.github.stack.join(" · ") : "—"}
               </span>
@@ -462,200 +470,25 @@ export const AuditLedgerView: React.FC<Props> = ({
     }
 
     if (modId === "ledger") {
-      return (
-        <div className="divide-y divide-[var(--pv-border)] resize-y overflow-y-auto min-h-[140px]">
-          {snapshotError && <p role="alert" className="px-3.5 py-2 text-xs">{snapshotError}</p>}
-          <div className="grid grid-cols-1 md:grid-cols-12">
-            <div className="md:col-span-5 p-3.5 border-b md:border-b-0 md:border-r border-[var(--pv-border)] bg-[var(--pv-bg-elevated)]">
-              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--pv-award-fg)] px-2 py-0.5 rounded bg-[var(--pv-award-bg)] border border-[var(--pv-award-border)]">
-                <IconAward />
-                {["赛事荣誉与主源声明", current.award.tier].filter(Boolean).join(" · ")}
-              </div>
-              <div className="text-sm font-bold text-[var(--pv-text)] mt-1.5">
-                {current.award.event || current.award.shortEvent || current.name}
-              </div>
-              <div className="text-xs text-[var(--pv-text-muted)] mt-0.5">
-                {[current.award.year, current.award.track, current.award.org].filter(Boolean).join(" · ") ||
-                  "已核验主来源原文快照"}
-              </div>
-            </div>
-            <div className="md:col-span-7 p-3.5 text-xs space-y-1.5">
-              {current.sources[0] ? (
-                <>
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="px-2 py-0.5 rounded bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] mono font-medium">
-                      {current.sources[0].status}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openSnapshotViewer(
-                            current.sources[0].url,
-                            current.sources[0].quote,
-                            current.sources[0].snapshotPath
-                          )
-                        }
-                        className="px-2 py-0.5 rounded bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)] font-medium"
-                      >
-                        {snapshotLoadingUrl === current.sources[0].url ? "读取中..." : "查看本地原始快照全文"}
-                      </button>
-                      <a
-                        href={current.sources[0].url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[var(--pv-link)] font-semibold hover:underline underline-offset-4 mono"
-                      >
-                        {current.sources[0].domain}
-                        <IconExternal />
-                      </a>
-                    </div>
-                  </div>
-                  <p className="text-[var(--pv-text-secondary)] leading-relaxed">{current.sources[0].quote}</p>
-                  <div className="text-[var(--pv-text-muted)] mono">
-                    来源：{current.sources[0].title} · 抓取时刻：{current.sources[0].fetchedAt}
-                  </div>
-                </>
-              ) : null}
-            </div>
-          </div>
-
-          {current.metrics.map((m, idx) => {
-            const src = current.sources[m.refIdx] || current.sources[0];
-            return (
-              <div key={`${m.label}-${idx}`} className="grid grid-cols-1 md:grid-cols-12">
-                <div className="md:col-span-5 p-3.5 border-b md:border-b-0 md:border-r border-[var(--pv-border)] bg-[var(--pv-bg-elevated)]">
-                  <div className="text-xs text-[var(--pv-text-muted)]">已核验量化硬数据 #{idx + 1}</div>
-                  <div className="text-xs font-semibold text-[var(--pv-text-secondary)] mt-0.5">{m.label}</div>
-                  <div className="text-xl font-bold mono text-[var(--pv-text)] mt-1">{m.value}</div>
-                </div>
-                <div className="md:col-span-7 p-3.5 text-xs space-y-1.5">
-                  {src ? (
-                    <>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-[var(--pv-text)]">
-                          [出处 #{m.refIdx + 1}] {src.title}
-                        </span>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => openSnapshotViewer(src.url, src.quote, src.snapshotPath)}
-                            className="px-2 py-0.5 rounded bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)]"
-                          >
-                            查原快照
-                          </button>
-                          <a
-                            href={src.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[var(--pv-link)] font-semibold hover:underline mono"
-                          >
-                            {src.domain}
-                            <IconExternal />
-                          </a>
-                        </div>
-                      </div>
-                      <p className="text-[var(--pv-text-secondary)] leading-relaxed">{src.quote}</p>
-                    </>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      );
+      const pending = legacyMetricCount(current);
+      return <div className="p-4">
+        {current.metrics.length ? <div className="decision-metrics">
+          {current.metrics.map((metric, index) => metric.evidence?.status === "matched" && (
+            <button key={index} type="button" aria-haspopup="dialog" onClick={() => openAudit(String(index))}>
+              <span>{businessText(metricLabel(metric))}</span><strong>{businessText(metric.value)}</strong>
+            </button>
+          ))}
+        </div> : <button type="button" className="executive-button" onClick={() => openAudit()}>查看溯源凭证</button>}
+        {pending > 0 && <button type="button" aria-haspopup="dialog" onClick={() => openAudit()}
+          className="mt-2 text-xs text-[var(--pv-text-muted)] hover:underline">{pending} 项旧版指标待复核</button>}
+      </div>;
     }
 
     if (modId === "audit") {
-      return (
-        <div className="p-4 space-y-3 text-xs resize-y overflow-y-auto">
-          {snapshotError && <p role="alert">{snapshotError}</p>}
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--pv-border)]">
-            <span className="text-[var(--pv-text-secondary)]">
-              以下完整公开本项目从网页抓取、SHA-256 本地快照落盘到 AI 原文逐字核验的全部原始过程证据：
-            </span>
-            <button
-              type="button"
-              onClick={onOpenGlobalAudit}
-              className="px-2.5 py-1 rounded-md bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)] font-semibold inline-flex items-center gap-1"
-            >
-              <IconAuditLog className="w-3.5 h-3.5" />
-              打开全局历次运行审计总表
-            </button>
-          </div>
-
-          {/* Per-Source HTTP & Snapshot Evidence */}
-          <div className="space-y-2">
-            <div className="font-bold text-[var(--pv-text)]">
-              1. 真实网络请求与本地 SHA-256 快照凭证（{current.sources.length} 条已落盘铁证）
-            </div>
-            {current.sources.map((s, idx) => (
-              <div
-                key={`${s.url}-${idx}`}
-                className="p-2.5 rounded-lg bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-1"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-[var(--pv-text)]">
-                    证据 #{idx + 1} · HTTP {s.httpCode ?? "未记录"} ({s.status})
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <span className="mono text-[var(--pv-text-muted)]">抓取时间: {s.fetchedAt}</span>
-                    <button
-                      type="button"
-                      onClick={() => openSnapshotViewer(s.url, s.quote, s.snapshotPath)}
-                      className="px-2 py-0.5 rounded bg-[var(--pv-surface)] border border-[var(--pv-border)] font-semibold text-[var(--pv-link)]"
-                    >
-                      查看最新留存快照
-                    </button>
-                  </div>
-                </div>
-                <div className="mono text-[var(--pv-text-muted)] break-all">URL: {s.url}</div>
-                {s.snapshotPath ? (
-                  <div className="mono text-[var(--pv-verified-fg)]">本地快照文件: {s.snapshotPath}</div>
-                ) : null}
-              </div>
-            ))}
-          </div>
-
-          {/* AI Extraction & Hallucination Gate Audit */}
-          <div className="space-y-2 pt-1">
-            <div className="font-bold text-[var(--pv-text)]">2. AI 抽取与防幻觉逐字核验账单</div>
-            {projectAudit && projectAudit.aiAudits.length > 0 ? (
-              projectAudit.aiAudits.map((a, i) => (
-                <div
-                  key={i}
-                  className="p-2.5 rounded-lg bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-1"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[var(--pv-text)]">
-                      执行引擎：{a.activeProvider}（尝试链：{a.attemptedProviders.join(" → ")}）
-                    </span>
-                    <span className="mono px-2 py-0.5 rounded bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)]">
-                      {a.status}
-                    </span>
-                  </div>
-                  {a.acceptedFields.length > 0 ? (
-                    <div className="text-[var(--pv-verified-fg)]">
-                      核验通过字段：{a.acceptedFields.join("；")}
-                    </div>
-                  ) : null}
-                  {a.rejectedHallucinations.length > 0 ? (
-                    <div className="text-[var(--pv-stale-fg)]">
-                      防幻觉闸门拦截剔除：{a.rejectedHallucinations.join("；")}
-                    </div>
-                  ) : (
-                    <div className="text-[var(--pv-text-muted)]">本次审计未记录被拒绝的字段。</div>
-                  )}
-                </div>
-              ))
-            ) : (
-              <div className="p-2.5 rounded-lg bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)]">
-                当前没有可显示的 AI 抽取审计明细。
-              </div>
-            )}
-          </div>
-        </div>
-      );
+      return <div className="p-4 flex flex-wrap gap-2">
+        <button type="button" className="executive-button" onClick={() => openAudit("extract-0")}>查看逐项核验</button>
+        <button type="button" className="executive-button" onClick={onOpenGlobalAudit}><IconAuditLog />运行审计记录</button>
+      </div>;
     }
 
     if (modId === "sources") {
@@ -697,34 +530,12 @@ export const AuditLedgerView: React.FC<Props> = ({
             </div>
           ) : null}
 
-          <div className="space-y-2">
-            {current.sources.map((s, idx) => (
-              <div
-                key={`${s.url}-${idx}`}
-                className="p-2.5 rounded-lg bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <div className="font-semibold text-[var(--pv-text)] truncate">
-                    #{idx + 1} {s.title}
-                  </div>
-                  <div className="mono text-[var(--pv-text-muted)] truncate mt-0.5">{s.url}</div>
-                  {report?.results[idx] && (
-                    <div className="text-[var(--pv-text-secondary)] mt-1">
-                      {report.results[idx].detail} · {report.results[idx].hasLocalSnapshot ? "本地快照可读" : "无可读本地快照"}
-                    </div>
-                  )}
-                </div>
-                <a
-                  href={s.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-2.5 py-1 rounded-md bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-link)] font-semibold inline-flex items-center gap-1 shrink-0 hover:bg-[var(--pv-surface-subtle)]"
-                >
-                  原网页
-                  <IconExternal />
-                </a>
-              </div>
-            ))}
+          <div className="flex flex-wrap gap-2">
+            {Array.from(new Set(current.sources.map(source => businessLink(source.url)).filter(Boolean))).slice(0, 2)
+              .map((url, index) => <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="executive-button">
+                {index === 0 ? "公开原文" : "补充出处"}<IconExternal />
+              </a>)}
+            {report && <button type="button" className="executive-button" onClick={() => openAudit("verify-0")}>查看复检明细</button>}
           </div>
         </div>
       );
@@ -800,13 +611,13 @@ export const AuditLedgerView: React.FC<Props> = ({
         <div className="max-w-6xl mx-auto space-y-3">
           {/* Draggable / Resizable Workspace Control Strip */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-[var(--pv-text-muted)]">
-            <span>提示：按住任意框体左上角「拖拽把手」可自由上下/并排移动位置；点击标题右侧可折叠或切换全宽/半宽。</span>
+            <span></span>
             <button
               type="button"
               onClick={resetWorkspaceLayout}
               className="px-2.5 py-1 rounded-md bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)] font-medium"
             >
-              重置默认框体布局
+              恢复默认布局
             </button>
           </div>
 
@@ -882,40 +693,7 @@ export const AuditLedgerView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Raw Local Snapshot Verbatim Evidence Modal */}
-      {snapshotModal ? (
-        <div
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-          onClick={() => setSnapshotModal(null)}
-        >
-          <div
-            className="w-full max-w-3xl rounded-2xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] overflow-hidden"
-            onClick={e => e.stopPropagation()}
-          >
-            <header className="px-5 py-3 bg-[var(--pv-bg-elevated)] border-b border-[var(--pv-border)] flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h3 className="text-sm font-bold text-[var(--pv-text)]">{backendOnline ? "该网址最新留存的抓取快照" : "演示样本引文"}</h3>
-                <div className="text-xs mono text-[var(--pv-text-muted)] truncate mt-0.5">
-                  {snapshotModal.url} · {snapshotModal.snapshotPath}（共 {snapshotModal.revisionCount} 个历史版本）
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSnapshotModal(null)}
-                aria-label="关闭项目快照"
-                className="p-1.5 rounded-lg text-[var(--pv-text-muted)] hover:text-[var(--pv-text)]"
-              >
-                <IconClose />
-              </button>
-            </header>
-            <div className="p-5 max-h-[70vh] overflow-y-auto">
-              <pre className="whitespace-pre-wrap break-words text-xs mono text-[var(--pv-text-secondary)] bg-[var(--pv-bg-elevated)] p-4 rounded-xl border border-[var(--pv-border)] leading-relaxed">
-                {snapshotModal.latestText}
-              </pre>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <AuditEvidenceDrawer request={auditDrawer} onClose={() => setAuditDrawer(null)} />
     </section>
   );
 

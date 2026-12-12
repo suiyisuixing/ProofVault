@@ -180,9 +180,10 @@ class Repository:
                 award_date = award_date or row["awarded_at"]
             combined = combine_project(combined, record, self.snapshots)
             if refresh_prose:
-                combined = combined.model_copy(update={
-                    field: getattr(record, field) for field in ("summary", "subtitle") if field in refresh_prose
-                })
+                fields = {field: getattr(record, field) for field in ("summary", "subtitle") if field in refresh_prose}
+                if "summary" in fields:
+                    fields["summary_origin"] = record.summary_origin
+                combined = combined.model_copy(update=fields)
             validate_record(combined, self.snapshots)
             combined = self._write_project(db, combined, award_date)
             if run:
@@ -357,7 +358,7 @@ class Repository:
             ).fetchall()
         items = [self._present_project(row[0]) for row in rows]
         if only_active:
-            items = [item for item in items if item.vitality == "confirmed_post_award_active"]
+            items = [item for item in items if item.vitality == "recent_post_award_maintenance"]
         if section != "all":
             items = [item for item in items if item.section == section]
         if early_research:

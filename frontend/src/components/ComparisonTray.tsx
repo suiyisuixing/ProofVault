@@ -1,6 +1,9 @@
 import React, { useRef, useState } from "react";
 import { IntelligenceRecord } from "../types/intelligence";
-import { IconChevronDown, IconClose, IconDownload, IconExternal, IconStar } from "./Icons";
+import { IconChevronDown, IconClose, IconDownload, IconStar } from "./Icons";
+import { AuditEvidenceDrawer, type AuditDrawerRequest } from "./AuditEvidenceDrawer";
+import { archiveAudit, businessLink, businessText, EvidenceBadge, evidenceCount, legacyMetricCount, metricLabel, VitalityBadge } from "./ExecutiveEvidence";
+import { BusinessDate } from "./ProjectEvidenceDates";
 
 interface Props {
   comparedRecords: IntelligenceRecord[];
@@ -14,6 +17,11 @@ export const ComparisonTray: React.FC<Props> = ({ comparedRecords, onRemove, onC
   const [collapsedTray, setCollapsedTray] = useState(false);
   const [trayHeight, setTrayHeight] = useState<number>(175);
   const draggingRef = useRef(false);
+  const [audit, setAudit] = useState<AuditDrawerRequest | null>(null);
+  const showAudit = (record: IntelligenceRecord, focusClaim?: string) => {
+    const proof = archiveAudit(record);
+    setAudit({ ...proof, focusClaim, initialTab: focusClaim ? "claims" : "sources" });
+  };
 
   if (comparedRecords.length === 0) return null;
 
@@ -61,7 +69,7 @@ export const ComparisonTray: React.FC<Props> = ({ comparedRecords, onRemove, onC
                 className="text-xs font-bold text-[var(--pv-text)] inline-flex items-center gap-1"
               >
                 <IconChevronDown className={`w-3.5 h-3.5 transition-transform ${collapsedTray ? "rotate-180" : ""}`} />
-                横向策展对比台（已选 {comparedRecords.length}/3 项 · 顶边可上下拖拽拉高）
+                项目对比 · {comparedRecords.length} 项
               </button>
               {!collapsedTray ? (
                 <button
@@ -117,10 +125,10 @@ export const ComparisonTray: React.FC<Props> = ({ comparedRecords, onRemove, onC
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="font-bold text-[var(--pv-text)] truncate">{c.name}</span>
-                      <span className="mono text-[var(--pv-verified-fg)] inline-flex items-center gap-1 shrink-0">
+                      <button type="button" onClick={() => showAudit(c)} aria-label="核对星标证据" className="text-[var(--pv-verified-fg)] inline-flex items-center gap-1 shrink-0">
                         <IconStar />
                         {c.github.url ? c.github.stars.toLocaleString() : "—"}
-                      </span>
+                      </button>
                     </div>
                     <button
                       type="button"
@@ -141,29 +149,22 @@ export const ComparisonTray: React.FC<Props> = ({ comparedRecords, onRemove, onC
                       (c.github.url ? c.github.repo : "暂未关联代码仓库")}
                   </div>
 
+                  {c.section === "awards" && <VitalityBadge value={c.vitality} />}
                   {expandedMatrix ? (
                     <div className="pt-2 mt-1.5 border-t border-[var(--pv-border)] space-y-1">
                       <div className="text-[var(--pv-text-secondary)]">
                         最近提交：
-                        {c.github.url ? c.github.lastCommit || "未核验" : "暂无关联仓库"}
+                        {c.github.url ? <BusinessDate value={c.github.lastCommitIso || c.github.lastCommit} intent="activity" /> : "暂无关联仓库"}
                       </div>
-                      {c.metrics.map((m, i) => (
-                        <div key={i} className="flex items-center justify-between">
-                          <span className="text-[var(--pv-text-muted)]">{m.label}</span>
-                          <span className="mono font-bold text-[var(--pv-text)]">{m.value}</span>
-                        </div>
-                      ))}
-                      {c.sources[0] ? (
-                        <a
-                          href={c.sources[0].url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-[var(--pv-link)] hover:underline pt-0.5 mono"
-                        >
-                          主证链：{c.sources[0].domain}
-                          <IconExternal />
-                        </a>
-                      ) : null}
+                      {c.metrics.map((metric, index) => metric.evidence?.status === "matched" && <button key={index} type="button" aria-haspopup="dialog"
+                        onClick={() => showAudit(c, String(index))} className="flex justify-between gap-2 w-full text-start">
+                        <span>{businessText(metricLabel(metric))}</span><strong>{businessText(metric.value)}</strong>
+                      </button>)}
+                      {legacyMetricCount(c) > 0 && <button type="button" aria-haspopup="dialog"
+                        onClick={() => showAudit(c)} className="text-[var(--pv-text-muted)] hover:underline">旧版指标待复核</button>}
+                      {businessLink(c.github.url) && <a href={businessLink(c.github.url)} target="_blank"
+                        rel="noopener noreferrer" className="text-[var(--pv-link)] hover:underline">开源代码仓</a>}
+                      <EvidenceBadge count={evidenceCount(archiveAudit(c).evidence ?? [])} onClick={() => showAudit(c)} />
                     </div>
                   ) : null}
                 </div>
@@ -172,6 +173,7 @@ export const ComparisonTray: React.FC<Props> = ({ comparedRecords, onRemove, onC
           ) : null}
         </div>
       </div>
+      <AuditEvidenceDrawer request={audit} onClose={() => setAudit(null)} />
     </footer>
   );
 };

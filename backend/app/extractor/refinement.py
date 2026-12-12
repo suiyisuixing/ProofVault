@@ -11,12 +11,12 @@ import httpx
 from app.audit.models import AiAudit
 from app.audit.store import Redactor
 from app.config import Settings
-from app.editorial import classified_record, editorial_record, numeric_values, source_assertions, supported_editorial
+from app.editorial import classified_record, editorial_record, source_assertions, supported_editorial, supported_narrative
 from app.schemas import OutputLanguage
-from app.connectors.common import embedded_metric_only, raw_metrics
+from app.metric_grounding import MEASUREMENT, measurements, metric_label, metric_value
 from app.extractor.providers import request_refinement
 from app.provenance_gate import (
-    ProvenanceError, SnapshotStore, matching_source_texts, metric_occurs, normalize_text,
+    ProvenanceError, SnapshotStore, assertion_text, matching_source_texts, metric_can_infer_subject, metric_evidence, metric_occurs, normalize_text,
     validate_record,
 )
 from app.schemas import AwardInfo, IntelligenceRecord, MetricItem, SourceEvidence
@@ -28,17 +28,23 @@ AWARD_FIELDS = {
     "shortEvent": "short_event", "event": "event", "track": "track",
     "tier": "tier", "year": "year", "org": "org",
 }
-SUMMARY_AWARD_WORDS = re.compile(r"特等奖|一等奖|二等奖|三等奖|金奖|银奖|铜奖|冠军|\bgrand prize\b|\bwinner\b", re.I)
 
 
 def record_with_rule_metrics(record: IntelligenceRecord, captures: Mapping[str, str]) -> IntelligenceRecord:
     metrics = list(record.metrics)
-    seen = {(item.label.casefold(), item.value) for item in metrics}
+    seen = {
+        (metric_label(item.label)[0], metric_value(item.value), item.ref_idx, item.evidence.condition if item.evidence else "")
+        for item in metrics
+    }
     for idx, source in enumerate(record.sources):
-        for label, value in raw_metrics(source_assertions(captures.get(source.url, ""))):
-            key = label.casefold(), value
-            if key not in seen:
-                metrics.append(MetricItem(label=label, value=value, ref_idx=idx))
+        raw = captures.get(source.url, "")
+        for item in measurements(assertion_text(raw), record.name, allow_implicit=metric_can_infer_subject(record, idx)):
+            key = item.metric, metric_value(item.value), idx, item.condition
+            if item.attribution != "project" or key in seen:
+                continue
+            metric = MetricItem(label=item.label, value=item.value, ref_idx=idx)
+            if evidence := metric_evidence(record, metric, raw, quote=item.quote):
+                metrics.append(metric.model_copy(update={"evidence": evidence}))
                 seen.add(key)
     return record.model_copy(update={"metrics": metrics})
 
@@ -82,11 +88,15 @@ def bounded_context(record: IntelligenceRecord, texts: list[str]) -> str:
 
 
 def refine_metrics_and_quotes(
-    record: IntelligenceRecord, model: dict, texts: list[str], assertions: list[str],
+    record: IntelligenceRecord, model: dict, texts: list[str], originals: list[str],
     audit: AiAudit | None = None,
 ) -> tuple[list[MetricItem], list[SourceEvidence]]:
     metrics = list(record.metrics)
-    seen = {(normalize_text(metric.label).casefold(), normalize_text(metric.value)) for metric in metrics}
+    seen = {
+        (metric_label(metric.label)[0], metric_value(metric.value), metric.ref_idx,
+         metric.evidence.condition if metric.evidence else "")
+        for metric in metrics
+    }
     quotes: dict[int, list[tuple[str, str]]] = defaultdict(list)
     for number, suggestion in enumerate(model.get("quotes", []) if isinstance(model.get("quotes"), list) else []):
         quote = suggestion.get("quote") if isinstance(suggestion, dict) else suggestion
@@ -103,26 +113,24 @@ def refine_metrics_and_quotes(
         idx = source_index(entry.get("refIdx"), len(texts))
         label = proposed_text(entry.get("label"), 120)
         value = proposed_text(entry.get("value"), 100)
-        if (idx is None or not label or not value or not metric_occurs(value, assertions[idx])
-                or embedded_metric_only(label, value, [assertions[idx]])):
+        span = checked_quote(entry.get("quote"), texts[idx]) if idx is not None and entry.get("quote") else ""
+        metric = MetricItem(label=label, value=value, ref_idx=idx) if idx is not None and label and value else None
+        evidence = metric_evidence(record, metric, originals[idx], quote=span) if metric and (
+            span or not entry.get("quote")
+        ) else None
+        if not evidence:
             if audit:
                 audit.rejected_hallucinations.append(
-                    f"metrics[{number}]: {str(entry.get('value', ''))[:100]}（数值或出处未在快照原文命中）"
+                    f"metrics[{number}]: {label} {value}（原文不支持同一主体、指标、数值、单位及条件）"
                 )
             continue
-        key = label.casefold(), value
-        field = f"metrics[{number}]: {label} {value}"
-        if "quote" in entry and entry["quote"] not in ("", None):
-            span = checked_quote(entry["quote"], texts[idx])
-            if not span or not metric_occurs(value, span):
-                if audit:
-                    audit.rejected_hallucinations.append(f"{field}（引文未命中或无法证明数值）")
-                continue
+        key = evidence.metric, metric_value(value), idx, evidence.condition
+        if span:
             quotes[idx].append((span, ""))
         if audit:
-            audit.accepted_fields.append(field)
+            audit.accepted_fields.append(f"metrics[{number}]: {label} {value}")
         if key not in seen:
-            metrics.append(MetricItem(label=label, value=value, ref_idx=idx))
+            metrics.append(metric.model_copy(update={"evidence": evidence}))
             seen.add(key)
 
     values_by_source: dict[int, list[str]] = defaultdict(list)
@@ -131,6 +139,10 @@ def refine_metrics_and_quotes(
     sources = list(record.sources)
     for idx, candidates in quotes.items():
         for choice, field in candidates:
+            if MEASUREMENT.search(choice) and not supported_narrative(record, choice, [originals[idx]]):
+                if audit and field:
+                    audit.rejected_hallucinations.append(f"{field}（节选缺少完整的指标判定语境）")
+                continue
             if all(metric_occurs(value, choice) for value in values_by_source[idx]):
                 sources[idx] = sources[idx].model_copy(update={"quote": choice})
                 if audit and field:
@@ -141,22 +153,17 @@ def refine_metrics_and_quotes(
     return metrics, sources
 
 
-def refine_prose(model: dict, field: str, texts: list[str], assertions: list[str], previous: str, limit: int) -> str:
+def refine_prose(
+    record: IntelligenceRecord, model: dict, field: str, texts: list[str], originals: list[str], previous: str, limit: int,
+) -> str:
     text = proposed_text(model.get(field), limit)
     if not text:
         return previous
-    if any(text in source for source in assertions):
-        return text
     reference = checked_reference(model.get(f"{field}Evidence"), texts)
-    if reference is None:
-        return previous
-    idx, original = reference
-    anchor = source_assertions(original)
-    if not anchor or numeric_values(text) - (numeric_values(anchor) & numeric_values(assertions[idx])):
-        return previous
-    if any(word[0].casefold() not in anchor.casefold() for word in SUMMARY_AWARD_WORDS.finditer(text)):
-        return previous
-    return text
+    if reference:
+        idx, quote = reference
+        originals = [originals[idx]] if normalize_text(quote) in source_assertions(originals[idx]) else []
+    return text if supported_narrative(record, text, originals) else previous
 
 
 def refine_award(old: AwardInfo, entry: object, texts: list[str]) -> AwardInfo:
@@ -206,7 +213,8 @@ def refine_record(
     on_response: Callable[[ProviderResponse], None] | None = None,
 ) -> IntelligenceRecord:
     language = language or settings.output_language
-    record = editorial_record(classified_record(record, snapshots, captures), language)
+    record = classified_record(record, snapshots, captures)
+    record = editorial_record(record, language)
     if not settings.llm_configured:
         if audit:
             audit.note = "未调用模型，使用本地确定性规则和已核验原文。"
@@ -229,10 +237,10 @@ def refine_record(
             audit.status = "fallback_rules"
             audit.note = "模型未返回可用 JSON，沿用原文规则。\n模型输入\n" + context
         return record
-    metrics, sources = refine_metrics_and_quotes(record, result, texts, assertions, audit)
+    metrics, sources = refine_metrics_and_quotes(record, result, texts, source_texts, audit)
     award = refine_award(record.award, result.get("award"), assertions) if record.award.tier else record.award
-    summary = refine_prose(result, "summary", texts, assertions, record.summary, 220)
-    subtitle = refine_prose(result, "subtitle", texts, assertions, record.subtitle, 120)
+    summary = refine_prose(record, result, "summary", texts, source_texts, record.summary, 220)
+    subtitle = refine_prose(record, result, "subtitle", texts, source_texts, record.subtitle, 120)
     if audit:
         for name, retained in (("summary", summary), ("subtitle", subtitle)):
             proposed = result.get(name)
@@ -254,11 +262,12 @@ def refine_record(
         audit.note = "模型输入\n" + context + "\n模型输出\n" + redactor.text(json.dumps(result, ensure_ascii=False))
     refined = record.model_copy(update={
         "summary": summary, "subtitle": subtitle, "award": award,
+        "summary_origin": "model_summary" if summary != record.summary else record.summary_origin,
         "sources": sources, "metrics": metrics,
     })
     if editorial := supported_editorial(record, result, source_texts, language):
         title, body = editorial
-        refined = refined.model_copy(update={"editorial_title": redactor.text(title), "editorial_body": redactor.text(body)})
+        refined = refined.model_copy(update={"editorial_title": redactor.text(title), "editorial_body": redactor.text(body), "editorial_origin": "model_summary"})
         if audit:
             audit.accepted_fields.extend(("editorialTitle", "editorialBody"))
     elif audit and (result.get("editorialTitle") or result.get("editorialBody")):

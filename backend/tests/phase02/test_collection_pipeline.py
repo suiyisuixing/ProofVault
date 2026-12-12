@@ -306,4 +306,7 @@ def test_duplicate_metric_from_a_second_source_keeps_one_ref_and_both_sources(re
     record, inserted = repository.merge_project(
         draft("b", "Fixture", [b], metrics=[metric]), captures={b.url: b.quote}
     )
-    assert not inserted and len(record.sources) == 2 and record.metrics == [metric]
+    assert not inserted and len(record.sources) == 2
+    [saved_metric] = record.metrics
+    assert (saved_metric.label, saved_metric.value, saved_metric.ref_idx) == (metric.label, metric.value, metric.ref_idx)
+    assert saved_metric.evidence.quote == a.quote

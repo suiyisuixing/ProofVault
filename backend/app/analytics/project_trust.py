@@ -7,13 +7,13 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from app.analytics.award_state import (
-    assess_vitality, latest_observed_activity, observed_timestamp, valid_award_date, vitality_label,
+    AWARD_DATE_LIMIT, LEGACY_ACTIVITY_LIMIT, assess_vitality, latest_observed_activity, observed_timestamp, valid_award_date, vitality_label,
 )
 from app.analytics.software_track import classify_software
 from app.analytics.diligence_models import DiligenceReport
 from app.provenance_gate import ProvenanceError, SnapshotStore, assertion_text, matching_source_texts, repo_identity
 from app.research.models import Association, InvestorSignals, ResearchItem
-from app.schemas import GithubTelemetry, IntelligenceRecord
+from app.schemas import GithubTelemetry, IntelligenceRecord, RepositoryCandidate
 
 
 def repository_key(url: str) -> tuple[str, str, str] | None:
@@ -116,9 +116,24 @@ def workspace_award_review(db: sqlite3.Connection, record: IntelligenceRecord,
             and urlsplit(proof.url).path.rstrip("/").endswith(("/commits", "/releases"))
             for proof in proofs.values()
         )
-        values = report.investor_signals if observed and report.investor_signals else InvestorSignals(
+        selected = next((link.url for link in affiliations if link.kind == "repository" and link.status == "verified"), "")
+        observed = observed and observed_key == repository_key(selected)
+        commit_proofs = [
+            digest for digest in report.facts.recent_commit_evidence
+            if (proof := proofs.get(digest)) and repository_endpoint(proof.url) == observed_key
+            and urlsplit(proof.url).path.rstrip("/").endswith("/commits")
+        ] if observed else []
+        complete = bool(commit_proofs) and len(commit_proofs) == len(report.facts.recent_commit_evidence)
+        values = InvestorSignals(
+            observed_at=report.facts.activity_observed_at if observed else "",
             latest_commit_at=report.facts.latest_commit_at if observed else "",
+            latest_release_at=report.facts.latest_release_at if observed else "",
             latest_activity_at=report.latest_activity_at if observed else "",
+            commit_count_30d=report.facts.commits_30d if complete else None,
+            active_weeks_90d=report.facts.active_weeks_90d if complete else None,
+            recent_commit_evidence=commit_proofs if complete else [],
+            post_award_weeks_90d=report.facts.post_award_weeks_90d if complete else None,
+            activity_limits=report.facts.activity_limits if observed else [],
         )
         return ResearchItem(
             id=record.id, project_id=record.id, title=report.title, region=record.region, status="confirmed",
@@ -149,7 +164,10 @@ def public_repository_facts(record: IntelligenceRecord, snapshots: SnapshotStore
     verified = False
     if any(text for _, text in repository_sources):
         if not record.award.tier:
-            verified = True
+            explicit = any(repository_key(candidate.url) == key and candidate.status == "matched"
+                           for candidate in record.repository_candidates)
+            direct = bool(record.sources and repository_endpoint(record.sources[0].url) == key)
+            verified = not record.id.startswith("manual-") or explicit or direct
         else:
             for award_source, award_text in award_sources:
                 mentions_repo = any(repository_key(match.rstrip(").>,؛，。")) == key for match in
@@ -185,6 +203,8 @@ def project_trust(record: IntelligenceRecord, snapshots: SnapshotStore, *, now: 
     verified, commit = public_repository_facts(record, snapshots)
     activity = latest_observed_activity(commit, observed_at=now)
     proof_commit = activity
+    release = ""
+    counts = InvestorSignals()
     award_date = valid_award_date(award.date)
     publication = award.published_at
     first_capture = record.created_at
@@ -199,14 +219,15 @@ def project_trust(record: IntelligenceRecord, snapshots: SnapshotStore, *, now: 
             verified = True
             verified_url = trusted.url
             reviewed_commit = review.signals.latest_commit_at
-            reviewed_activity = review.signals.latest_activity_at
+            counts = review.signals
+            release = latest_observed_activity(counts.latest_release_at, observed_at=now)
             if repository_key(github.url) != repository_key(trusted.url):
                 activity = ""
                 proof_commit = ""
             else:
                 commit = latest_observed_activity(commit, reviewed_commit, observed_at=now)
             proof_commit = latest_observed_activity(proof_commit, reviewed_commit, observed_at=now)
-            activity = latest_observed_activity(activity, reviewed_activity, observed_at=now)
+            activity = latest_observed_activity(proof_commit, release, observed_at=now)
         award_date = review.award_date or award_date
         publication = review.published_at or publication
         if award.tier.casefold() in {"", "winner"} and review.tier:
@@ -217,8 +238,21 @@ def project_trust(record: IntelligenceRecord, snapshots: SnapshotStore, *, now: 
         if captures:
             first_capture = min(captures)[1]
 
-    vitality = assess_vitality(repository_found=repository_found, repository_verified=verified, award_date=award_date,
-                               last_activity_at=activity if award_date else proof_commit, observed_at=now)
+    vitality = assess_vitality(
+        repository_found=repository_found, repository_verified=verified, award_date=award_date,
+        last_activity_at=proof_commit, latest_release_at=release, observed_at=now,
+        commit_count_30d=counts.commit_count_30d, post_award_weeks_90d=counts.post_award_weeks_90d,
+        window_observed_at=counts.observed_at,
+    )
+    activity_limits = list(counts.activity_limits)
+    if verified and (proof_commit or release) and not counts.observed_at:
+        if LEGACY_ACTIVITY_LIMIT not in activity_limits:
+            activity_limits.append(LEGACY_ACTIVITY_LIMIT)
+    stamp = observed_timestamp(commit)
+    if verified and commit and (not stamp or stamp > now):
+        activity_limits.append("提交时刻缺少有效时区或晚于观测时刻")
+    if verified and not award_date and AWARD_DATE_LIMIT not in activity_limits:
+        activity_limits.append(AWARD_DATE_LIMIT)
     last_commit = "未核验" if repository_found else ""
     if verified_stamp := observed_timestamp(commit):
         days = (now.astimezone(UTC) - verified_stamp).days
@@ -228,12 +262,25 @@ def project_trust(record: IntelligenceRecord, snapshots: SnapshotStore, *, now: 
         "has_repo": bool(repository_key(github.url)),
         "last_commit": last_commit,
         "last_commit_iso": commit if last_commit not in {"", "未核验"} else "",
-        "post_award_active": vitality == "confirmed_post_award_active",
+        "post_award_active": vitality in {"confirmed_post_award_active", "recent_post_award_maintenance"},
         "vitality_note": vitality_label(vitality),
     })
+    candidates = record.repository_candidates
+    if not verified and record.id.startswith("manual-"):
+        if github.url and not candidates:
+            candidates = [RepositoryCandidate(
+                url=github.url, role="unknown", status="insufficient", origin="legacy",
+                reason="旧版待复核。缺少能确认该仓库属于项目的证据",
+            )]
+        github = GithubTelemetry()
+        activity = ""
     event_date = (record.paper.published_at if record.paper else "") or award_date or award.year or publication
     return record.model_copy(update={
         "award_date": award_date, "event_date": event_date, "first_captured_at": first_capture,
         "latest_activity_at": activity if not award.tier or verified else "", "github": github,
+        "latest_commit_at": proof_commit if verified else "", "latest_release_at": release,
+        "commits_30d": counts.commit_count_30d, "active_weeks_90d": counts.active_weeks_90d,
+        "activity_observed_at": counts.observed_at, "activity_limits": activity_limits,
         "vitality": vitality, "software_track": track, "verified_repository_url": verified_url, "award": award,
+        "repository_candidates": candidates,
     })

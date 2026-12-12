@@ -5,9 +5,13 @@ import type { ContentSection, IntelligenceRecord, LiveSearchItem, RegionScope } 
 import { IconExternal, IconSearch } from "./Icons";
 import { EarlyResearchToggle } from "./EarlyResearchToggle";
 import { categoryLabels } from "../workspaceReading";
+import { AuditEvidenceDrawer, type AuditDrawerRequest } from "./AuditEvidenceDrawer";
+import { businessLink, businessText, EvidenceBadge } from "./ExecutiveEvidence";
+import { BusinessDate } from "./ProjectEvidenceDates";
 
 interface Props {
   initialQuery: string;
+  localOnly?: boolean;
   backendOnline: boolean;
   onOpenProject: (id: string) => void;
   onImported: () => Promise<void>;
@@ -57,11 +61,12 @@ function webUrl(url: string): URL | null {
 }
 
 export const LiveSearchView: React.FC<Props> = ({
-  initialQuery, backendOnline, onOpenProject, onImported, earlyResearch, onEarlyResearchChange, onDiligence
+  initialQuery, localOnly = false, backendOnline, onOpenProject, onImported, earlyResearch, onEarlyResearchChange, onDiligence
 }) => {
   const [draft, setDraft] = useState(initialQuery);
   const [request, setRequest] = useState<{ query: string } | null>(initialQuery ? { query: initialQuery } : null);
-  const [mode, setMode] = useState<"combined" | "local">("combined");
+  const [preferredMode, setMode] = useState<"combined" | "local">(localOnly ? "local" : "combined");
+  const mode = localOnly ? "local" : preferredMode;
   const [region, setRegion] = useState<RegionScope>("all");
   const [section, setSection] = useState<ContentSection>("all");
   const [result, setResult] = useState<SearchResults | null>(null);
@@ -70,6 +75,7 @@ export const LiveSearchView: React.FC<Props> = ({
   const [selected, setSelected] = useState<string[]>([]);
   const [imports, setImports] = useState<Record<string, ImportState>>({});
   const [importing, setImporting] = useState(false);
+  const [audit, setAudit] = useState<AuditDrawerRequest | null>(null);
 
   useEffect(() => {
     if (!backendOnline || (!request && mode === "combined")) return;
@@ -170,7 +176,7 @@ export const LiveSearchView: React.FC<Props> = ({
             <label className="inline-flex items-center gap-1.5 text-[var(--pv-text-secondary)]">
               搜索方式
               <select
-                value={mode}
+                value={mode} disabled={localOnly}
                 onChange={event => {
                   const next = event.target.value as typeof mode;
                   setMode(next);
@@ -238,6 +244,7 @@ export const LiveSearchView: React.FC<Props> = ({
             const checked = selected.includes(item.id);
             const projectId = item.inVaultProjectId || (importState && "projectId" in importState ? importState.projectId : "");
             const primaryUrl = webUrl(item.url);
+            const primaryLink = businessLink(item.url);
             const extraUrls = Array.from(new Set(item.extraUrls)).map(webUrl).filter((url): url is URL =>
               Boolean(url && url.href !== primaryUrl?.href)
             );
@@ -256,34 +263,26 @@ export const LiveSearchView: React.FC<Props> = ({
                 )}
                 <div className="flex-1 basis-56 min-w-0 space-y-1.5">
                   <h3 className="text-sm font-bold break-words">
-                    {primaryUrl ? (
-                      <a href={primaryUrl.href} target="_blank" rel="noopener noreferrer" className="text-[var(--pv-link)] hover:underline underline-offset-4">
-                        {item.title} <IconExternal className="w-3.5 h-3.5 inline-block align-text-bottom" />
+                    {primaryLink ? (
+                      <a href={primaryLink} target="_blank" rel="noopener noreferrer" className="text-[var(--pv-link)] hover:underline underline-offset-4">
+                        {businessText(item.title)} <IconExternal className="w-3.5 h-3.5 inline-block align-text-bottom" />
                       </a>
-                    ) : item.title}
+                    ) : businessText(item.title)}
                   </h3>
                   <p className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-[var(--pv-text-muted)]">
-                    <span>{item.sourceName} · {item.region === "cn" ? "国内" : "国外"}{purpose && ` · ${purpose}`}</span>
+                    <span>{businessText(item.sourceName)} · {item.region === "cn" ? "国内" : "国外"}{purpose && ` · ${purpose}`}</span>
                     {item.researchCategory && item.researchCategory !== "unreviewed" && <span>{categoryLabels[item.researchCategory]}</span>}
-                    {item.publishedAt && <time className="tabular">{item.publishedAt.slice(0, 10)}</time>}
-                    {item.highlights.map((highlight, index) => <span key={index} className="tabular">{highlight}</span>)}
+                    {item.publishedAt && <BusinessDate value={item.publishedAt} />}
+                    {item.highlights.map((highlight, index) => <span key={index} className="tabular">{businessText(highlight)}</span>)}
                   </p>
-                  {item.snippet && <p className="text-sm leading-relaxed break-words text-[var(--pv-text-secondary)]">{item.snippet}</p>}
-                  {extraUrls.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 text-xs">
-                      {extraUrls.map(url => (
-                        <a
-                          key={url.href}
-                          href={url.href}
-                          title={url.href}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="max-w-full truncate px-2 py-1 rounded-md bg-[var(--pv-bg-elevated)] text-[var(--pv-link)] hover:underline"
-                        >
-                          {url.hostname}{url.pathname === "/" ? "" : url.pathname}
-                        </a>
-                      ))}
-                    </div>
+                  {item.snippet && <p className="text-sm leading-relaxed break-words text-[var(--pv-text-secondary)]">{businessText(item.snippet)}</p>}
+                  {item.origin === "live_web" && (primaryUrl || extraUrls.length > 0) && (
+                    <EvidenceBadge count={0} onClick={() => setAudit({
+                      title: item.title,
+                      evidence: [primaryUrl, ...extraUrls].flatMap((url, index) => url ? [{
+                        url: url.href, label: index ? "补充来源 " + index : "检索主来源"
+                      }] : [])
+                    })} />
                   )}
                   {importState && "error" in importState && (
                     <p role="alert" className="text-xs text-[var(--pv-danger-fg)]">核验未完成：{importState.error}</p>
@@ -319,6 +318,7 @@ export const LiveSearchView: React.FC<Props> = ({
           })}
         </ul>
       </div>
+      <AuditEvidenceDrawer request={audit} onClose={() => setAudit(null)} />
     </main>
   );
 };

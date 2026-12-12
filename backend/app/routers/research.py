@@ -1,12 +1,13 @@
 import base64
 import json
 from io import BytesIO
-from typing import Literal
+from typing import Annotated, Literal
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from app.analytics.award_state import vitality_label
+from app.audit.snapshot_preview import SnapshotPreview, paginate, text_preview
 from app.audit.store import Redactor
 from app.provenance_gate import ProvenanceError
 from app.research.models import ResearchResponse
@@ -40,8 +41,7 @@ def refresh(request: Request, settings: SettingsDep) -> ResearchResponse:
         raise HTTPException(409, detail="正在更新投研信源，请等待本轮完成") from None
 
 
-@router.get("/snapshots/{sha256}")
-def snapshot(request: Request, sha256: str) -> Response:
+def archived_bytes(request: Request, sha256: str) -> bytes:
     try:
         data = get_research(request).snapshots.read_blob(sha256)
         if data is None:
@@ -50,10 +50,28 @@ def snapshot(request: Request, sha256: str) -> Response:
         raise HTTPException(404, detail="找不到可核验的原始快照") from None
     if data is None:
         raise HTTPException(404, detail="找不到可核验的原始快照")
+    return data
+
+
+@router.get("/snapshots/{sha256}")
+def snapshot(request: Request, sha256: str) -> Response:
+    data = archived_bytes(request, sha256)
     return Response(data, media_type="application/octet-stream", headers={
         "Content-Disposition": f'attachment; filename="proofvault-{sha256[:12]}.bin"',
         "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
     })
+
+
+@router.get("/snapshots/{sha256}/preview")
+def preview_snapshot(
+    request: Request, response: Response, sha256: str, settings: SettingsDep,
+    mime_type: Annotated[str, Query(alias="mimeType", max_length=200)] = "",
+    offset: Annotated[int, Query(ge=0, le=30_000_000)] = 0,
+) -> SnapshotPreview:
+    raw = archived_bytes(request, sha256)
+    text, kind = text_preview(raw, "", mime_type.split(";", 1)[0].strip().lower())
+    response.headers["Cache-Control"] = "no-store"
+    return paginate(sha256, Redactor(settings.read()).text(text), kind, offset)
 
 
 def markdown_text(value: str) -> str:
@@ -77,8 +95,17 @@ def render_report(report: ResearchResponse) -> str:
         if item.published_at:
             lines.append(f"- 公告或原文发布日 · {item.published_at}")
         lines.append(f"- {vitality_label(signals.vitality)}")
-        if signals.latest_activity_at:
-            lines.append(f"- 最新开发异动日 · {signals.latest_activity_at}")
+        if signals.latest_release_at:
+            lines.append(f"- 最近观测发版 · {signals.latest_release_at}")
+        stats = (
+            ("近 30 日提交", signals.commit_count_30d),
+            ("近 90 日有提交的周数", signals.active_weeks_90d),
+        )
+        if signals.observed_at or signals.activity_limits:
+            for label, value in stats:
+                lines.append(f"- {label} · {value if value is not None else '待观测'}")
+        if signals.activity_limits:
+            lines.append(f"- 观测限制 · {markdown_text('；'.join(signals.activity_limits))}")
         if item.description:
             lines.append(markdown_text(item.description))
         stars = "待核实" if signals.stars is None else str(signals.stars)

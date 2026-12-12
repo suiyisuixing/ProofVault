@@ -260,7 +260,7 @@ class PublicFetcher:
                         reason=response.reason_phrase or "OK",
                         fetched_at=iso_utc(datetime.now(UTC)),
                         response_headers=tuple((name, value) for name, value in response.headers.items()
-                                               if name in RENDER_POLICY_HEADERS),
+                                               if name in RENDER_POLICY_HEADERS or name in {"link", "x-next-page"}),
                     )
         except ProvenanceError as error:
             raise FetchError(str(error)) from None

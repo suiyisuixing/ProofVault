@@ -22,13 +22,29 @@ def write(db: sqlite3.Connection, entry: Entry) -> None:
 
 
 def next_check(entry: Entry, now: datetime) -> str:
-    return iso_utc(now + timedelta(hours=entry.interval_hours)) if entry.watching and entry.interval_hours else ""
+    if entry.watching and not entry.watch_paused and entry.interval_hours:
+        return iso_utc(now + timedelta(hours=entry.interval_hours))
+    return ""
 
 
 class WorkspaceStore:
     def __init__(self, db: Database, snapshots: SnapshotStore):
         self.db = db
         self.snapshots = snapshots
+        self.restore_legacy_watch_intent()
+
+    def restore_legacy_watch_intent(self) -> None:
+        with self.db.transaction(write=True) as db:
+            rows = db.execute(
+                """SELECT entry_json FROM workspace_entries
+                   WHERE watched=0 AND json_extract(entry_json, '$.state')='watching'""",
+            ).fetchall()
+            for row in rows:
+                entry = Entry.model_validate_json(row[0])
+                entry.watching = True
+                entry.watch_paused = bool(entry.interval_hours)
+                entry.next_check_at = ""
+                write(db, entry)
 
     def get(self, key: str) -> Entry | None:
         with self.db.transaction() as db:
@@ -38,7 +54,19 @@ class WorkspaceStore:
         with self.db.transaction(write=True) as db:
             old = lookup(db, initial.id) or initial
             entry = old.model_copy(update=patch.model_dump(exclude_none=True))
-            if entry.interval_hours != old.interval_hours or entry.watching != old.watching:
+            if patch.watching is False:
+                if entry.state == "watching":
+                    entry.state = "review"
+                entry.watch_paused = bool(entry.interval_hours)
+            elif patch.state == "watching":
+                entry.watching = True
+            if entry.notes != old.notes:
+                entry.notes_revision += 1
+            changed_schedule = (
+                entry.interval_hours != old.interval_hours or entry.watching != old.watching
+                or entry.watch_paused != old.watch_paused
+            )
+            if changed_schedule:
                 entry.next_check_at = next_check(entry, now)
             write(db, entry)
             return entry
@@ -71,6 +99,20 @@ class WorkspaceStore:
                 write(db, entry)
             return entries
 
+    def save_refresh_failure(self, target: Entry, detail: str, started: datetime, now: datetime,
+                             *, automatic: bool) -> None:
+        with self.db.transaction(write=True) as db:
+            entry = lookup(db, target.id)
+            if not entry or not entry.watching or entry.watch_paused or entry.last_attempt_at > iso_utc(started):
+                return
+            if automatic and entry.next_check_at != target.next_check_at:
+                return
+            entry.last_attempt_at = iso_utc(now)
+            entry.last_refresh_error = detail
+            if automatic:
+                entry.next_check_at = next_check(entry, now)
+            write(db, entry)
+
     def read_blob(self, digest: str) -> bytes | None:
         try:
             return self.snapshots.read_blob(digest)
@@ -93,6 +135,8 @@ class WorkspaceStore:
             entry.query = initial.query
             entry.report = initial.report
             entry.last_checked_at = observation.observed_at
+            entry.last_attempt_at = iso_utc(now)
+            entry.last_refresh_error = ""
             entry.next_check_at = next_check(entry, now)
             entry.changes = [*changes, *entry.changes][:60]
             write(db, entry)

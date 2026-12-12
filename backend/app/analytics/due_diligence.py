@@ -10,8 +10,11 @@ from xml.etree import ElementTree
 
 import httpx
 
-from app.analytics.award_state import assess_vitality, vitality_label
+from app.analytics.award_claims import AwardFinding, AwardScope, exact_key
+from app.analytics.award_state import AWARD_DATE_LIMIT, assess_vitality, latest_observed_activity, observed_timestamp, vitality_label, witnessed_day
 from app.analytics.devpost_diligence import mutual_submission_links, read_submission
+from app.analytics.claim_models import CLAIM_LABELS
+from app.analytics.diligence_claims import AFTER_AWARD, report_claims
 from app.analytics.diligence_models import DiligenceReport, DiligenceSignal, RelatedEvidence, TeamEvidence
 from app.analytics.diligence_repository import README_LINK, scan_repository
 from app.analytics.diligence_sources import EvidenceReader
@@ -22,13 +25,13 @@ from app.config import Settings
 from app.connectors.cn_sources.crawl4ai_fetcher import render_public_page, renderer_available
 from app.connectors.cn_sources.free_search import search_public_web
 from app.connectors.cn_sources.gitee_bilibili_connector import is_bilibili_video
-from app.connectors.cn_sources.official_awards import award_project_key, discover_official_awards, official_host
+from app.connectors.cn_sources.official_awards import OfficialAwardEntry, award_project_key, discover_official_awards, official_host
 from app.connectors.cn_sources.wechat_public import canonical_wechat_url, fetch_wechat_article
 from app.connectors.common import Candidate, query_url, valid_link
 from app.connectors.global_sources.devpost_community_connector import devpost_article, discover_devpost, is_devpost_project
 from app.db.repository import Repository
 from app.fetching import FetchError, FetchedDocument, open_fetcher
-from app.provenance_gate import ProvenanceError, iso_utc, matching_source_texts, normalize_text, parse_timestamp, repo_identity, sha256_text
+from app.provenance_gate import ProvenanceError, iso_utc, matching_source_texts, normalize_text, repo_identity, sha256_text
 from app.research.enrichment import canonical_url, discover_associations, entity_key, linked_targets, observe_repository
 from app.research.models import Association, ResearchEvidence, ResearchItem
 from app.research.service import award_id
@@ -191,8 +194,16 @@ def fallback_arxiv(report: DiligenceReport, reader: EvidenceReader, identifier: 
                    for name in meta("citation_author")[:30]]
 
 
-def apply_award(report: DiligenceReport, item: ResearchItem, evidence: list[ResearchEvidence],
-                main: ResearchEvidence) -> None:
+def award_finding(item: ResearchItem, main: ResearchEvidence) -> AwardFinding:
+    return AwardFinding(
+        event=item.event, edition=item.edition, track=item.track, year=(item.award_date or item.published_at)[:4],
+        tier=item.tier, institution=item.institution, people=item.people,
+        state="final" if item.status == "confirmed" else "provisional", anchor=main.anchor, evidence=[main.sha256],
+        exclusive_rank=True,
+    )
+
+
+def apply_award(report: DiligenceReport, item: ResearchItem, evidence: list[ResearchEvidence], main: ResearchEvidence) -> None:
     report.key = item.project_id or item.id
     report.title, report.description = item.title, item.description
     report.url = main.url.split("#", 1)[0] + "#" + main.anchor
@@ -203,10 +214,13 @@ def apply_award(report: DiligenceReport, item: ResearchItem, evidence: list[Rese
     report.event_date, report.first_captured_at = report.award_date or item.published_at, item.captured_at
     report.award_event = " · ".join(x for x in (item.event, item.edition, item.track) if x)
     report.evidence.extend(evidence)
+    report.award_findings.append(award_finding(item, main))
     report.signals.append(DiligenceSignal(
         label="正式奖项" if item.status == "confirmed" else "拟授奖项", value=item.tier,
         detail=report.award_event, evidence=[main.sha256],
     ))
+    if report.award_date and witnessed_day(report.award_date, main.quote):
+        report.record_award_date(main, [main])
     prefix = "正式获奖名单" if item.status == "confirmed" else "拟授奖公示"
     report.team = [TeamEvidence(name=person, role=prefix + "成员", affiliation=item.institution,
                                 evidence_sha256=main.sha256) for person in item.people]
@@ -214,13 +228,18 @@ def apply_award(report: DiligenceReport, item: ResearchItem, evidence: list[Rese
         report.team = [TeamEvidence(name=item.institution, role=prefix + "机构", evidence_sha256=main.sha256)]
 
 
-def local_award(report: DiligenceReport, repository: Repository, institution: str = "") -> ResearchItem | None:
+def local_award(report: DiligenceReport, repository: Repository, institution: str = "",
+                award_scope: AwardScope | None = None, award_tier: str = "") -> ResearchItem | None:
     target = award_project_key(report.query)
     entries = [row for row in ResearchStore(repository.db).list_items()
                if row.status == "confirmed" and (award_project_key(row.title) == target
                                                   or row.project_id == report.query or row.id == report.query)]
     if institution:
         entries = [row for row in entries if entity_key(row.institution) == entity_key(institution)]
+    if award_scope and award_scope.event:
+        entries = [row for row in entries if award_scope.matches(AwardScope(
+            row.event, row.edition, row.award_date[:4], row.track,
+        )) and exact_key(award_tier) == exact_key(row.tier)]
     if len(entries) > 1:
         raise ValueError("存在多个同名获奖作品，请输入档案卡中的项目 ID")
     if entries:
@@ -231,6 +250,9 @@ def local_award(report: DiligenceReport, repository: Repository, institution: st
             apply_award(report, row, evidence, main)
             return row
 
+    if award_scope and award_scope.event:
+        # Unstructured historical reports cannot resolve an event-scoped assertion.
+        return None
     direct = repository.get_project(report.query)
     projects = [direct] if direct and direct.section == "awards" else [
         row for row in repository.list_projects(section="awards", q=report.query).items if award_project_key(row.name) == target
@@ -265,10 +287,28 @@ def local_award(report: DiligenceReport, repository: Repository, institution: st
     return None
 
 
-def find_award(report: DiligenceReport, reader: EvidenceReader, *, render_enabled: bool, institution: str = ""):
+def capture_official_entry(reader: EvidenceReader, key: str, entry: OfficialAwardEntry) -> tuple[ResearchItem, ResearchEvidence]:
+    kind = ("rendered" if "Crawl4AI" in entry.document.reason else
+            "notice" if entry.document.url == entry.notice.url else "attachment")
+    main = reader.record(entry.document, entry.title, kind, anchor=entry.anchor, quote=entry.quote)
+    evidence = [main]
+    if entry.notice.url != entry.document.url:
+        evidence.append(reader.record(entry.notice, "组委会公告", "notice"))
+    item = ResearchItem(
+        id=key, title=entry.project, region="cn", status="confirmed" if entry.status == "final" else "provisional",
+        captured_at=entry.document.fetched_at, published_at=entry.published_at, description=entry.quote,
+        award_date=entry.award_date if entry.status == "final" else "",
+        event=entry.full_event_name or entry.event, edition=entry.edition, track=entry.track, tier=entry.tier,
+        institution=entry.institution, people=list(entry.people), evidence=evidence,
+    )
+    return item, main
+
+
+def find_award(report: DiligenceReport, reader: EvidenceReader, *, render_enabled: bool, institution: str = "",
+               award_scope: AwardScope | None = None, award_tier: str = "", award_source: str = ""):
     phrase = re.sub(r'["\\]', "", report.query)
     configured = os.environ.get("PROOFVAULT_OFFICIAL_AWARDS_URLS", "")
-    sources = tuple(value.strip() for value in configured.split(",") if value.strip()) or None
+    sources = (award_source,) if award_source else tuple(value.strip() for value in configured.split(",") if value.strip()) or None
 
     def render(document):
         time_left = reader.fetcher.deadline - monotonic()
@@ -287,7 +327,7 @@ def find_award(report: DiligenceReport, reader: EvidenceReader, *, render_enable
         # A Chinese title should search published lists even if public search
         # engines have not indexed the work inside the organizer's attachment.
         primary = pool.submit(discover_official_awards, reader.fetcher, 16, source_urls=sources,
-                              render=renderer, project_query=report.query) if re.search(r"[\u3400-\u9fff]", phrase) else None
+                              render=renderer, project_query=report.query) if award_source or re.search(r"[\u3400-\u9fff]", phrase) else None
         index = pool.submit(web_candidates, reader, f'"{phrase}" (获奖 OR winner OR 奖项)', 8)
         devpost = None if institution or primary else pool.submit(discover_devpost, reader.fetcher.limited(6),
                                                                    phrase, 8, winners_only=True)
@@ -302,32 +342,48 @@ def find_award(report: DiligenceReport, reader: EvidenceReader, *, render_enable
     for entry in entries:
         if institution and entity_key(entry.institution) != entity_key(institution):
             continue
+        registry_key = award_id(entry)
+        if award_scope:
+            registry_key += ":" + exact_key(entry.tier)
         if entry.status == "final":
             tier = anchored_official_award(entry.anchored_url, entry.title, entry.quote, entry.evidence_text,
                                           normalize_text(entry.project).casefold())
             if tier and tier == entry.tier:
-                confirmed.setdefault(award_id(entry), entry)
+                confirmed.setdefault(registry_key, entry)
         else:
-            provisional.setdefault(award_id(entry), entry)
-    matched = confirmed or provisional
+            provisional.setdefault(registry_key, entry)
+    scoped = {}
+    if award_scope and award_scope.event:
+        scoped = {key: entry for key, entry in {**provisional, **confirmed}.items() if award_scope.matches(AwardScope(
+            entry.full_event_name or entry.event, entry.edition, (entry.award_date or entry.published_at)[:4], entry.track,
+        ))}
+        exact = {key: entry for key, entry in scoped.items() if exact_key(entry.tier) == exact_key(award_tier)}
+        scoped = exact or scoped
+    all_entries = {**provisional, **confirmed}
+    matched = scoped or confirmed or provisional
+    distinct = {(entity_key(entry.project), entity_key(entry.institution), frozenset(map(entity_key, entry.people)))
+                for entry in matched.values()}
     if len(matched) > 1:
-        raise ValueError("发现多个同名获奖或拟授奖作品，请使用对应项目档案")
+        if not (award_scope and award_scope.event and len(distinct) == 1 and institution):
+            raise ValueError("发现多个同名获奖或拟授奖作品，请使用对应项目档案")
+        # Several records for the same team may be valid discoveries without a clear award baseline.
+        report.shape = "有多条独立获奖记录，尚未能确定输入奖项的获奖基准"
+        report.award_status = "unverified"
+        for key, entry in matched.items():
+            item, main = capture_official_entry(reader, award_id(entry), entry)
+            report.evidence.extend(item.evidence)
+            report.award_findings.append(award_finding(item, main))
+        return None, hits, set()
     if matched:
         key, entry = next(iter(matched.items()))
-        kind = ("rendered" if "Crawl4AI" in entry.document.reason else
-                "notice" if entry.document.url == entry.notice.url else "attachment")
-        main = reader.record(entry.document, entry.title, kind, anchor=entry.anchor, quote=entry.quote)
-        evidence = [main]
-        if entry.notice.url != entry.document.url:
-            evidence.append(reader.record(entry.notice, "组委会公告", "notice"))
-        item = ResearchItem(
-            id=key, title=entry.project, region="cn", status="confirmed" if confirmed else "provisional",
-            captured_at=entry.document.fetched_at, published_at=entry.published_at, description=entry.quote,
-            award_date=entry.award_date if confirmed else "",
-            event=entry.full_event_name or entry.event, edition=entry.edition, track=entry.track, tier=entry.tier,
-            institution=entry.institution, people=list(entry.people), evidence=evidence,
-        )
-        apply_award(report, item, evidence, main)
+        item, main = capture_official_entry(reader, award_id(entry), entry)
+        apply_award(report, item, item.evidence, main)
+        for other_key, other in all_entries.items():
+            if (other_key != key and entry.institution and entry.people and entity_key(other.institution) == entity_key(entry.institution)
+                    and set(map(entity_key, entry.people)) == set(map(entity_key, other.people))):
+                extra, extra_proof = capture_official_entry(reader, award_id(other), other)
+                report.evidence.extend(proof for proof in extra.evidence if proof not in report.evidence)
+                report.award_findings.append(award_finding(extra, extra_proof))
         return item, hits, set()
     devpost_hits = devpost.result() if devpost else []
     unique = dict((hit.url, hit) for hit in devpost_hits if entity_key(hit.title) == entity_key(report.query))
@@ -350,7 +406,7 @@ def find_award(report: DiligenceReport, reader: EvidenceReader, *, render_enable
     if matching:
         document = next(iter(matching.values()))
         report.key = investigation_key(canonical_url(document.url))
-        item, submitted = read_submission(report, reader, document)
+        item, submitted = read_submission(report, reader, document, award_scope, award_tier)
         return item, hits, submitted
     if hits:
         report.shape = "同名公开线索待核验"
@@ -360,7 +416,7 @@ def find_award(report: DiligenceReport, reader: EvidenceReader, *, render_enable
 
 
 def enrich_award(report: DiligenceReport, item: ResearchItem, reader: EvidenceReader, store: ResearchStore,
-                 hits, submitted: set[str]) -> None:
+                 hits, submitted: set[str], repository_hints: tuple[str, ...] = ()) -> None:
     official = [proof for proof in report.evidence
                 if proof.kind in {"notice", "rendered", "attachment"} and official_host(proof.url)]
     official_urls = {canonical_url(proof.url, retain_query=True) for proof in official}
@@ -377,6 +433,7 @@ def enrich_award(report: DiligenceReport, item: ResearchItem, reader: EvidenceRe
     indexed = {canonical_url(hit.url): digest for hit, digest in hits}
     extra = [hit for hit, _ in hits if related_kind(hit.url) in {"repository", "demo"}]
     extra.extend(Candidate(row.url, row.title) for row in item.associations)
+    extra.extend(Candidate(url) for url in repository_hints)
     verified_repository = next((row.url for row in report.related if row.status == "verified" and row.kind == "repository"), "")
     with ThreadPoolExecutor(max_workers=1) as pool:
         parallel_candidates = pool.submit(
@@ -407,6 +464,12 @@ def enrich_award(report: DiligenceReport, item: ResearchItem, reader: EvidenceRe
     report.vitality, report.latest_activity_at = signals.vitality, signals.latest_activity_at
     report.facts.stars, report.facts.commits_30d = signals.stars, signals.commit_count_30d
     report.facts.latest_commit_at, report.facts.license = signals.latest_commit_at, signals.license
+    report.facts.latest_release_at = signals.latest_release_at
+    report.facts.activity_observed_at = signals.observed_at
+    report.facts.active_weeks_90d = signals.active_weeks_90d
+    report.facts.post_award_weeks_90d = signals.post_award_weeks_90d
+    report.facts.recent_commit_evidence = signals.recent_commit_evidence
+    report.facts.activity_limits = signals.activity_limits
     report.facts.license_review = signals.license_review
     for hit, digest in hits:
         append_link(report, hit.title, hit.url, related_kind(hit.url), digest, "公开搜索命中，项目归属待核验")
@@ -422,50 +485,63 @@ def observe_award_repository(report: DiligenceReport, item: ResearchItem, reader
     report.evidence.extend(sources)
     report.signals.append(DiligenceSignal(label="已核验仓库的本次公开观测", value=repository,
                                           detail=observation.observed_at, evidence=[proof.sha256 for proof in sources]))
-    record_commit_evidence(report, reader, observation.latest_commit_at, repository, sources)
+    record_activity_evidence(report, reader, observation.latest_commit_at, repository, sources, "commits")
+    record_activity_evidence(report, reader, observation.latest_release_at, repository, sources, "releases")
     return [observation, *[
         old for old in store.observations(item.id, repository)
         if old.observed_at < observation.observed_at and reader.snapshots.read_blob(old.evidence_sha256)
     ]]
 
 
-def record_commit_evidence(report: DiligenceReport, reader: EvidenceReader, timestamp: str, repository: str,
-                           sources: list[ResearchEvidence]) -> None:
-    if not timestamp:
+def record_activity_evidence(report: DiligenceReport, reader: EvidenceReader, timestamp: str, repository: str,
+                             sources: list[ResearchEvidence], endpoint: str) -> None:
+    target = observed_timestamp(timestamp)
+    if not target:
         return
     identity = repo_identity(repository)
+    release = endpoint == "releases"
     for source in sources:
-        if not urlsplit(source.url).path.endswith("/commits"):
+        if not urlsplit(source.url).path.endswith("/" + endpoint):
             continue
         raw = reader.snapshots.read_blob(source.sha256)
         if not raw:
             continue
         try:
-            commits = json.loads(raw)
+            rows = json.loads(raw)
         except (ValueError, RecursionError):
             continue
-        if not isinstance(commits, list):
+        if not isinstance(rows, list):
             continue
-        for row in commits:
-            fields = field_object(field_object(row).get("commit"))
-            recorded_at = field_text(field_object(fields.get("committer")).get("date"))
-            digest = field_text(field_object(row).get("sha"))
-            try:
-                if not recorded_at or parse_timestamp(recorded_at) != parse_timestamp(timestamp):
+        for index, row in enumerate(rows):
+            row = field_object(row)
+            if release:
+                if row.get("draft") is True:
                     continue
-            except ValueError:
+                recorded_at = field_text(row.get("published_at"))
+                detail = field_text(row.get("tag_name")) or "published_at"
+                path, url = "published_at", ""
+            else:
+                fields = field_object(row.get("commit"))
+                recorded_at = field_text(field_object(fields.get("committer")).get("date"))
+                digest = field_text(row.get("sha"))
+                detail = digest if re.fullmatch(r"[0-9a-f]{40,64}", digest) else ""
+                path = "commit.committer.date"
+                url = f"https://{identity[0]}/{identity[1]}/{identity[2]}/commit/{detail}" if identity and detail else ""
+            if observed_timestamp(recorded_at) != target:
                 continue
-            if not re.fullmatch(r"[0-9a-f]{40,64}", digest):
-                continue
-            url = f"https://{identity[0]}/{identity[1]}/{identity[2]}/commit/{digest}" if identity else ""
-            source.quote = f"{recorded_at} · {digest}"
-            report.signals.append(DiligenceSignal(label="已核验仓库的最近提交", value=timestamp, detail=digest,
-                                                  url=url, evidence=[source.sha256]))
+            source.anchor = f"JSON [{index}].{path}"
+            source.quote = " · ".join(filter(None, (recorded_at, detail)))
+            report.signals.append(DiligenceSignal(
+                label="已核验仓库的最近发版" if release else "已核验仓库的最近提交",
+                value=timestamp, detail=detail or path, url=url, evidence=[source.sha256],
+            ))
             return
 
 
 def run_due_diligence(query: str, *, repository: Repository, settings: Settings,
-                      transport: httpx.BaseTransport | None = None, institution: str = "") -> DiligenceReport:
+                      transport: httpx.BaseTransport | None = None, institution: str = "",
+                      award_scope: AwardScope | None = None, award_tier: str = "", award_source: str = "",
+                      repository_hints: tuple[str, ...] = (), refresh_award: bool = False) -> DiligenceReport:
     normalized = normalize_text(query)
     if not 1 <= len(normalized) <= 500 or any(ord(char) < 32 for char in normalized):
         raise ValueError("请输入有效的公开项目链接或获奖作品名称")
@@ -515,16 +591,19 @@ def run_due_diligence(query: str, *, repository: Repository, settings: Settings,
                 document = reader.get(link)
                 if not is_devpost_project(document.url):
                     raise FetchError("来源跳转到其他页面")
-                item, submitted = read_submission(report, reader, document)
+                item, submitted = read_submission(report, reader, document, award_scope, award_tier)
             else:
-                item = local_award(report, repository, institution)
+                item = None if award_source or refresh_award else local_award(report, repository, institution, award_scope, award_tier)
                 if not item and not report.award_status:
-                    item, hits, submitted = find_award(report, reader, render_enabled=transport is None, institution=institution)
+                    item, hits, submitted = find_award(report, reader, render_enabled=transport is None, institution=institution,
+                                                       award_scope=award_scope, award_tier=award_tier, award_source=award_source)
             if item:
                 if institution and submission and entity_key(institution) not in {entity_key(person) for person in item.people}:
                     raise ValueError("导入名单的团队与公开作品团队尚未匹配")
                 related_reader = EvidenceReader(fetcher.limited(17).fast_requests(connect=4, read=7), repository.snapshots)
-                enrich_award(report, item, related_reader, ResearchStore(repository.db), hits, submitted)
+                enrich_award(report, item, related_reader, ResearchStore(repository.db), hits, submitted, repository_hints)
+            for hint in repository_hints:
+                append_link(report, hint, hint, "repository", "", "名单提供的候选仓库，等待独立归属证据")
         if not report.investor_signals:
             public_related(report, reader)
         for proof in reader.all():
@@ -533,16 +612,29 @@ def run_due_diligence(query: str, *, repository: Repository, settings: Settings,
     report.first_captured_at = report.first_captured_at or report.captured_at
     report.software_track = classify_software(report.title, report.description, report.award_event)
     if not report.investor_signals:
-        report.latest_activity_at = report.facts.latest_commit_at
+        facts = report.facts
+        now = repository.clock()
+        report.latest_activity_at = latest_observed_activity(facts.latest_commit_at, facts.latest_release_at,
+                                                             observed_at=now)
+        if identity and not report.award_date:
+            facts.activity_limits.append(AWARD_DATE_LIMIT)
         report.vitality = assess_vitality(
             repository_found=bool(identity or any(row.kind == "repository" for row in report.related)),
             repository_verified=bool(identity), award_date=report.award_date,
-            last_activity_at=report.latest_activity_at, observed_at=repository.clock(),
+            last_activity_at=facts.latest_commit_at, latest_release_at=facts.latest_release_at, observed_at=now,
+            commit_count_30d=facts.commits_30d, post_award_weeks_90d=facts.post_award_weeks_90d,
+            window_observed_at=facts.activity_observed_at,
         )
     report.research_category = category_for(
         title=report.title, urls=(report.url, *(row.url for row in report.related if row.status == "verified")),
         summary=report.description, verified_award=report.award_status == "confirmed", verified_identity=bool(identity or paper),
     )
+    report.claims = report_claims(report, decided_at=iso_utc(repository.clock()))
+    if report.kind == "award" and report.vitality in AFTER_AWARD and not any(
+            claim.kind == "activity" and claim.verdict == "match" for claim in report.claims):
+        report.vitality = "insufficient_evidence"
+        if report.investor_signals:
+            report.investor_signals.vitality = report.vitality
     return report
 
 
@@ -555,18 +647,28 @@ def render_memo(report: DiligenceReport, *, notes: str = "") -> str:
     lines = [f"# {title} · 项目技术尽调", "",
              f"获奖/发布日 {report.event_date or report.award_date or '待核验'}",
              f"首次捕获日 {report.first_captured_at or report.captured_at}",
-             f"最新开发异动日 {report.latest_activity_at or '待核验'}",
-             f"赛后活动 {vitality_label(report.vitality)}",
+             f"最近提交 {report.facts.latest_commit_at or '待核验'}",
+             f"最近发版 {report.facts.latest_release_at or '待核验'}",
+             f"赛后活动 {vitality_label(report.vitality) if report.claims else '旧版待复核'}",
              f"工程形态 {report.shape}", ""]
     if report.url:
         lines.extend((f"公开入口 <{report.url}>", ""))
     if report.description:
         lines.extend(("## 痛点与项目场景", "", markdown_safe(report.description), ""))
-    if report.award_status in {"confirmed", "provisional"}:
-        status = "正式获奖结果" if report.award_status == "confirmed" else "拟授奖公示"
-        award = " · ".join(value for value in (report.award_event, report.award_tier, report.award_institution) if value)
-        lines.extend((f"奖项状态 {status} · {markdown_safe(award)}", ""))
-    lines.extend(("## 确定性技术证据", ""))
+    if report.kind in {"repository", "award"}:
+        count, weeks = report.facts.commits_30d, report.facts.active_weeks_90d
+        lines.extend((f"近 30 天提交 {count if count is not None else '覆盖不足'}",
+                      f"近 90 天有提交的周数 {weeks if weeks is not None else '覆盖不足'}",
+                      *report.facts.activity_limits, ""))
+    lines.extend(("## 声明判定", ""))
+    for claim in report.claims:
+        lines.append(f"- {markdown_safe(claim.label)} · {CLAIM_LABELS[claim.verdict]} · "
+                     f"{markdown_safe(claim.value)} · {markdown_safe(claim.reason)} · 判定 {claim.decided_at}")
+        for source in claim.evidence:
+            lines.append(f"  - <{source.url}> {markdown_safe(source.anchor)} · {markdown_safe(source.quote)}")
+    if not report.claims:
+        lines.extend(("旧版待复核", ""))
+    lines.extend(("", "## 公开观测摘录", ""))
     lines.extend(f"- {signal.label} · {markdown_safe(signal.value)}。{markdown_safe(signal.detail)}"
                  + (f" 证据 `{'、'.join(signal.evidence)}`" if signal.evidence else "")
                  for signal in report.signals)
@@ -576,7 +678,8 @@ def render_memo(report: DiligenceReport, *, notes: str = "") -> str:
         lines.extend(f"  - {link.label} <{link.url}> · `{link.evidence_sha256}`"
                      for link in member.public_links + member.representative_repositories)
     lines.extend(("", "## 关联资料", ""))
-    lines.extend(f"- {'已核验' if row.status == 'verified' else '候选待核实'} · {markdown_safe(row.title)} <{row.url}>"
+    associations = {decision.value: CLAIM_LABELS[decision.verdict] for decision in report.claims}
+    lines.extend(f"- {associations.get(row.url, '旧版待复核')} · {markdown_safe(row.title)} <{row.url}>"
                  + (f" · `{row.evidence_sha256}`" if row.evidence_sha256 else "")
                  for row in report.related)
     lines.extend(("", "## 待核实问题", "", *(f"- {item}" for item in report.questions), "",

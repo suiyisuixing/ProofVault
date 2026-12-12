@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ResearchEvidence, ResearchItem, ResearchResponse, ResearchSourceState } from "../types/research";
-import { exportResearchFile, fetchResearch, refreshResearch, saveResearchSnapshot } from "../services/apiClient";
+import type { ResearchItem, ResearchResponse, ResearchSourceState } from "../types/research";
+import { exportResearchFile, fetchResearch, refreshResearch } from "../services/apiClient";
 import {
-  anchorLabel, filterResearch, licenseLabels, publicResearchLink, researchDefaultFilters,
-  type ResearchFilters, researchStatusLabels, vitalityLabels, vitalityLabel
+  filterResearch, isResearchArticle, licenseLabels, researchDefaultFilters,
+  type ResearchFilters, researchStatusLabels, vitalityLabels
 } from "../researchReading";
-import { IconChevronDown, IconDownload, IconExternal, IconRefresh, IconShield } from "./Icons";
-import { DisciplineToggle, ProjectEvidenceDates } from "./ProjectEvidenceDates";
+import { IconChevronDown, IconDownload, IconExternal, IconRefresh } from "./Icons";
+import { AuditEvidenceDrawer, type AuditClaim, type AuditDrawerRequest } from "./AuditEvidenceDrawer";
+import { businessLink, businessText, EvidenceBadge, evidenceCount, LicenseBadge, VitalityBadge } from "./ExecutiveEvidence";
+import { ArticleEvidenceDates, DisciplineToggle, ProjectEvidenceDates } from "./ProjectEvidenceDates";
 
 const timeFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 const numericFormat = new Intl.NumberFormat("zh-CN");
@@ -16,7 +18,9 @@ const sourceLabels: Record<keyof ResearchResponse["sources"], string> = {
   crawl4ai: "Crawl4AI",
   publicFeeds: "公开 RSS / Atom",
   wechatPublic: "公开微信公众号",
-  wechatExporter: "本地公众号兼容服务"
+  wechatExporter: "本地公众号兼容服务",
+  openCompetitions: "国内开源赛场",
+  awardRepositories: "国内获奖仓反查"
 };
 const sourceStatusLabels: Record<string, string> = {
   online: "在线", ok: "在线", active: "在线", ready: "就绪", available: "就绪",
@@ -25,11 +29,6 @@ const sourceStatusLabels: Record<string, string> = {
   not_installed: "未安装", disabled: "未启用", idle: "待运行", degraded: "部分可用",
   pending: "待首次采集", empty: "本轮无结果", checking: "检查中", error: "检查失败", timeout: "超时"
 };
-const evidenceLabels: Record<ResearchEvidence["kind"], string> = {
-  notice: "公告", attachment: "名单附件", feed: "订阅条目", rendered: "渲染页面",
-  repository: "代码仓", demo: "演示"
-};
-
 function ResearchTime({ value, fallback }: { value: string; fallback?: string }) {
   const stamp = new Date(value);
   if (!value || !Number.isFinite(stamp.getTime())) return fallback ? <>{fallback}</> : null;
@@ -48,184 +47,166 @@ function SourceState({ name, state }: { name: string; state: ResearchSourceState
       </div>
       {state.updatedAt && <ResearchTime value={state.updatedAt} />}
       {state.detail && <p className="break-words">{state.detail}</p>}
-    </div>
-  );
-}
-
-const controlClass = "min-h-9 rounded-lg border border-[var(--pv-border)] bg-[var(--pv-surface)] px-2.5 py-1.5 text-sm text-[var(--pv-text)] focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)]";
-const textButton = "inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-semibold text-[var(--pv-link)] hover:underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)] disabled:cursor-wait disabled:opacity-60";
-
-function EvidenceList({ item }: { item: ResearchItem }) {
-  const [saving, setSaving] = useState("");
-  const [saveError, setSaveError] = useState("");
-
-  async function save(evidence: ResearchEvidence) {
-    setSaving(evidence.sha256);
-    setSaveError("");
-    try {
-      await saveResearchSnapshot(evidence);
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : "无法读取原始快照。");
-    } finally {
-      setSaving("");
-    }
-  }
-
-  return (
-    <div className="space-y-4 py-3 text-sm">
-      <h4 className="font-semibold text-[var(--pv-text)]">原文证据</h4>
-      {item.evidence.length ? (
-        <ul className="divide-y divide-[var(--pv-border)]">
-          {item.evidence.map((evidence, index) => {
-            const url = publicResearchLink(evidence.url);
-            const supportsDownload = /^[a-f0-9]{64}$/i.test(evidence.sha256);
-            return (
-              <li key={index} className="space-y-2 py-3 first:pt-0">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <p className="min-w-0 break-words font-semibold text-[var(--pv-text)]">
-                    {evidence.label || evidenceLabels[evidence.kind]}
-                    {evidence.anchor && (
-                      <span className="ml-2 font-normal text-[var(--pv-text-secondary)]">{anchorLabel(evidence.anchor)}</span>
-                    )}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    {url && (
-                      <a href={url} target="_blank" rel="noopener noreferrer" className={textButton}>
-                        原始来源 <IconExternal />
-                      </a>
-                    )}
-                    {supportsDownload && (
-                      <button type="button" disabled={Boolean(saving)} onClick={() => void save(evidence)} className={textButton}>
-                        <IconDownload /> {saving === evidence.sha256 ? "读取中…" : "保存原始快照"}
-                      </button>
-                    )}
-                  </div>
-                </div>
-                {evidence.quote && <blockquote className="break-words text-[var(--pv-text-secondary)] leading-relaxed">{evidence.quote}</blockquote>}
-                {evidence.fetchedAt && (
-                  <p className="text-xs tabular-nums text-[var(--pv-text-muted)]">
-                    抓取 <ResearchTime value={evidence.fetchedAt} />
-                    {evidence.httpStatus > 0 && " · HTTP " + evidence.httpStatus}
-                  </p>
-                )}
-                {supportsDownload && <p className="break-all text-xs text-[var(--pv-text-muted)]">SHA-256 <code>{evidence.sha256}</code></p>}
+      {!!state.feeds?.length && (
+        <details className="mt-1">
+          <summary className="cursor-pointer font-semibold text-[var(--pv-link)]">逐源状态</summary>
+          <ul className="mt-2 space-y-1.5 border-l border-[var(--pv-border)] pl-2">
+            {state.feeds.map(feed => (
+              <li key={feed.url} title={feed.url} className="break-all">
+                <span>{feed.url.replace(/^https?:\/\//, "")}</span>
+                <span className="block tabular-nums">
+                  {feed.detail || sourceStatusLabels[feed.status] || feed.status}
+                  {feed.httpStatus !== null && " · HTTP " + feed.httpStatus}
+                  {" · 可解析 " + feed.articles + " 篇 · " + (feed.elapsedMs / 1000).toFixed(1) + " 秒"}
+                </span>
               </li>
-            );
-          })}
-        </ul>
-      ) : <p className="text-[var(--pv-text-secondary)]">本条目暂无可用的本地原文快照。</p>}
-      {saveError && <p role="alert" className="text-[var(--pv-stale-fg)]">{saveError}</p>}
-      {item.associations.length > 0 && (
-        <div className="space-y-2 border-t border-[var(--pv-border)] pt-3">
-          <h4 className="font-semibold text-[var(--pv-text)]">项目关联</h4>
-          <ul className="space-y-2">
-            {item.associations.map((association, index) => {
-              const url = publicResearchLink(association.url);
-              const title = association.title || (association.kind === "repository" ? "代码仓" : "路演演示");
-              return (
-                <li key={index} className="space-y-1 text-[var(--pv-text-secondary)]">
-                  <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                    <span className={association.status === "verified" ? "font-semibold text-[var(--pv-verified-fg)]" : "font-semibold"}>
-                      {association.status === "verified" ? "交叉核验通过" : "候选待核实关联"}
-                    </span>
-                    {url ? <a className={textButton} href={url} target="_blank" rel="noopener noreferrer">{title}<IconExternal /></a> : title}
-                  </p>
-                  {association.reason && <p className="break-words">{association.reason}</p>}
-                </li>
-              );
-            })}
+            ))}
           </ul>
-        </div>
+        </details>
       )}
     </div>
   );
 }
 
-export function ResearchRecord({ item, onOpenProject, openEvidence }: {
+export function ResearchSourceDiagnostics({ sources }: { sources: ResearchResponse["sources"] }) {
+  return <section aria-label="投研数据源状态" className="grid gap-3 text-xs text-[var(--pv-text-secondary)] sm:grid-cols-2 lg:grid-cols-3">
+    {(Object.keys(sourceLabels) as (keyof ResearchResponse["sources"])[]).map(key => (
+      <SourceState key={key} name={sourceLabels[key]} state={sources[key] ?? { status: "pending", updatedAt: "", detail: "" }} />
+    ))}
+  </section>;
+}
+
+const controlClass = "min-h-9 rounded-lg border border-[var(--pv-border)] bg-[var(--pv-surface)] px-2.5 py-1.5 text-sm text-[var(--pv-text)] focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)]";
+const textButton = "inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-semibold text-[var(--pv-link)] hover:underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)] disabled:cursor-wait disabled:opacity-60";
+
+const snapshotReference = (proof: { sha256: string; url: string }) => proof.sha256 || proof.url;
+
+function observedClaims(item: ResearchItem): AuditClaim[] {
+  const claims: AuditClaim[] = [];
+  const award = [item.event, item.tier].filter(Boolean).join(" · ");
+  const notices = item.evidence.filter(proof => proof.kind === "notice" || proof.kind === "attachment")
+    .map(snapshotReference);
+  const telemetry = item.evidence.filter(proof => proof.kind === "repository").map(snapshotReference);
+  const commitEvidence = item.signals.recentCommitEvidence ?? [];
+  const covered = commitEvidence.length > 0 && commitEvidence.every(ref => telemetry.includes(ref));
+  if (award || item.reportedCompetitionResult) {
+    claims.push({ id: "award", label: "公开赛事结论", value: item.reportedCompetitionResult || award,
+      detail: researchStatusLabels[item.status], verdict: "insufficient",
+      evidence: notices });
+  }
+  if (item.signals.stars !== null) {
+    claims.push({ id: "stars", label: "星标观测", value: item.signals.stars, evidence: telemetry,
+      detail: item.signals.observation === "baseline" ? "首次观测基线，等待后续复测增量。" : undefined,
+      verdict: "insufficient" });
+  }
+  for (const [id, label, value] of [
+    ["commits", "近 30 日提交", item.signals.commitCount30d], ["weeks", "近 90 日有提交的周数", item.signals.activeWeeks90d]
+  ] as const) {
+    if (value !== null && value !== undefined) {
+      claims.push({ id, label, value, evidence: commitEvidence, origin: "public_source",
+        decidedAt: item.signals.observedAt, detail: id === "weeks" ? "默认分支。以观测时刻为终点，每 7 天为一段。" : "默认分支。以观测时刻为终点。",
+        verdict: covered ? "match" : "insufficient" });
+    }
+  }
+  for (const [id, label, value] of [
+    ["delta-24", "24 小时星标变化", item.signals.delta24h], ["delta-7", "7 日星标变化", item.signals.delta7d]
+  ] as const) {
+    if (value !== null) claims.push({ id, label, value, evidence: telemetry, verdict: "insufficient" });
+  }
+  for (const [index, association] of item.associations.entries()) {
+    const matching = item.evidence.filter(proof => proof.url === association.url).map(snapshotReference);
+    claims.push({ id: "association-" + index, label: association.kind === "repository" ? "代码仓关联" : "路演关联",
+      value: association.title || association.url, detail: association.reason, evidence: matching.length ? matching : [association.url],
+      verdict: association.status === "verified" && matching.length ? "match" : "insufficient" });
+  }
+  return claims;
+}
+
+export function ResearchRecord({ item, onOpenProject, onOpenRepository }: {
   item: ResearchItem;
   onOpenProject: (id: string) => void;
-  openEvidence?: boolean;
+  onOpenRepository?: (url: string) => void;
 }) {
+  const [audit, setAudit] = useState<AuditDrawerRequest | null>(null);
   const signals = item.signals;
-  const metadata = [item.publisher, item.event, item.edition, item.track, item.institution].filter(Boolean).join(" · ");
-  const tier = item.status !== "lead" && item.tier;
+  const article = isResearchArticle(item);
+  const award = item.status !== "lead" ? [item.event, item.tier].filter(Boolean).join(" · ") : item.event;
+  const metadata = article ? item.publisher : [item.publisher, award, item.edition, item.track, item.institution].filter(Boolean).join(" · ");
+  const repository = item.associations.find(link => link.kind === "repository" && businessLink(link.url));
+  const repositoryUrl = businessLink(repository?.url);
+  const demoUrl = businessLink(item.associations.find(link => link.kind === "demo" && link.status === "verified")?.url);
+  const awardUrl = item.status === "lead" ? undefined : businessLink(item.evidence.find(proof =>
+    (proof.kind === "notice" || proof.kind === "attachment") && businessLink(proof.url))?.url);
+  const articleUrl = item.status === "lead" ? businessLink(item.evidence.find(proof =>
+    proof.kind !== "repository" && proof.kind !== "feed" && businessLink(proof.url))?.url) : undefined;
+  const hasCandidate = item.associations.some(link => link.status === "candidate");
+
+  function openAudit(focusClaim?: string) {
+    const related = item.associations.filter(link => !item.evidence.some(proof => proof.url === link.url))
+      .map(link => ({ url: link.url, kind: "项目关联", quote: link.reason,
+        label: `${link.status === "verified" ? "已交叉核验" : "候选待核验"} · ${link.title || "公开资料"}` }));
+    setAudit({ title: item.title, evidence: [...item.evidence, ...related], claims: observedClaims(item), focusClaim });
+  }
+
   return (
-    <article className="bg-[var(--pv-surface)] border border-[var(--pv-border)] rounded-xl p-4 sm:p-5 space-y-4">
-      <div className="flex flex-col justify-between gap-2 sm:flex-row">
+    <article className="executive-card space-y-4 p-4 sm:p-5">
+      <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="break-words text-lg font-bold tracking-tight text-[var(--pv-text)]">{item.title}</h3>
-          {metadata && <p className="mt-1 break-words text-sm text-[var(--pv-text-secondary)]">{metadata}</p>}
+          {metadata && <p className="mt-1 break-words text-sm text-[var(--pv-text-secondary)]">{businessText(metadata)}</p>}
         </div>
-        <div className="flex flex-wrap items-start gap-2 text-xs leading-6">
-          <span className={
-            "px-2 font-semibold rounded " + (item.status === "confirmed"
-              ? "bg-[var(--pv-award-bg)] text-[var(--pv-award-fg)]"
-              : "bg-[var(--pv-surface-subtle)] text-[var(--pv-text-secondary)]")
-          }>
-            {researchStatusLabels[item.status]}{tier && " · " + tier}
-          </span>
-          <span className="text-[var(--pv-text-secondary)]">{item.region === "cn" ? "国内" : "国外"}</span>
-        </div>
+        <span className={`executive-chip ${item.status === "confirmed" ? "is-positive" : ""}`}>
+          {article ? "资讯线索" : researchStatusLabels[item.status]}{item.status !== "lead" && item.tier && " · " + item.tier}
+        </span>
+      </header>
+      <div className="flex flex-wrap items-center gap-2">
+        {!article && <VitalityBadge value={signals.vitality} />}
+        {!article && <LicenseBadge license={signals.license} review={signals.licenseReview} />}
+        <EvidenceBadge count={evidenceCount(item.evidence)} onClick={() => openAudit()} />
       </div>
-      <ProjectEvidenceDates awardDate={item.awardDate} eventDate={item.publishedAt}
-        firstCapturedAt={item.capturedAt} latestActivityAt={signals.latestActivityAt} />
-      {item.description && <p className="max-w-[74ch] break-words text-sm leading-relaxed text-[var(--pv-text-secondary)]">{item.description}</p>}
-      <dl className="grid grid-cols-1 gap-x-5 gap-y-3 border-y border-[var(--pv-border)] py-3 text-sm min-[460px]:grid-cols-2 lg:grid-cols-4">
-        <div className="space-y-0.5">
-          <dt className="text-xs text-[var(--pv-text-muted)]">星标观测</dt>
-          <dd className="font-semibold tabular-nums text-[var(--pv-text)]">
-            {signals.stars === null ? "待核验" : numericFormat.format(signals.stars)}
-          </dd>
-          {signals.observation === "baseline" && (
-            <dd className="text-xs text-[var(--pv-text-secondary)]">首次观测基线（待后续复测增量）</dd>
-          )}
-          {signals.observation === "history" && (
-            <dd className="text-xs tabular-nums text-[var(--pv-text-secondary)]">
-              24 小时 {signals.delta24h === null ? "待观测" : deltaFormat.format(signals.delta24h)}
-              {" · "}7 天 {signals.delta7d === null ? "待观测" : deltaFormat.format(signals.delta7d)}
-            </dd>
-          )}
-          {signals.observedAt && <dd className="text-xs text-[var(--pv-text-muted)]"><ResearchTime value={signals.observedAt} /></dd>}
-        </div>
-        <div className="space-y-0.5">
-          <dt className="text-xs text-[var(--pv-text-muted)]">项目活跃度</dt>
-          <dd className="font-semibold text-[var(--pv-text)]">{vitalityLabel(signals.vitality)}</dd>
-          {signals.latestCommitAt && (
-            <dd className="text-xs text-[var(--pv-text-secondary)]">最近提交 <ResearchTime value={signals.latestCommitAt} /></dd>
-          )}
-          {signals.commitCount30d !== null && (
-            <dd className="text-xs tabular-nums text-[var(--pv-text-secondary)]">近 30 天观测到 {numericFormat.format(signals.commitCount30d)} 次提交</dd>
-          )}
-        </div>
-        <div className="space-y-0.5">
-          <dt className="text-xs text-[var(--pv-text-muted)]">商用许可尽调</dt>
-          <dd className="break-words font-semibold text-[var(--pv-text)]">{licenseLabels[signals.licenseReview]}</dd>
-          {signals.license && <dd className="break-all text-xs text-[var(--pv-text-secondary)]">{signals.license}</dd>}
-        </div>
-        <div className="space-y-0.5">
-          <dt className="text-xs text-[var(--pv-text-muted)]">赛道</dt>
-          <dd className="text-xs text-[var(--pv-text-secondary)]">
-            {item.softwareTrack === "software" ? "软件 / 数字技术" : item.softwareTrack === "other" ? "其他学科" : "待核验"}
-          </dd>
-        </div>
-      </dl>
-      <details className="group" open={openEvidence}>
-        <summary className="inline-flex cursor-pointer list-none items-center gap-2 rounded-md text-sm font-semibold text-[var(--pv-link)] hover:underline focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)] [&::-webkit-details-marker]:hidden">
-          <IconShield />
-          回查证据
-          <span className="font-normal tabular-nums text-[var(--pv-text-secondary)]">
-            {signals.evidenceCount > 0 ? signals.evidenceCount + "／4 类证据" : "待补证"}
-            {item.associations.some(association => association.status === "candidate") && " · 有待核实关联"}
-          </span>
-          <IconChevronDown className="h-3.5 w-3.5 group-open:rotate-180" />
-        </summary>
-        <EvidenceList item={item} />
-        {item.projectId && (
-          <button type="button" onClick={() => onOpenProject(item.projectId)} className={textButton}>
-            打开项目对账
-          </button>
-        )}
-      </details>
+      {item.reportedCompetitionResult && item.status === "lead" && (
+        <p className="text-sm text-[var(--pv-text-secondary)]">原文披露待核验 · {businessText(item.reportedCompetitionResult)}</p>
+      )}
+      {item.description && <p className="max-w-[74ch] break-words text-sm leading-relaxed text-[var(--pv-text-secondary)]">{businessText(item.description)}</p>}
+      {article ? <ArticleEvidenceDates publishedAt={item.publishedAt} capturedAt={item.capturedAt} /> :
+        <ProjectEvidenceDates awardDate={item.awardDate} eventDate={item.publishedAt}
+        firstCapturedAt={item.capturedAt} latestActivityAt={signals.latestActivityAt}
+        latestCommitAt={signals.latestCommitAt} latestReleaseAt={signals.latestReleaseAt}
+        activityObservedAt={signals.observedAt} activityLimits={signals.activityLimits} />}
+      {!article && (signals.stars !== null || !!signals.observedAt || Boolean(signals.activityLimits?.length)) &&
+        <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 border-t border-[var(--pv-border)] pt-3 text-xs text-[var(--pv-text-secondary)]">
+          {signals.stars !== null && <button type="button" aria-haspopup="dialog" className="font-semibold text-[var(--pv-link)] hover:underline"
+            onClick={() => openAudit("stars")}>星标 {numericFormat.format(signals.stars)}</button>}
+          {signals.observation === "baseline" && <span>首次观测基线（待后续复测增量）</span>}
+          {signals.observation === "history" && ([
+            ["delta-24", "24 小时", signals.delta24h], ["delta-7", "7 天", signals.delta7d]
+          ] as const).map(([id, label, value]) => value === null ? <span key={id}>{label} 待观测</span> :
+            <button key={id} type="button" className="font-semibold text-[var(--pv-link)] hover:underline"
+              onClick={() => openAudit(id)} aria-haspopup="dialog">{label} {deltaFormat.format(value)}</button>)}
+          {!!signals.observedAt && ([
+            ["commits", "近 30 日提交", signals.commitCount30d], ["weeks", "近 90 日有提交的周数", signals.activeWeeks90d]
+          ] as const).map(([id, label, value]) => value === null || value === undefined
+            ? <span key={id}>{label} 待观测</span>
+            : <button key={id} type="button" aria-haspopup="dialog" className="font-semibold text-[var(--pv-link)] hover:underline"
+                onClick={() => openAudit(id)}>{label} {numericFormat.format(value)}</button>)}
+        </div>}
+      <footer className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+        {repositoryUrl && (onOpenRepository ? <button type="button"
+          className={textButton} onClick={() => onOpenRepository(repositoryUrl)}>代码仓尽调</button> :
+          <a href={repositoryUrl} className={textButton} target="_blank" rel="noopener noreferrer">
+            开源代码仓 <IconExternal />
+          </a>)}
+        {awardUrl && <a href={awardUrl} className={textButton} target="_blank" rel="noopener noreferrer">
+          {item.status === "provisional" ? "赛事公示原文" : "赛事获奖公告"} <IconExternal />
+        </a>}
+        {articleUrl && <a href={articleUrl} className={textButton} target="_blank" rel="noopener noreferrer">
+          文章原文 <IconExternal />
+        </a>}
+        {demoUrl && <a href={demoUrl} className={textButton} target="_blank" rel="noopener noreferrer">演示视频 <IconExternal /></a>}
+        {item.projectId && <button type="button" onClick={() => onOpenProject(item.projectId)} className={textButton}>项目对账</button>}
+        {hasCandidate && <span className="text-xs text-[var(--pv-text-secondary)]">候选待核实关联</span>}
+      </footer>
+      <AuditEvidenceDrawer request={audit} onClose={() => setAudit(null)} />
     </article>
   );
 }
@@ -236,12 +217,14 @@ interface Props {
   project: { id: string; name: string } | null;
   onClearProject: () => void;
   onOpenProject: (id: string) => void;
+  onOpenRepository?: (url: string) => void;
+  onOpenSourceSettings?: () => void;
   onRefreshed: () => Promise<boolean>;
   showAllDisciplines?: boolean;
   onShowAllDisciplines?: (enabled: boolean) => void;
 }
 
-export function ResearchView({ backendOnline, refreshTrigger, project, onClearProject, onOpenProject, onRefreshed,
+export function ResearchView({ backendOnline, refreshTrigger, project, onClearProject, onOpenProject, onOpenRepository, onOpenSourceSettings, onRefreshed,
   showAllDisciplines, onShowAllDisciplines }: Props) {
   const [results, setResults] = useState<ResearchResponse | null>(null);
   const [filters, setFilters] = useState<ResearchFilters>(researchDefaultFilters);
@@ -257,8 +240,23 @@ export function ResearchView({ backendOnline, refreshTrigger, project, onClearPr
     activeRequest.current = controller;
     setOperation(refresh ? "refresh" : "read");
     setError("");
+    let readingPartial = false;
+    let refreshSettled = false;
+    const partialTimer = refresh ? window.setInterval(async () => {
+      if (readingPartial || refreshSettled || activeRequest.current !== controller || controller.signal.aborted) return;
+      readingPartial = true;
+      try {
+        const partial = await fetchResearch(controller.signal);
+        if (!refreshSettled && activeRequest.current === controller && !controller.signal.aborted) setResults(partial);
+      } catch {
+        // The original refresh request reports failures. A partial refresh is opportunistic.
+      } finally {
+        readingPartial = false;
+      }
+    }, 1500) : undefined;
     try {
       const next = await (refresh ? refreshResearch : fetchResearch)(controller.signal);
+      refreshSettled = true;
       if (!controller.signal.aborted) {
         setResults(next);
         if (refresh) await onRefreshed();
@@ -268,6 +266,7 @@ export function ResearchView({ backendOnline, refreshTrigger, project, onClearPr
         setError(failure instanceof Error ? failure.message : "未能读取投研记录。");
       }
     } finally {
+      if (partialTimer !== undefined) window.clearInterval(partialTimer);
       if (activeRequest.current === controller) {
         activeRequest.current = null;
         setOperation(null);
@@ -318,10 +317,12 @@ export function ResearchView({ backendOnline, refreshTrigger, project, onClearPr
 
   return (
     <section aria-labelledby="research-heading" className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
-      <div className="mx-auto max-w-[1240px] space-y-4">
+      <div className="executive-page space-y-4">
         <header className="flex flex-wrap items-center justify-between gap-3">
           <h2 id="research-heading" className="text-2xl font-bold tracking-tight text-[var(--pv-text)]">投研研究</h2>
           <div className="flex flex-wrap items-center gap-2">
+            {onOpenSourceSettings && <button type="button" className={controlClass}
+              onClick={onOpenSourceSettings}>信源状态</button>}
             {backendOnline && Boolean(results?.total) && (
               <details className="relative">
                 <summary className={controlClass + " inline-flex cursor-pointer list-none items-center gap-2 font-semibold hover:bg-[var(--pv-surface-subtle)] [&::-webkit-details-marker]:hidden"}>
@@ -344,13 +345,6 @@ export function ResearchView({ backendOnline, refreshTrigger, project, onClearPr
             </button>
           </div>
         </header>
-        {results && (
-          <section aria-label="投研数据源状态" className="grid gap-3 border-y border-[var(--pv-border)] py-3 text-xs text-[var(--pv-text-secondary)] grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
-            {(Object.keys(sourceLabels) as (keyof ResearchResponse["sources"])[]).map(key => (
-              <SourceState key={key} name={sourceLabels[key]} state={results.sources[key] ?? { status: "pending", updatedAt: "", detail: "" }} />
-            ))}
-          </section>
-        )}
         {project && (
           <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--pv-border)] pb-3">
             <p className="break-words text-sm text-[var(--pv-text-secondary)]">当前项目 <strong>{project.name}</strong></p>
@@ -425,7 +419,7 @@ export function ResearchView({ backendOnline, refreshTrigger, project, onClearPr
           )}
           {results && (
             <p className="text-sm tabular-nums text-[var(--pv-text-secondary)]" aria-live="polite">
-              {displayed.length} 条记录{results.total > results.items.length && " · 当前载入 " + results.items.length + "／" + results.total + " 条"}
+              {displayed.length} 条匹配线索
             </p>
           )}
           {results && !displayed.length && (
@@ -434,7 +428,8 @@ export function ResearchView({ backendOnline, refreshTrigger, project, onClearPr
                 results.total ? "当前筛选条件下没有匹配记录。" : "暂无投研记录，点击「增量刷新」从官方公告和可用订阅源采集。"}
             </p>
           )}
-          {displayed.map(item => <ResearchRecord key={item.id} item={item} onOpenProject={onOpenProject} openEvidence={project ? true : undefined} />)}
+          {displayed.map(item => <ResearchRecord key={item.id} item={item} onOpenProject={onOpenProject}
+            onOpenRepository={onOpenRepository} />)}
         </div>
       </div>
     </section>

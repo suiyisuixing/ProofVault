@@ -1,10 +1,12 @@
+from typing import Literal
+
 from pydantic import Field
 from app.analytics.award_state import Vitality
 from app.analytics.noise_filter import NoiseCategory
 from app.analytics.software_track import SoftwareTrack
 
 from app.audit.models import RunSummary
-from app.schemas import ConcreteSection, OutputLanguage, Region, WireModel
+from app.schemas import ConcreteSection, MetricItem, OutputLanguage, Region, SourceEvidence, WireModel
 
 
 class DailyArticleLink(WireModel):
@@ -23,6 +25,11 @@ class DailyArticleCard(WireModel):
     primary_url: str
     paragraphs: list[str]
     highlights: list[str]
+    metric_highlight_refs: dict[str, int] = Field(default_factory=dict)
+    sources: list[SourceEvidence] = Field(default_factory=list)
+    metrics: list[MetricItem] = Field(default_factory=list)
+    unverified_metrics: list[MetricItem] = Field(default_factory=list)
+    editorial_origin: Literal["public_source", "model_summary"] | None = None
     links: list[DailyArticleLink]
     updated_badge: str = ""
     timestamp: str = ""
@@ -33,6 +40,12 @@ class DailyArticleCard(WireModel):
     event_date: str = ""
     first_captured_at: str = ""
     latest_activity_at: str = ""
+    latest_commit_at: str = ""
+    latest_release_at: str = ""
+    commits_30d: int | None = Field(default=None, alias="commits30d")
+    active_weeks_90d: int | None = Field(default=None, alias="activeWeeks90d")
+    activity_observed_at: str = ""
+    activity_limits: list[str] = Field(default_factory=list)
     vitality: Vitality = "no_public_repo_found"
 
 
@@ -54,6 +67,7 @@ class DailyIndex(WireModel):
 
 
 class DailyDetail(WireModel):
+    watched_project_ids: list[str] = Field(default_factory=list)
     date: str
     md_path: str
     updated_at: str

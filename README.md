@@ -1,8 +1,38 @@
 # ProofVault · 证源库
 
-**v1.2.0** · 从获奖名单定位公开代码、核实归属和赛后迭代，输出可回查原文的技术尽调报告。
+**v1.2.1** · 从获奖名单定位公开代码、核实归属和赛后迭代，输出可回查原文的技术尽调报告。
 
-[原生 Windows 快速启动（免 WSL2）](docs/WINDOWS_QUICKSTART.md) · [Windows AI 一键代装提示词](docs/WINDOWS_QUICKSTART.md#给-windows-用户的-ai-一键代装提示词) · [macOS 下载与校验](https://github.com/suiyisuixing/ProofVault/releases/tag/v1.2.0)
+[原生 Windows 快速启动（免 WSL2）](docs/WINDOWS_QUICKSTART.md) · [Windows AI 一键代装提示词](docs/WINDOWS_QUICKSTART.md#给-windows-用户的-ai-一键代装提示词) · [macOS 下载与校验](https://github.com/suiyisuixing/ProofVault/releases/tag/v1.2.1)
+
+## 从获奖名单到公开代码
+
+启动后进入「项目与名单穿透尽调」。粘贴作品名或链接，也可以导入 Excel、CSV 和带文本的 PDF。每行分别核对奖项、仓库归属和赛后开发记录。同一个仓库只计一次，失败的行可以单独重试。
+
+![三项获奖作品的批量核验结果](docs/screenshots/v1.2.1-batch.png)
+
+2026 年 12 月 12 日，从 DataHub 黑客松的获奖名单选取三个作品。三项奖级都与公开来源匹配，两个仓库有双向链接支持归属。样本用于说明证据差异，不能据此推算整场比赛的比例。
+
+| 作品 | 可复核的结论 |
+| --- | --- |
+| Project Blackbox | 9 月 10 日公布结果，11 月 27 日有提交。近 90 天只有一周有提交，尚不足以判为持续维护。 |
+| ContextSeal | 默认分支最近一次可见提交和发版均在 8 月 9 日。后续是否继续开发仍需跟踪。 |
+| Paracelsus | 奖项可确认，候选仓库的归属仍需人工核实。 |
+
+[下载示例 CSV](docs/examples/DataHub-获奖作品抽样.csv) · [查看赛事、作品与仓库来源](docs/examples/SOURCES.md)
+
+## 单项目核验
+
+![Project Blackbox 的奖项和赛后活动](docs/screenshots/v1.2.1-workbench.png)
+
+点击「证据」查看声明、原始出处和本地快照。单项与批量均可导出 HTML 简报。私人笔记只有在明确勾选后才会写入 Markdown 底稿。
+
+## 中文信源
+
+![投研视图中的资讯卡片](docs/screenshots/v1.2.1-chinese-sources.png)
+
+在「盯盘与异动」中打开「投研研究」。本次从 Gitee 官方博客和 InfoQ 采入 25 条公开资讯。资讯卡展示来源、发布时间、收录时间和原文。发现仓库链接后，仍需核实它与项目的关系。
+
+以上截图来自使用隔离数据目录的本机浏览器界面，展示采集当天保存的结果。网页、仓库和复核结论会随时间变化。
 
 ## 快速启动
 
@@ -18,27 +48,9 @@
 
 ### macOS Apple Silicon
 
-macOS 13 或更新版本的 Apple Silicon Mac 可在 Release 页面下载安装包，并使用同页校验文件核对 SHA-256。 [v1.2.0 Release](https://github.com/suiyisuixing/ProofVault/releases/tag/v1.2.0)
+macOS 13 或更新版本的 Apple Silicon Mac 可在 Release 页面下载安装包，并使用同页校验文件核对 SHA-256。 [v1.2.1 Release](https://github.com/suiyisuixing/ProofVault/releases/tag/v1.2.1)
 
-## 从名单到尽调
-
-1. 粘贴作品名单，或导入 Excel、CSV 和带文本的 PDF。结果保留作品对应的行号、页码和原始名单哈希。
-2. 逐项查看正式奖项、代码仓库归属、公开开发活动和缺失证据。结论区分已确认、仅赛前活动、缺少获奖日期以及待核验。
-3. 展开本地冻结证据，从出处核对原因。单项目和批量结果均可导出为独立 HTML，导出不携带私人笔记或 API Key。
-
-## 界面实拍
-
-![ProofVault 首页，展示项目与名单穿透尽调，以及 Project Blackbox 的真实获奖与代码证据](docs/screenshots/v1.2.0-workbench.png)
-
-**项目与名单穿透尽调。** 在隔离库展开 Project Blackbox 的公开证据，查看官方奖项、团队公开仓库、赛后提交和投研信号。
-
-![ProofVault 名单穿透核验总表，显示软件目标、仓库归属和赛后活动统计](docs/screenshots/v1.2.0-batch.png)
-
-**名单穿透核验总表。** 2026 年 12 月 11 日实测核验了第 14 届中国大学生计算机设计大赛的 18 个软件或 AI 获奖作品。本轮确认归属的公开仓库为 0 个，其中 13 个未找到公开仓库，5 个候选待核验。
-
-![中文信源面板显示公开订阅采集状态及真实的中文科技文章和官方赛事公告](docs/screenshots/v1.2.0-chinese-sources.png)
-
-**中文信源。** 隔离库从 6 个公开订阅源采集了 25 条中文文章，并保存了 1 条官方赛事公告。采集结果允许按类别浏览和离线回查。
+应用采用本地 ad hoc 签名，未使用 Apple Developer ID 签名，未做 Apple 公证。请从本仓库下载并核对校验值。系统可能限制直接启动。
 
 ## 信源与数据
 
@@ -49,6 +61,19 @@ macOS 13 或更新版本的 Apple Silicon Mac 可在 Release 页面下载安装�
 ## 开发与检查
 
 后端在 `backend/` 运行 `python -m pytest -q`。前端在 `frontend/` 运行 `pnpm test` 和 `pnpm run build`。 GitHub Actions 分别在原生 Windows 和 macOS 运行跨版本检查。 [CI 运行记录](https://github.com/suiyisuixing/ProofVault/actions/workflows/ci.yml)
+
+macOS 打包需要 arm64 Python 3.13、Xcode 命令行工具和前端依赖。请在仓库根目录执行。
+
+```bash
+python3.13 -m venv backend/.venv
+backend/.venv/bin/python -m pip install -r backend/requirements.txt -r backend/requirements-build.txt
+(cd frontend && pnpm install --frozen-lockfile)
+./desktop/build_release.sh
+backend/.venv/bin/python desktop/verify_release.py
+backend/.venv/bin/python desktop/verify_native_session.py "$PWD/release/ProofVault.app"
+```
+
+验收使用临时数据目录。磁盘映像校验需要只读挂载，原生启动验收需要已登录的图形桌面。构建清单记录源代码指纹、Git 提交、构建 ID 和关键文件的 SHA-256，可与健康接口及本机设置页交叉核对。
 
 ## MCP Server & LangGraph Snapshot-Grounded Agent (`mcp_agent/`)
 

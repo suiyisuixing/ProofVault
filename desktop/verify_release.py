@@ -22,8 +22,9 @@ from zipfile import ZipFile
 from ds_store import DSStore
 
 PROJECT = Path(__file__).resolve().parents[1]
-VERSION = os.environ.get("PROOFVAULT_VERSION") or "1.2.0"
+VERSION = os.environ.get("PROOFVAULT_VERSION") or "1.2.1"
 TRIAL = VERSION == "0.1"
+APP_ONLY = os.environ.get("PROOFVAULT_BUILD_APP_ONLY") == "1"
 DEFAULT_RELEASE = PROJECT / "release"
 if TRIAL:
     DEFAULT_RELEASE = DEFAULT_RELEASE / "本地试用版-0.1"
@@ -78,11 +79,42 @@ def isolated_environment(directory):
     }
 
 
+def verify_build_record(app):
+    manifest = RELEASE / "BUILD_INFO.json"
+    if not manifest.is_file() and not APP_ONLY:
+        return None
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    build_id = data["buildId"]
+    assert re.fullmatch(r"bundle-[0-9a-f]{64}", build_id)
+    assert build_id == info["ProofVaultBuildID"]
+    assert data["version"] == info["CFBundleShortVersionString"] == VERSION
+    assert data["channel"] == info["ProofVaultReleaseChannel"]
+    assert re.fullmatch(r"[0-9a-f]{64}", data["sourceSha256"])
+    contents = app / "Contents"
+    assets = sorted((app / WEB).rglob("*"))
+    artifacts = (app / MAIN, app / ENGINE, app / UPDATER, contents / "Info.plist", *assets)
+    computed = {
+        path.relative_to(contents).as_posix(): sha256(path.read_bytes()).hexdigest()
+        for path in artifacts if path.is_file()
+    }
+    assert data["artifactsSha256"] == computed
+    return build_id
+
+
 def verify_relocation(work):
     app = work / APP
     subprocess.run(["/usr/bin/ditto", RELEASE / APP, app], check=True)
     verify_signature(app)
+    build_id = verify_build_record(app)
     environment = isolated_environment(work)
+    if APP_ONLY:
+        environment["PROOFVAULT_OFFLINE"] = "1"
+        settings = Path(environment["PROOFVAULT_DATA_DIR"]) / "settings.json"
+        settings.write_text(json.dumps({
+            "llmModel": "historical-model", "enableCnSources": False, "enableGlobalSources": False,
+            "researchFeedUrls": [], "obsidianEnabled": False, "autoUpdateCheck": False,
+        }), encoding="utf-8")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -90,11 +122,11 @@ def verify_relocation(work):
     opener = build_opener(ProxyHandler({}))
     log = work / "relocated-engine.log"
 
-    def request(path, payload=None):
+    def request(path, payload=None, status=200):
         data = json.dumps(payload).encode() if payload is not None else None
         message = Request(urljoin(base, path), data=data, headers={"Content-Type": "application/json"})
         with opener.open(message, timeout=2) as result:
-            assert result.status == 200, path
+            assert result.status == status, path
             return result.headers.get_content_type(), result.read()
 
     started = time.monotonic()
@@ -114,7 +146,11 @@ def verify_relocation(work):
                 raise AssertionError(f"Relocated engine failed to start:\n{log.read_text()}")
             assert content_type == "application/json"
             health = json.loads(body)
-            assert (health["status"], health["version"], health["activeSchedulesCount"]) == ("ok", VERSION, 1)
+            assert (health["status"], health["version"], health["activeSchedulesCount"]) == (
+                "ok", VERSION, 0 if APP_ONLY else 1,
+            )
+            if build_id:
+                assert health["buildId"] == build_id
             if TRIAL:
                 assert health["releaseChannel"] == "trial"
             assert health["dbProjectsCount"] == 0 and not health["llmConfigured"]
@@ -138,6 +174,9 @@ def verify_relocation(work):
             else:
                 raise AssertionError("Unknown API was not a JSON 404")
 
+            if APP_ONLY:
+                verify_candidate_routes(work, request)
+                return
             _, schedules_body = request("/api/v1/schedules")
             rules = json.loads(schedules_body)["items"]
             assert {(r["id"], r["cronExpr"], r["enabled"]) for r in rules} == {
@@ -164,6 +203,40 @@ def verify_relocation(work):
                 except subprocess.TimeoutExpired:
                     engine.kill()
                     raise
+
+
+def verify_candidate_routes(work, request):
+    _, settings = request("/api/v1/settings")
+    assert json.loads(settings)["deepseekModel"] == "historical-model"
+    _, body = request("/api/v1/workspace/examples")
+    case = json.loads(body)["items"][0]
+    assert case["evidence"]
+    _, example_body = request(f"/api/v1/workspace/projects/{case['key']}/brief")
+    _, batch_body = request("/api/v1/workspace/batches", {
+        "text": "ProofVault\nClassNote\n校园二手交易小程序\n开源代码审查工具",
+    }, status=202)
+    key = json.loads(batch_body)["id"]
+    endpoint = f"/api/v1/workspace/batches/{key}"
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        _, poll = request(endpoint)
+        if json.loads(poll)["status"] == "done":
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("候选版未完成名单核验")
+    _, list_body = request(f"{endpoint}/brief")
+    for name, body in (("example", example_body), ("batch", list_body)):
+        brief = json.loads(body)
+        assert brief["mimeType"] == "text/html"
+        content = brief["content"]
+        parser = EntryAssets()
+        parser.feed(content)
+        assert not parser.files and "<script" not in content
+        path = work / f"{name}-brief.html"
+        path.write_text(content, encoding="utf-8")
+        assert path.read_text(encoding="utf-8") == content
+    print("Candidate verified: legacy settings, examples, batch polling and standalone HTML exports")
 
 
 def verify_phase_05(work, request):
@@ -301,7 +374,10 @@ def verify_phase_13(request):
     assert research["total"] == 0 and research["items"] == []
     assert research["sources"]["official"]["status"] == "pending"
     assert research["sources"]["publicFeeds"]["status"] == "not_configured"
-    assert set(research["sources"]) == {"official", "crawl4ai", "publicFeeds", "wechatPublic", "wechatExporter"}
+    assert set(research["sources"]) == {
+        "official", "crawl4ai", "publicFeeds", "wechatPublic", "wechatExporter",
+        "openCompetitions", "awardRepositories",
+    }
     assert research["sources"]["wechatExporter"]["status"] in {"not_configured", "disabled"}
     assert research["sources"]["crawl4ai"]["status"] == "offline"
     try:
@@ -424,13 +500,13 @@ def main():
         assert info["CFBundleIdentifier"] == "com.yuwei.proofvault"
         assert info["CFBundleShortVersionString"] == info["CFBundleVersion"] == VERSION
         assert info["ProofVaultReleaseChannel"] == "trial"
-    else:
+    elif not APP_ONLY:
         subprocess.run(["/usr/bin/shasum", "-a", "256", "-c", "SHA256SUMS.txt"], cwd=RELEASE, check=True)
     with tempfile.TemporaryDirectory(prefix="proofvault-relocation-", dir="/tmp") as temporary:
         work = Path(temporary).resolve()
         verify_relocation(work)
         verify_machos(work / APP)
-        if not TRIAL:
+        if not TRIAL and not APP_ONLY:
             verify_installer(work)
             verify_image(work)
 

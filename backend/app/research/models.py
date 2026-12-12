@@ -1,8 +1,8 @@
 from typing import Literal, TypeAlias
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
-from app.analytics.award_state import Vitality
+from app.analytics.award_state import LEGACY_ACTIVITY_LIMIT, Vitality
 from app.analytics.software_track import SoftwareTrack
 from app.schemas import Region, WireModel
 
@@ -38,6 +38,10 @@ class Observation(WireModel):
     latest_commit_at: str = ""
     latest_release_at: str = ""
     commit_count_30d: int | None = Field(default=None, ge=0, alias="commitCount30d")
+    active_weeks_90d: int | None = Field(default=None, ge=0, le=13, alias="activeWeeks90d")
+    commit_week_latest_at: list[str] = Field(default_factory=list)
+    recent_commit_evidence: list[str] = Field(default_factory=list)
+    activity_limits: list[str] = Field(default_factory=list)
     license: str = ""
 
 
@@ -48,12 +52,30 @@ class InvestorSignals(WireModel):
     observation: Literal["none", "baseline", "history"] = "none"
     observed_at: str = ""
     latest_commit_at: str = ""
+    latest_release_at: str = ""
     latest_activity_at: str = ""
     vitality: Vitality = "no_public_repo_found"
     license: str = ""
     license_review: Literal["unknown", "permissive", "copyleft", "restricted", "review"] = "unknown"
     evidence_count: int = 0
     commit_count_30d: int | None = Field(default=None, alias="commitCount30d")
+
+    active_weeks_90d: int | None = Field(default=None, alias="activeWeeks90d")
+    recent_commit_evidence: list[str] = Field(default_factory=list)
+    activity_limits: list[str] = Field(default_factory=list)
+
+    post_award_weeks_90d: int | None = Field(default=None, alias="postAwardWeeks90d")
+
+    @model_validator(mode="after")
+    def require_commit_coverage(self) -> "InvestorSignals":
+        counts = (self.commit_count_30d, self.active_weeks_90d, self.post_award_weeks_90d)
+        if not self.recent_commit_evidence and any(value is not None for value in counts):
+            self.commit_count_30d = None
+            self.active_weeks_90d = None
+            self.post_award_weeks_90d = None
+            if LEGACY_ACTIVITY_LIMIT not in self.activity_limits:
+                self.activity_limits.append(LEGACY_ACTIVITY_LIMIT)
+        return self
 
     @field_validator("vitality", mode="before")
     @classmethod
@@ -73,6 +95,8 @@ class ResearchItem(WireModel):
     description: str = ""
     published_at: str = ""
     publisher: str = ""
+    reported_competition_result: str = ""
+    repository_latest_commit_at: str = ""
     award_date: str = ""
     software_track: SoftwareTrack = "unknown"
     event: str = ""
@@ -87,10 +111,21 @@ class ResearchItem(WireModel):
     enriched_at: str = ""
 
 
+class FeedSourceState(WireModel):
+    url: str
+    final_url: str = ""
+    status: str
+    http_status: int | None = None
+    elapsed_ms: int = 0
+    articles: int = 0
+    detail: str = ""
+
+
 class SourceState(WireModel):
     status: str
     updated_at: str = ""
     detail: str = ""
+    feeds: list[FeedSourceState] = Field(default_factory=list)
 
 
 class ResearchSources(WireModel):
@@ -99,6 +134,8 @@ class ResearchSources(WireModel):
     public_feeds: SourceState
     wechat_public: SourceState
     wechat_exporter: SourceState
+    open_competitions: SourceState = Field(default_factory=lambda: SourceState(status="pending"))
+    award_repositories: SourceState = Field(default_factory=lambda: SourceState(status="pending"))
 
 
 class ResearchResponse(WireModel):

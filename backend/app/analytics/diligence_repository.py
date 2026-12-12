@@ -4,24 +4,35 @@ import base64
 import binascii
 import json
 import re
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import timedelta
 from pathlib import PurePosixPath
 from urllib.parse import quote, urlsplit
 
+from app.analytics.award_state import COMMIT_OBSERVATION_FAILED, RELEASE_OBSERVATION_FAILED
 from app.analytics.diligence_models import DiligenceFacts, DiligenceReport, DiligenceSignal, PublicLink, TeamEvidence
 from app.analytics.diligence_sources import EvidenceReader
 from app.connectors.common import query_url, valid_link
 from app.connectors.global_sources.github_connector import site_repo_details
 from app.fetching import FetchError
 from app.provenance_gate import iso_utc, repo_identity
+from app.research.activity import (
+    COMMIT_PAGE_SIZE, INVALID_RELEASE, ROLLING_PERIOD, UNSUPPORTED_COVERAGE,
+    commit_count_30d, has_next_page, latest_commit_by_week, observed_release_dates, parse_commit_page, same_endpoint,
+)
 from app.research.signals import license_review, timestamp
 from app.search.papers import field_list, field_object, field_text
 
 MANIFESTS = {"requirements.txt", "pyproject.toml", "package.json", "Cargo.toml", "go.mod"}
-CODE_SUFFIXES = {".py", ".go", ".rs", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".cs", ".java", ".kt", ".swift",
-                 ".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".rb", ".php", ".sh", ".ps1", ".cu", ".scala"}
+SOURCE_FAMILIES = {
+    ".py": "Python", ".js": "JavaScript", ".jsx": "JavaScript", ".ts": "TypeScript", ".tsx": "TypeScript",
+    ".c": "C", ".h": "C/C++ 头文件", ".hpp": "C++", ".cc": "C++", ".cxx": "C++", ".cpp": "C++",
+    ".vue": "Vue", ".svelte": "Svelte", ".go": "Go", ".rs": "Rust", ".cs": "C#", ".java": "Java",
+    ".kt": "Kotlin", ".swift": "Swift", ".rb": "Ruby", ".php": "PHP", ".sh": "Shell", ".ps1": "PowerShell",
+    ".cu": "CUDA", ".scala": "Scala",
+}
+CODE_SUFFIXES = set(SOURCE_FAMILIES)
 TEST_PATHS = {"test", "tests", "__tests__", "spec", "specs"}
 CORE_PATHS = {"core", "engine", "kernel", "runtime", "compiler", "parser", "indexer", "scheduler", "storage", "database", "db"}
 DATA_PATHS = {"dataset", "datasets", "eval", "evals", "evaluation", "pipeline", "pipelines", "benchmark", "benchmarks"}
@@ -129,6 +140,16 @@ def tree_signals(paths: list[str], complete: bool, dependencies: set[str], tree_
         DiligenceSignal(label="部署与 CI", value=", ".join(deploy[:5]) or "未在当前目录树中观察到",
                         detail="列出公开目录中的部署配置路径。", evidence=[tree_hash]),
     ]
+    if code:
+        by_language = Counter(SOURCE_FAMILIES[path.suffix.casefold()] for path in code)
+        top = by_language.most_common(3)
+        other = len(code) - sum(count for _, count in top)
+        if other:
+            top.append(("其他", other))
+        mix = " · ".join(f"{language} {count / len(code):.0%}" for language, count in top)
+        signals.append(DiligenceSignal(label="技术栈构成", value=mix,
+                                       detail=f"按{label}内 {len(code)} 个源码文件的扩展名计数。",
+                                       evidence=[tree_hash]))
     if manifest_hashes:
         names = sorted(dependencies & MODEL_LIBRARIES)
         signals.append(DiligenceSignal(label="模型 SDK 清单", value=", ".join(names) or "已读清单未声明常见模型 SDK",
@@ -215,11 +236,11 @@ def scan_repository(report: DiligenceReport, reader: EvidenceReader, identity: t
                                               detail="以许可证原文继续核对适用条件。", evidence=[meta.sha256]))
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        commits_future = pool.submit(reader.optional_json, query_url(base + "/commits", per_page=100), "默认分支近期公开提交")
+        commits_future = pool.submit(reader.optional_json, query_url(base + "/commits", per_page=COMMIT_PAGE_SIZE), "默认分支近期公开提交")
         releases_future = pool.submit(reader.optional_json, query_url(base + "/releases", per_page=15), "公开 Release 列表")
         contributors_future = pool.submit(reader.optional_json, query_url(base + "/contributors", per_page=30), "公开贡献者列表")
         owner_task = pool.submit(profile, reader, api, owner, "仓库所有者", meta.sha256, f"https://{provider}/{owner}", report.url)
-        commits_data, commits, _ = commits_future.result()
+        commits_data, commits, commits_doc = commits_future.result()
         ordered = [row for row in field_list(commits_data) if isinstance(row, dict)]
         head = field_text(ordered[0].get("sha")) if ordered else ""
         if not re.fullmatch(r"[a-f0-9]{40,64}", head or ""):
@@ -232,7 +253,7 @@ def scan_repository(report: DiligenceReport, reader: EvidenceReader, identity: t
                                 "递归 Git 目录树") if tree_ref else None
         readme_url = query_url(base + "/readme", ref=ref) if ref else base + "/readme"
         readme_task = pool.submit(file_snapshot, reader, readme_url, "README 文件")
-        release_data, releases, _ = releases_future.result()
+        release_data, releases, releases_doc = releases_future.result()
         contributors_data, contributors, _ = contributors_future.result()
         team = [owner_task.result()]
         contributors_rows = [row for row in field_list(contributors_data) if isinstance(row, dict)]
@@ -290,32 +311,51 @@ def scan_repository(report: DiligenceReport, reader: EvidenceReader, identity: t
             report.team.append(TeamEvidence(name=report.title, role="项目公开联系渠道", public_links=contacts[:8],
                                             evidence_sha256=readme_proof.sha256))
     now = timestamp(report.captured_at)
-    if commits and isinstance(commits_data, list) and now:
-        minutes = []
-        for row in ordered:
-            committer = field_object(field_object(row.get("commit")).get("committer"))
-            if (stamp := timestamp(field_text(committer.get("date")))) and stamp <= now:
-                minutes.append(stamp)
-        if minutes:
-            facts.latest_commit_at = iso_utc(max(minutes))
-        if len(ordered) == len(minutes) == len(commits_data) and len(ordered) < 100:
-            facts.commits_30d = sum(value >= now - timedelta(days=30) for value in minutes)
-        buckets = [sum(now - timedelta(days=7 * (i + 1)) <= stamp < now - timedelta(days=7 * i)
-                       for stamp in minutes) for i in range(4)]
-        report.signals.append(DiligenceSignal(label="默认分支近四周提交样本", value=" / ".join(map(str, buckets)),
-                                              detail="由近到远排列，每列七天。样本上限 100 次。", evidence=[commits.sha256]))
-    if releases and isinstance(release_data, list):
-        valid_releases = [item for item in release_data if isinstance(item, dict) and item.get("draft") is not True
-                          and field_text(item.get("tag_name")) and timestamp(field_text(item.get("published_at")))]
-        valid_releases.sort(key=lambda row: timestamp(field_text(row.get("published_at"))), reverse=True)
-        facts.releases = [field_text(row.get("tag_name")) for row in valid_releases]
-        facts.latest_release = facts.releases[0] if facts.releases else ""
-        if valid_releases:
-            marker = valid_releases[0].get("prerelease")
+    facts.activity_observed_at = report.captured_at if now else ""
+    if not now:
+        facts.activity_limits.append("观测时刻缺少有效时区")
+    elif commits and commits_doc:
+        page = parse_commit_page(commits_doc, commits_data, endpoint=base + "/commits", now=now)
+        if page.dates:
+            facts.latest_commit_at = iso_utc(max(page.dates))
+            report.signals.append(DiligenceSignal(label="默认分支最近观测提交", value=facts.latest_commit_at,
+                                                  detail=ROLLING_PERIOD, evidence=[commits.sha256]))
+        if page.limits:
+            facts.activity_limits.extend(page.limits)
+        elif provider == "github.com":
+            facts.commits_30d = commit_count_30d(page.dates, now)
+            facts.active_weeks_90d = len(latest_commit_by_week(page.dates, now))
+            facts.recent_commit_evidence.append(commits.sha256)
+            for label, value in (("默认分支近 30 日提交", facts.commits_30d),
+                                 ("默认分支近 90 日有提交的周数", facts.active_weeks_90d)):
+                report.signals.append(DiligenceSignal(label=label, value=str(value), detail=ROLLING_PERIOD,
+                                                      evidence=[commits.sha256]))
+        else:
+            facts.activity_limits.append(UNSUPPORTED_COVERAGE)
+    else:
+        facts.activity_limits.append(COMMIT_OBSERVATION_FAILED)
+    if now and releases and releases_doc and same_endpoint(releases_doc, base + "/releases"):
+        dated_releases, valid = observed_release_dates(release_data, now)
+        if not valid:
+            facts.activity_limits.append(INVALID_RELEASE)
+        if isinstance(release_data, list) and (len(release_data) >= 15 or has_next_page(releases_doc)):
+            facts.activity_limits.append("公开发版仅覆盖当前分页")
+        tagged = [(stamp, row) for stamp, row in dated_releases if field_text(row.get("tag_name"))]
+        tagged.sort(key=lambda pair: pair[0], reverse=True)
+        if dated_releases:
+            facts.latest_release_at = iso_utc(max(stamp for stamp, _ in dated_releases))
+        if isinstance(release_data, list):
+            facts.releases = [field_text(row.get("tag_name")) for _, row in tagged]
+        if tagged:
+            _, newest = tagged[0]
+            facts.latest_release = field_text(newest.get("tag_name"))
+            marker = newest.get("prerelease")
             facts.latest_release_kind = "prerelease" if marker is True else "release" if marker is False else ""
-        release_label = f"{facts.latest_release} · 预发布" if facts.latest_release_kind == "prerelease" else facts.latest_release
-        report.signals.append(DiligenceSignal(label="公开发布", value=release_label or "响应中无公开发布",
-                                              detail="按发布时刻选取最近一项，基于最多 15 条记录。", evidence=[releases.sha256]))
+        label = f"{facts.latest_release} · 预发布" if facts.latest_release_kind == "prerelease" else facts.latest_release
+        report.signals.append(DiligenceSignal(label="公开发布", value=label or facts.latest_release_at or "未观测到有效发版",
+                                              detail="按当前采集页的有效发布时间排序。", evidence=[releases.sha256]))
+    else:
+        facts.activity_limits.append(RELEASE_OBSERVATION_FAILED)
     totals = [row.get("contributions") for row in contributors_rows]
     if contributors and totals and all(type(value) is int and value > 0 for value in totals):
         share = round(max(totals) / sum(totals) * 100, 1)
@@ -337,7 +377,9 @@ def repository_page(report: DiligenceReport, reader: EvidenceReader, identity: t
     report.url = url
     report.title = identity[2]
     report.description = site.summary
-    report.facts = DiligenceFacts(owner=identity[1], latest_commit_at=site.telemetry.last_commit_iso)
+    report.facts = DiligenceFacts(owner=identity[1], latest_commit_at=site.telemetry.last_commit_iso,
+                                   activity_observed_at=report.captured_at,
+                                   activity_limits=[COMMIT_OBSERVATION_FAILED, RELEASE_OBSERVATION_FAILED])
     report.signals.append(DiligenceSignal(label="公开仓库", value="/".join(identity[1:]),
                                           detail="仓库网页已验证，仓库 API 未返回可核验数据。", evidence=[proof.sha256]))
     soup = BeautifulSoup(document.body, "html.parser", from_encoding=document.encoding)
@@ -383,7 +425,8 @@ def gitee_text_page(report: DiligenceReport, reader: EvidenceReader, document, i
     stars = int(star_text.replace(",", "")) if re.fullmatch(r"(?:[0-9]{1,18}|[0-9]{1,3}(?:,[0-9]{3}){1,5})", star_text) else None
     report.facts = DiligenceFacts(
         owner=identity[1], license=lic, license_review=license_review(lic),
-        homepage=valid_link(field("Homepage")), stars=stars,
+        homepage=valid_link(field("Homepage")), stars=stars, activity_observed_at=report.captured_at,
+        activity_limits=[COMMIT_OBSERVATION_FAILED, RELEASE_OBSERVATION_FAILED],
     )
     report.signals.append(DiligenceSignal(
         label="公开仓库", value="/".join(identity[1:]), detail="Gitee 公开文本页已核验。目录树和提交记录需要 API 证据。",

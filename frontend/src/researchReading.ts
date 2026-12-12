@@ -8,15 +8,28 @@ export const researchStatusLabels: Record<ResearchStatus, string> = {
 };
 
 export const vitalityLabels: Record<ResearchVitality, string> = {
-  confirmed_post_award_active: "确认赛后活跃",
-  pre_award_only_stalled: "仅赛前提交 / 赛后停更",
+  recent_post_award_maintenance: "赛后近期有多周提交",
+  confirmed_post_award_active: "赛后曾有开发记录",
+  pre_award_only_stalled: "仅观测到赛前或获奖时活动",
+  same_day_timing_unknown: "活动与获奖同日 · 先后未知",
   recent_activity_award_date_unknown: "近期有提交 · 缺获奖基准日",
   no_public_repo_found: "未找到公开仓库",
   insufficient_evidence: "证据不足 / 待人工核实"
 };
 
-export function vitalityLabel(value?: ResearchVitality): string {
-  return value && vitalityLabels[value] || vitalityLabels.insufficient_evidence;
+const englishVitalityLabels: Record<ResearchVitality, string> = {
+  recent_post_award_maintenance: "Recent post-award commits across multiple weeks",
+  confirmed_post_award_active: "Recorded development after the award",
+  pre_award_only_stalled: "Observed activity on or before the award time",
+  same_day_timing_unknown: "Same-day activity · order unknown",
+  recent_activity_award_date_unknown: "Recent commits · award date unverified",
+  no_public_repo_found: "No public repository found",
+  insufficient_evidence: "Insufficient evidence · manual verification required"
+};
+
+export function vitalityLabel(value?: ResearchVitality, english = false): string {
+  const labels = english ? englishVitalityLabels : vitalityLabels;
+  return value && labels[value] || labels.insufficient_evidence;
 }
 
 export const licenseLabels: Record<LicenseReview, string> = {
@@ -41,13 +54,24 @@ export const researchDefaultFilters: ResearchFilters = {
   status: "all", region: "all", capturedWithinDays: 0, vitality: "all", licenseReview: "all", minEvidence: 0
 };
 
+// The lead status covers both articles and public repository submissions.
+// A repository mentioned by an article is not itself the subject of the card.
+export function isResearchArticle(item: ResearchItem): boolean {
+  if (item.status !== "lead" || item.projectId) return false;
+  if (item.evidence.some(proof => proof.kind === "feed")) return true;
+  return !item.reportedCompetitionResult && !item.repositoryLatestCommitAt &&
+    !(item.track && item.evidence.some(proof => proof.kind === "repository"));
+}
+
 export function filterResearch(items: ResearchItem[], filters: ResearchFilters, now = Date.now()): ResearchItem[] {
   const since = now - filters.capturedWithinDays * 24 * 60 * 60 * 1000;
+  const projectFilter = filters.vitality !== "all" || filters.licenseReview !== "all";
   return items.filter(item => (
     (filters.showAllDisciplines || item.softwareTrack !== "other") &&
     (filters.status === "all" || item.status === filters.status) &&
     (filters.region === "all" || item.region === filters.region) &&
     (!filters.capturedWithinDays || Date.parse(item.capturedAt) >= since) &&
+    (!projectFilter || !isResearchArticle(item)) &&
     (filters.vitality === "all" || item.signals.vitality === filters.vitality) &&
     (filters.licenseReview === "all" || item.signals.licenseReview === filters.licenseReview) &&
     item.signals.evidenceCount >= filters.minEvidence

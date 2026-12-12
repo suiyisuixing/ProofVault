@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from app.build_identity import current_build_id
 from app.config import SettingsStore, get_data_dir
 from app.db.database import Database
 from app.db.repository import Repository
@@ -43,10 +44,15 @@ def create_app(
     web_dir: str | Path | None = None,
     app_bundle: str | Path | None = None,
     parent_pid: int | None = None,
+    offline: bool = False,
 ) -> FastAPI:
     configured_bundle = app_bundle or os.environ.get("PROOFVAULT_APP_BUNDLE")
     bundle = Path(configured_bundle).expanduser() if configured_bundle else None
     version, release_channel = current_release(bundle)
+    if offline:
+        offline_transport = httpx.MockTransport(lambda _: httpx.Response(503))
+        outbound_transport = outbound_transport if outbound_transport is not None else offline_transport
+        model_transport = model_transport if model_transport is not None else offline_transport
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -56,7 +62,8 @@ def create_app(
         application.state.settings_store = SettingsStore(data_dir)
         repository = Repository(db, SnapshotStore(data_dir), clock=schedule_clock, settings=application.state.settings_store)
         repository.fail_interrupted_jobs()
-        repository.obsidian.auto_sync(repository.archives.dirty())
+        if not offline:
+            repository.obsidian.auto_sync(repository.archives.dirty())
         application.state.repository = repository
         application.state.live_search = live_search = LiveSearch(repository, outbound_transport)
         application.state.outbound_transport = outbound_transport
@@ -72,13 +79,13 @@ def create_app(
             application.state.settings_store, version, release_channel=release_channel, app_bundle=bundle, parent_pid=parent_pid,
             transport=outbound_transport, clock=schedule_clock,
         )
-        if seed_default_schedules:
+        if seed_default_schedules and not offline:
             repository.seed_default_schedules(DEFAULT_RULES)
         application.state.scheduler = scheduler = RadarScheduler(
             repository, collector, clock=schedule_clock, leaderboard=board_service, updater=update_service,
             research=research_service, workspace=workspace_service,
         )
-        if enable_scheduler:
+        if enable_scheduler and not offline:
             await scheduler.start()
             workspace_service.batches.resume_incomplete()
         try:
@@ -90,6 +97,8 @@ def create_app(
             await scheduler.stop()
 
     application = FastAPI(title="ProofVault", version=version, lifespan=lifespan)
+    application.state.build_id = current_build_id()
+    application.state.offline = offline
     application.add_middleware(
         CORSMiddleware, allow_origin_regex=DEV_ORIGIN.pattern, allow_methods=["*"], allow_headers=["*"]
     )

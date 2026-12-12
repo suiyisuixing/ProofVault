@@ -67,13 +67,18 @@ class ArchiveScope:
     project_ids: frozenset[str] = frozenset()
     early_research: bool = False
     documentation_repos: RepositorySet = frozenset()
+    software_only: bool = False
 
     @property
     def filtered(self) -> bool:
         return (self.section != "all" or self.region != "all" or bool(self.project_ids) or self.early_research
+                or self.software_only
                 or (self.sections is not None and not set(DEFAULT_SECTIONS).issubset(self.sections)))
 
     def matches(self, record: IntelligenceRecord) -> bool:
+        # The reader hides only known non-software items. Unknown tracks remain reviewable.
+        if self.software_only and record.software_track == "other":
+            return False
         if self.early_research and project_category(record, self.documentation_repos) != "early":
             return False
         if self.region != "all" and self.region != record.region:
@@ -329,9 +334,8 @@ class Archives:
 
     def get(self, day: str, section: ContentSection = "all", *, region: RegionScope = "all",
             sections: tuple[ConcreteSection, ...] | None = None, strict: bool = False,
-            early_research: bool = False) -> DailyDetail | None:
-        scope = ArchiveScope(section, region, sections, early_research=early_research)
-        custom = ArchiveScope("all", region, sections if section == "all" else None, early_research=early_research).filtered
+            early_research: bool = False, software_only: bool = False) -> DailyDetail | None:
+        scope = ArchiveScope(section, region, sections, early_research=early_research, software_only=software_only)
         if not self.sync(day, section=section, strict=strict):
             return None
         relative = self.relative_path(day, section)
@@ -344,18 +348,25 @@ class Archives:
                 return None
             audit_rows = self.audit.run_rows(db, day)
             audits = self.relevant_audits([self.audit._detail(db, row) for row in audit_rows],
-                                         batches, filtered=custom or section != "all")
+                                         batches, filtered=scope.filtered)
             markdown = redactor.text(render_day(
                 day, records, audits, language=config.output_language, opened=config.audit_default_expanded,
                 section=section, evidence_records=[record for batch in batches for record in batch.records],
             ))
             runs = [entry.summary for entry in audits]
+            # Watch membership is live metadata. Never serialize notes into a dated archive.
+            project_ids = sorted(record.id for record in records)
+            watched_ids = [row[0] for row in db.execute(
+                """SELECT id FROM workspace_entries
+                   WHERE watched=1 AND id IN (SELECT value FROM json_each(?)) ORDER BY id""",
+                (json.dumps(project_ids),),
+            )]
         articles = [make_article(record, config.output_language, scope.documentation_repos) for record in records]
         languages = {record.output_language or config.output_language for record in records}
         return DailyDetail(
             date=day, md_path=relative.as_posix(),
             updated_at=max(run.finished_at or run.started_at for run in runs),
-            project_count=len(records), run_count=len(runs), project_ids=sorted(record.id for record in records),
+            project_count=len(records), run_count=len(runs), project_ids=project_ids, watched_project_ids=watched_ids,
             markdown=markdown, articles=[type(card).model_validate(redactor.data(card.model_dump())) for card in articles],
             runs=runs, archive_language=next(iter(languages)) if len(languages) == 1 else "original",
             archive_sections=[key for key in DEFAULT_SECTIONS if any(record.section == key for record in records)],
