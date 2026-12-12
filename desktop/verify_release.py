@@ -22,7 +22,7 @@ from zipfile import ZipFile
 from ds_store import DSStore
 
 PROJECT = Path(__file__).resolve().parents[1]
-VERSION = os.environ.get("PROOFVAULT_VERSION") or "1.2.1"
+VERSION = os.environ.get("PROOFVAULT_VERSION") or "1.2.2"
 TRIAL = VERSION == "0.1"
 APP_ONLY = os.environ.get("PROOFVAULT_BUILD_APP_ONLY") == "1"
 DEFAULT_RELEASE = PROJECT / "release"

@@ -114,8 +114,7 @@ def browser_flow(base: str, evidence: Path | None, executable: Path | None, args
         assert entry["title"] == TOOL and not entry["watching"]
         page.goto(base)
         nav = page.get_by_role("navigation", name="主导航", exact=True)
-        expect(nav.locator("button[aria-current='page']")).to_have_text("项目与名单尽调")
-        nav.get_by_role("button", name="线索发现流", exact=True).click()
+        expect(nav.get_by_role("button")).to_have_text(["线索发现流", "项目与名单尽调", "盯盘与异动"])
         discovery = page.get_by_role("navigation", name="线索发现视图", exact=True)
         expect(discovery.get_by_role("button")).to_have_text(["每日内容", "全网与库内搜索", "GitHub 实时排行榜"])
         expect(discovery.locator("button[aria-pressed='true']")).to_have_text("每日内容")
@@ -124,6 +123,11 @@ def browser_flow(base: str, evidence: Path | None, executable: Path | None, args
         cards = page.locator("main article")
         expect(page.get_by_role("heading", name=re.compile(LATEST + r".*每日内容"))).to_be_visible()
         expect(cards.first).to_contain_text(NEW_TOOL)
+        for width in (320, 375):
+            page.set_viewport_size({"width": width, "height": 812})
+            for button in nav.get_by_role("button").all():
+                expect(button).to_be_in_viewport(ratio=0.99)
+        page.set_viewport_size({"width": 1440, "height": 1050})
 
         page.get_by_role("button", name=re.compile(EARLIER)).click()
         daily_heading = page.get_by_role("heading", name=re.compile(EARLIER + r".*每日内容"))
@@ -167,6 +171,9 @@ def browser_flow(base: str, evidence: Path | None, executable: Path | None, args
         expect(pool.get_by_role("button")).to_have_count(2)
         expect(pool.locator("button[aria-pressed='true']")).to_contain_text(TOOL)
         expect(page.get_by_role("heading", name=TOOL, exact=True)).to_be_visible()
+        nav.get_by_role("button", name="线索发现流", exact=True).click()
+        expect(daily_heading).to_be_visible()
+        expect(cards.first).to_contain_text(TOOL)
         assert not errors, errors
         assert not external, external
         browser.close()

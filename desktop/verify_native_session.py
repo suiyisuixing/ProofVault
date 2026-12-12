@@ -96,7 +96,7 @@ def evidence(log, assets, preferences):
     # Swift 的 waitForHealth 在创建 WKWebView 之前完成。React 的 refreshFromBackend
     # 在第二次 health 成功后才设置 __PROOFVAULT_APP_READY__ 并请求五个首屏接口。
     requests = GET_OK.findall(log)
-    required = {API + key for key in ("projects", "schedules", "settings", "updater/status", "workspace/examples")}
+    required = {API + key for key in ("projects", "schedules", "settings", "updater/status", "archives/daily")}
     if "/?desktop=1" not in requests:
         return "WKWebView 桌面入口"
     entry = requests.index("/?desktop=1")
@@ -118,8 +118,8 @@ def evidence(log, assets, preferences):
         isinstance(prefs.get(k), str) and prefs[k] for k in ("pv_theme", "pv_layout_v3")
     ):
         return "主题及布局偏好"
-    if prefs["pv_layout_v3"] != "diligence":
-        return "启动页未进入项目与名单穿透尽调"
+    if prefs["pv_layout_v3"] != "daily":
+        return "启动页未进入线索发现流"
     return None
 
 
@@ -237,7 +237,7 @@ def main():
             if launch == previous:
                 raise Failure("两轮启动标识重复，无法确认独立启动。")
             previous = launch
-            print(f"第 {index} 轮通过。桌面页、JS/CSS、前端 health、5 个首屏 API、"
+            print(f"第 {index} 轮通过。桌面页、JS/CSS、前端 health、每日归档等 5 个首屏 API、"
                   f"Swift 偏好桥、独立空库健康检查及进程组退出均已确认。启动标识 {str(launch)[:8]}。")
     print("两轮冷启动验收通过。此结果不覆盖实际绘制、保存对话框、正常菜单退出或应用更新。")
 

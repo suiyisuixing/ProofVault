@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from app.archives.rendering import render_markdown
+from app.archives.rendering import make_article, render_markdown
 from app.audit.models import AiAudit
 from app.config import Settings
 from app.editorial import rule_article, supported_editorial
@@ -146,3 +146,35 @@ def test_markdown_preserves_prose_symbols_and_audit_evidence_without_active_tags
     assert not any(symbol in markdown for symbol in (
         "&amp;", "&gt;", r"\_", "<img", "<script", "<iframe", "javascript:", "<ul>", "<li>", "<p>", "<blockquote>",
     ))
+
+
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_feed_uses_api_description_and_preserves_evidence(language):
+    record = repository_record()
+    source = json.dumps({"full_name": "org/repo", "description": QUOTE})
+    record.sources[0].quote = source
+    title, body = rule_article(record, language)
+    assert QUOTE in body and "full_name" not in body
+    saved = record.model_copy(update={
+        "editorial_title": title, "editorial_body": f"来源原文写道“{source}”", "editorial_origin": "public_source",
+    })
+    card = make_article(saved, language)
+    assert QUOTE in card.paragraphs[-1] and "full_name" not in card.paragraphs[-1]
+    assert card.sources[0].quote == source and source in saved.editorial_body
+    saved.editorial_origin = "model_summary"
+    saved.editorial_body = "Previously reviewed text."
+    assert make_article(saved, language).paragraphs == ["Previously reviewed text."]
+
+
+@pytest.mark.parametrize("source", ['{"description":null}', '{"description":"unfinished', '{"description":{"key":"x"}}'])
+def test_no_raw_metadata_in_feed_when_no_excerpt(source):
+    record = repository_record()
+    record.sources[0].quote = source
+    _, body = rule_article(record, "zh")
+    assert "description" not in body and "Apache-2.0" in body
+
+
+def test_feed_ends_a_long_excerpt_at_a_sentence_boundary():
+    record = repository_record()
+    record.sources[0].quote = QUOTE + " " + "long " * 120
+    assert rule_article(record, "en")[1].endswith(QUOTE + "…”")

@@ -49,6 +49,8 @@ def browser_checks(base: str) -> None:
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(base)
         nav = page.get_by_role("navigation", name="主导航", exact=True)
+        expect(nav.locator("button[aria-current='page']")).to_have_text("线索发现流")
+        nav.get_by_role("button", name="项目与名单尽调", exact=True).click()
         expect(nav.locator("button[aria-current='page']")).to_have_text("项目与名单尽调")
         expect(page.get_by_role("heading", name="项目与名单穿透尽调")).to_be_visible()
         card = page.locator("article").filter(has=page.get_by_role("heading", name="Project Blackbox"))

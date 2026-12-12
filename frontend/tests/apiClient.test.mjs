@@ -297,31 +297,33 @@ test("daily reading filters keep both historical regions independent of the next
   assert.equal(settings.defaultRegionScope, "cn");
 });
 
-test("primary navigation starts on diligence with monitoring and discovery one click away", async t => {
+test("primary navigation starts on discovery with diligence and monitoring one click away", async t => {
   const { App } = await vite.ssrLoadModule("/src/App.tsx");
   stubGlobal(t, "localStorage", { getItem: () => null });
   const html = renderToStaticMarkup(createElement(App));
   const nav = html.match(/<nav aria-label="主导航"[^>]*>(.*?)<\/nav>/s)?.[1] ?? "";
   assert.equal((nav.match(/<button /g) ?? []).length, 3);
-  assert.match(nav, /aria-current="page".*项目与名单尽调.*盯盘与异动.*线索发现流/s);
+  assert.match(nav, /aria-current="page".*线索发现流.*项目与名单尽调.*盯盘与异动/s);
+  assert.equal((nav.match(/aria-current="page"/g) ?? []).length, 1);
   assert.doesNotMatch(nav, /论文迭代|比赛获奖|GitHub 开源|手工补录|Obsidian|更多/);
   const header = html.match(/<header [^>]*executive-header[^>]*>(.*?)<\/header>/s)?.[1] ?? "";
   assert.match(header, /全局快速尽调.*role="status".*设置与信源状态/s);
   assert.doesNotMatch(header, /deepseek-chat|本地引擎就绪|实时库|https?:\/\//);
-  assert.match(html, /项目与名单穿透尽调.*单项目尽调.*获奖名单批量尽调/s);
-  assert.doesNotMatch(html, /线索发现视图|本地记录暂时不可读取/);
+  assert.match(html, /线索发现视图.*每日内容.*全网与库内搜索.*GitHub 实时排行榜.*每日内容分类/s);
+  assert.doesNotMatch(html, /项目与名单穿透尽调|本地记录暂时不可读取/);
   assert.doesNotMatch(html, /预览 7 条样本/);
 });
 
-test("legacy pages and section filters cannot displace the diligence home", async t => {
+test("legacy pages and section filters cannot displace the daily feed", async t => {
   const { App } = await vite.ssrLoadModule("/src/App.tsx");
   let previous = "";
   stubGlobal(t, "localStorage", { getItem: key => key === "pv_layout_v3" ? previous : key === "pv_layout_v2" ? "papers" : null });
   for (previous of ["daily", "diligence", "ledger", "leaderboard", "folio", "audit", "unknown"]) {
     const html = renderToStaticMarkup(createElement(App));
-    assert.match(html, /aria-current="page"[^>]*>.*?项目与名单尽调<\/button>/s);
-    assert.match(html, /aria-pressed="true"[^>]*>单项目尽调/);
-    assert.doesNotMatch(html, /线索发现视图|盯盘池暂无项目/);
+    assert.match(html, /aria-current="page"[^>]*>.*?线索发现流<\/button>/s);
+    assert.match(html, /aria-pressed="true"[^>]*>每日内容<\/button>/);
+    assert.match(html, /aria-pressed="true"[^>]*>全部内容 /);
+    assert.doesNotMatch(html, /项目与名单穿透尽调|盯盘池暂无项目/);
   }
 });
 
@@ -624,8 +626,8 @@ test("daily early-research filter keeps only evaluated early candidates and Wind
   stubGlobal(t, "window", { location: { search: "?settings=api" } });
   const html = renderToStaticMarkup(createElement(App));
   assert.match(html, /API Key/);
-  assert.doesNotMatch(html, /线索发现视图/);
-  assert.match(html, /项目与名单穿透尽调.*单项目尽调.*获奖名单批量尽调/s);
+  assert.match(html, /线索发现视图.*每日内容分类/s);
+  assert.doesNotMatch(html, /项目与名单穿透尽调/);
 });
 
 test("public subscription settings distinguish restoring defaults from disabling all feeds", async t => {

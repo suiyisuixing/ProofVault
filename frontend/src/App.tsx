@@ -55,12 +55,12 @@ import { WorkspaceView } from "./components/WorkspaceView";
 import { DisciplineToggle } from "./components/ProjectEvidenceDates";
 import { initialSettingsTab } from "./workspaceReading";
 
-const START_LAYOUT = "diligence";
+const START_LAYOUT = "daily";
 
 const PRIMARY_NAV = [
-  { id: START_LAYOUT, label: "项目与名单尽调", icon: IconSearch },
-  { id: "folio", label: "盯盘与异动", icon: IconFolder },
-  { id: "daily", label: "线索发现流", icon: IconCalendar }
+  { id: START_LAYOUT, label: "线索发现流", icon: IconCalendar },
+  { id: "diligence", label: "项目与名单尽调", icon: IconSearch },
+  { id: "folio", label: "盯盘与异动", icon: IconFolder }
 ] as const;
 
 const DISCOVERY_NAV = [
@@ -81,7 +81,7 @@ export const App: React.FC = () => {
     return saved && THEME_OPTIONS.some(t => t.id === saved) ? saved : "daylight-archival";
   });
 
-  // An upgrade may leave the old feed or a filtered subpage in local storage.
+  // Start in discovery even when a previous build persisted another page.
   const [layout, setLayout] = useState<ViewLayout>(START_LAYOUT);
   const [dailySection, setDailySection] = useState<ContentSection>("all");
   const [readingDate, setReadingDate] = useState("");
@@ -130,7 +130,7 @@ export const App: React.FC = () => {
   const [modalTab, setModalTab] = useState<SettingsModalTab | null>(() =>
     initialSettingsTab(typeof window === "undefined" ? "" : window.location.search));
   const [healthIsTrial, setHealthIsTrial] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.2.1");
+  const [appVersion, setAppVersion] = useState("1.2.2");
   const [buildId, setBuildId] = useState<string>();
   const [schedules, setSchedules] = useState<ScheduleRule[]>([]);
   const [settings, setSettings] = useState<SystemSettingsView>(() => createDefaultSettings());
@@ -445,7 +445,7 @@ export const App: React.FC = () => {
         </div>
         <nav aria-label="主导航" className="executive-nav macos-no-drag">
           {PRIMARY_NAV.map(({ id, label, icon: Icon }) => {
-            const selected = layout === id || (id === "daily" && discoveryVisible);
+            const selected = id === START_LAYOUT ? discoveryVisible : layout === id;
             return (
               <button key={id} type="button" aria-current={selected ? "page" : undefined}
                 onClick={() => {
@@ -475,7 +475,7 @@ export const App: React.FC = () => {
           <span className="executive-connection" data-online={backendOnline && !localOnly} role="status">
             <i aria-hidden="true" />{connectionLabel}
           </span>
-          <button type="button" className="executive-button executive-settings" onClick={() => setModalTab("sources")}>
+          <button type="button" className="executive-button executive-settings" aria-label="设置与信源状态" onClick={() => setModalTab("sources")}>
             <IconSettings className="h-4 w-4" />
             <span>设置与信源状态</span>
           </button>
@@ -483,10 +483,10 @@ export const App: React.FC = () => {
       </header>
 
       {discoveryVisible && (
-        <nav aria-label="线索发现视图" className="flex shrink-0 flex-wrap gap-2 border-b border-[var(--pv-border)] px-4 py-2 text-sm sm:px-5">
+        <nav aria-label="线索发现视图" className="flex shrink-0 flex-wrap gap-1 border-b border-[var(--pv-border)] px-2 py-2 text-xs sm:gap-2 sm:px-5 sm:text-sm">
           {DISCOVERY_NAV.map(({ id, label }) => <button key={id} type="button" aria-pressed={layout === id}
             onClick={() => { if (id === "ledger") { setSearchSeed(""); setLedgerDetailOpen(false); } setLayout(id); }}
-            className={`rounded-lg px-3 py-1.5 font-semibold focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)] ${layout === id
+            className={`rounded-lg px-1.5 py-1.5 font-semibold focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)] sm:px-3 ${layout === id
               ? "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)]"
               : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"}`}>{label}</button>)}
         </nav>

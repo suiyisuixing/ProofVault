@@ -39,7 +39,16 @@ def make_article(record: IntelligenceRecord, default_language: OutputLanguage = 
     english = article_language(record, language) == "en"
     section = record.section
     paper, award, repo = record.paper, record.award, record.github
-    title, body = (record.editorial_title, record.editorial_body) if record.editorial_title and record.editorial_body else rule_article(record, language)
+    title, body = record.editorial_title, record.editorial_body
+    if not (title and body):
+        title, body = rule_article(record, language)
+    elif record.editorial_origin == "public_source" and record.sources:
+        # Reformat legacy rule-generated excerpts without rewriting archived evidence.
+        quote = record.sources[0].quote
+        if (quote.lstrip().startswith(("{", "[{")) and "“" in body) or (
+            len(quote) > 500 and body.endswith("”") and body.endswith(plain(quote)[:500] + "”")
+        ):
+            _, body = rule_article(record, language)
     highlights: list[str] = []
     metric_highlight_refs: dict[str, int] = {}
     links: dict[str, DailyArticleLink] = {}

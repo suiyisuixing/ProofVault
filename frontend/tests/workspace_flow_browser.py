@@ -94,16 +94,20 @@ def browser_flow(base: str, data: Path, evidence: Path | None, executable: Path 
         page.on("pageerror", lambda error: errors.append(str(error)))
         nav = page.get_by_role("navigation", name="主导航", exact=True)
 
-        def expect_diligence_home():
-            expect(nav.get_by_role("button")).to_have_text(["项目与名单尽调", "盯盘与异动", "线索发现流"])
+        def open_diligence_from_discovery():
+            expect(nav.get_by_role("button")).to_have_text(["线索发现流", "项目与名单尽调", "盯盘与异动"])
+            expect(nav.locator("button[aria-current='page']")).to_have_text("线索发现流")
+            discovery = page.get_by_role("navigation", name="线索发现视图", exact=True)
+            expect(discovery.locator("button[aria-pressed='true']")).to_have_text("每日内容")
+            page.wait_for_function("localStorage.getItem('pv_layout_v3') === 'daily'")
+            nav.get_by_role("button", name="项目与名单尽调", exact=True).click()
             expect(nav.locator("button[aria-current='page']")).to_have_text("项目与名单尽调")
             expect(page.get_by_role("heading", name="项目与名单穿透尽调")).to_be_visible()
             expect(page.get_by_role("button", name="单项目尽调")).to_have_attribute("aria-pressed", "true")
             expect(page.get_by_role("button", name="获奖名单批量尽调")).to_be_visible()
-            assert page.evaluate("localStorage.getItem('pv_layout_v3')") == "diligence"
 
         page.goto(base)
-        expect_diligence_home()
+        open_diligence_from_discovery()
         query = page.get_by_role("searchbox", name="项目名称或公开链接")
         start = page.get_by_role("button", name="开始尽调", exact=True)
         brief = page.get_by_role("button", name="导出调查简报 .html")
@@ -200,10 +204,11 @@ def browser_flow(base: str, data: Path, evidence: Path | None, executable: Path 
         expect(pause).to_be_visible()
         page.get_by_role("button", name="移出盯盘池", exact=True).click()
         expect(page.get_by_text(re.compile(r"盯盘池暂无项目"))).to_be_visible()
-        # Simulate an upgraded profile that last opened the watchlist.
-        page.evaluate("localStorage.setItem('pv_layout_v3', 'folio')")
-        page.goto(base)
-        expect_diligence_home()
+        # Both the previous default and a saved watchlist must reopen the daily feed.
+        for previous in ("diligence", "folio"):
+            page.evaluate("value => localStorage.setItem('pv_layout_v3', value)", previous)
+            page.reload()
+            open_diligence_from_discovery()
         assert not errors, errors
         browser.close()
 

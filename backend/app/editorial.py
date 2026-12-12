@@ -198,17 +198,39 @@ def rule_facts(record: IntelligenceRecord, english: bool) -> list[str]:
     return [plain(fact) for fact in facts]
 
 
+def source_excerpt(source: str) -> str:
+    """Keep API metadata in the evidence drawer, not in the reading view."""
+    if source.lstrip().startswith(("{", "[{")):
+        try:
+            payload = json.loads(source)
+        except (ValueError, RecursionError):
+            return ""
+        if not isinstance(payload, dict):
+            return ""
+        source = next((text for field in ("description", "summary", "abstract")
+                       if isinstance(text := payload.get(field), str) and text.strip()), "")
+    prose = plain(source_assertions(source))
+    if len(prose) <= 500:
+        return prose
+    prefix = prose[:500]
+    endings = list(re.finditer(r"[。！？]|[.!?](?=\s)", prefix))
+    if endings:
+        prefix = prefix[:endings[-1].end()]
+    elif prefix[-1].isascii() and prose[500].isalnum() and " " in prefix:
+        prefix = prefix.rsplit(" ", 1)[0]
+    return prefix.rstrip() + "…"
+
+
 def rule_article(record: IntelligenceRecord, language: OutputLanguage) -> tuple[str, str]:
     english = article_language(record, language) == "en"
     facts = rule_facts(record, english)
     name = plain(record.name)
     source = record.sources[0].quote if record.sources else record.summary
-    original = plain(source_assertions(source))
+    original = source_excerpt(source)
     if original:
-        original = (f"The original source states “{original[:500]}”" if english else
-                    f"来源原文写道“{original[:500]}”")
+        original = f"The original source states “{original}”" if english else f"来源原文写道“{original}”"
     separator = " " if english else ""
-    body = "\n\n".join(filter(None, (separator.join(facts), original[:800])))
+    body = "\n\n".join(filter(None, (separator.join(facts), original)))
     return name, body or name
 
 

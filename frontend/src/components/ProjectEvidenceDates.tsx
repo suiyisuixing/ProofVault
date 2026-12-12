@@ -49,8 +49,8 @@ export function ArticleEvidenceDates({ publishedAt, capturedAt }: { publishedAt?
 
 export function ProjectEvidenceDates({
   awardDate, eventDate, firstCapturedAt, latestActivityAt, latestCommitAt, latestReleaseAt,
-  activityObservedAt, commits30d, activeWeeks90d, activityLimits
-}: ProjectEvidenceFields) {
+  activityObservedAt, commits30d, activeWeeks90d, activityLimits, compact = false
+}: ProjectEvidenceFields & { compact?: boolean }) {
   const hasObservations = Boolean(latestCommitAt || latestReleaseAt || activityObservedAt || activityLimits?.length);
   const records = hasObservations
     ? [["最近提交观测", latestCommitAt, "activity"], ["最近发版观测", latestReleaseAt, "activity"]] as const
@@ -61,13 +61,13 @@ export function ProjectEvidenceDates({
         {([
           ["获奖/发布日", awardDate || eventDate, undefined], ...records,
           ["首次捕获日", firstCapturedAt, "capture"]
-        ] as const).map(([label, value, intent]) => <div key={label} className="inline-flex flex-wrap gap-x-1.5">
+        ] as const).filter(([, value]) => !compact || Boolean(value)).map(([label, value, intent]) => <div key={label} className="inline-flex flex-wrap gap-x-1.5">
           <dt>{label}</dt><dd className="font-medium text-[var(--pv-text)]"><BusinessDate value={value} intent={intent} /></dd>
         </div>)}
         {activityObservedAt && <div className="inline-flex flex-wrap gap-x-1.5">
           <dt>观测时刻</dt><dd title={exactBusinessTime(activityObservedAt)}>{exactBusinessTime(activityObservedAt) || activityObservedAt}</dd>
         </div>}
-        {(commits30d !== undefined || activeWeeks90d !== undefined) && hasObservations &&
+        {(commits30d != null || activeWeeks90d != null) && hasObservations &&
           ([[ "近 30 日提交", commits30d ], [ "近 90 日有提交的周数", activeWeeks90d ]] as const)
             .map(([label, value]) => <div key={label} className="inline-flex flex-wrap gap-x-1.5">
               <dt>{label}</dt><dd className="font-medium text-[var(--pv-text)]">{value ?? "待观测"}</dd>

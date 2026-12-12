@@ -26,3 +26,14 @@ test("decision dates preserve granularity and put seconds-only precision in the 
   }));
   assert.match(dates, /获奖\/发布日.*2025-09-10.*最近开发活动.*2025-09-12.*首次捕获日.*2025-09-11/);
 });
+
+test("feed dates omit unknown activity while reports retain it and measured zeros remain visible", async () => {
+  const { ArticleEvidenceDates, ProjectEvidenceDates } = await vite.ssrLoadModule("/src/components/ProjectEvidenceDates.tsx");
+  const render = (props) => renderToStaticMarkup(createElement(ProjectEvidenceDates, props));
+  assert.match(render({}), /最近开发活动.*待核验/);
+  assert.doesNotMatch(render({ compact: true, firstCapturedAt: "2025-01-01" }), /最近开发活动|待核验/);
+  assert.match(render({ compact: true, activityObservedAt: "2025-01-01", commits30d: 0 }), /近 30 日提交.*>0</);
+  const paper = renderToStaticMarkup(createElement(ArticleEvidenceDates, { publishedAt: "2025-01-01" }));
+  assert.match(paper, /发布日期.*2025-01-01/);
+  assert.doesNotMatch(paper, /获奖|开发活动/);
+});

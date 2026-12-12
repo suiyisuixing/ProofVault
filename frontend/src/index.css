@@ -174,7 +174,7 @@ a:focus-visible {
   -webkit-app-region: no-drag;
 }
 
-/* Project, watchlist and discovery share a single navigation and calm, evidence-led surfaces. */
+/* Discovery, diligence and watchlist share a single navigation. */
 :root,
 [data-theme="daylight-archival"] {
   --pv-bg: #f3f5f6;
@@ -222,7 +222,7 @@ a:focus-visible {
   font-size: .83rem;
   font-weight: 630;
 }
-.executive-nav button[aria-current="page"] { background: var(--pv-primary-soft); color: var(--pv-primary-soft-fg); }
+.executive-nav button[aria-current="page"] { background: var(--pv-primary); color: var(--pv-primary-fg); }
 .executive-nav button:hover:not([aria-current="page"]) { background: var(--pv-bg); }
 .executive-search {
   min-width: 7rem;
@@ -397,4 +397,11 @@ a:focus-visible {
   .executive-watchlist li > button { grid-template-columns: 1fr; }
   .executive-entry-form { flex-wrap: wrap; }
   .executive-entry-form input { flex-basis: 100%; }
+}
+@media (max-width: 480px) {
+  .executive-nav { gap: .2rem; }
+  .executive-nav button { flex: 1 0 auto; justify-content: center; padding-inline: .3rem; }
+  .executive-nav button svg, .executive-settings span { display: none; }
+  .executive-header-tools { gap: .4rem; }
+  .executive-settings { padding-inline: .55rem; }
 }

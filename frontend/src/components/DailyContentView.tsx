@@ -34,7 +34,7 @@ import {
 import { DAILY_SECTIONS, filterDailyItems, matchesReading, READING_REGIONS } from "../dailyReading";
 import { applyEarlyResearch } from "../workspaceReading";
 import { EarlyResearchToggle } from "./EarlyResearchToggle";
-import { BusinessDate, DisciplineToggle, ProjectEvidenceDates, ProjectVitality } from "./ProjectEvidenceDates";
+import { ArticleEvidenceDates, BusinessDate, DisciplineToggle, ProjectEvidenceDates, ProjectVitality } from "./ProjectEvidenceDates";
 import { AuditEvidenceDrawer, type AuditDrawerRequest } from "./AuditEvidenceDrawer";
 import { archiveAudit, businessLink, businessText, EvidenceBadge, evidenceCount, legacyMetricCount } from "./ExecutiveEvidence";
 
@@ -646,7 +646,10 @@ export const DailyContentView: React.FC<Props> = ({
                     </a> : businessText(card.title)}
                   </h3>
 
-                  <ProjectEvidenceDates {...card} />
+                  {card.section === "papers" && !card.latestActivityAt && !card.activityObservedAt
+                    && !card.latestCommitAt && !card.latestReleaseAt && !card.activityLimits?.length
+                    ? <ArticleEvidenceDates publishedAt={card.eventDate} capturedAt={card.firstCapturedAt} />
+                    : <ProjectEvidenceDates {...card} compact />}
 
                   {/* Clean Prose Paragraphs (Zero Raw Markdown Symbols) */}
                   <div className="space-y-2 text-sm leading-7 text-[var(--pv-text-secondary)]">

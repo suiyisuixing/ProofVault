@@ -137,7 +137,7 @@ export async function checkBackendHealth(): Promise<HealthStatus> {
       online: data.status === "ok",
       offline: data.offline === true,
       releaseChannel: data.releaseChannel === "trial" ? "trial" : "stable",
-      version: typeof data.version === "string" && data.version ? data.version : "1.2.1",
+      version: typeof data.version === "string" && data.version ? data.version : "1.2.2",
       buildId: typeof data.buildId === "string" && /^(source|bundle)-[0-9a-f]{64}$/.test(data.buildId) ? data.buildId : undefined,
       dbProjectsCount: data.dbProjectsCount ?? 0,
       activeSchedulesCount: data.activeSchedulesCount ?? 0,
@@ -148,7 +148,7 @@ export async function checkBackendHealth(): Promise<HealthStatus> {
     return {
       online: false,
       releaseChannel: "stable",
-      version: "1.2.1",
+      version: "1.2.2",
       dbProjectsCount: 0,
       activeSchedulesCount: 0,
       llmConfigured: false,
@@ -848,7 +848,7 @@ export async function refreshGithubLeaderboard(params: {
 // GitHub Releases Auto-Updater APIs
 // ============================================================================
 
-export function createDefaultUpdaterStatus(settings?: SystemSettingsView, currentVersion = "1.2.1"): UpdaterStatus {
+export function createDefaultUpdaterStatus(settings?: SystemSettingsView, currentVersion = "1.2.2"): UpdaterStatus {
   const repo = settings ? settings.githubUpdateRepo : DEFAULT_GITHUB_UPDATE_REPO;
   return {
     currentVersion,
@@ -878,7 +878,7 @@ export function createDefaultUpdaterStatus(settings?: SystemSettingsView, curren
   };
 }
 
-function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "1.2.1"): UpdaterStatus {
+function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "1.2.2"): UpdaterStatus {
   const currentVersion = raw.currentVersion || fallbackVersion;
   return {
     currentVersion,
@@ -908,7 +908,7 @@ function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "
   };
 }
 
-export async function fetchUpdaterStatus(fallbackVersion = "1.2.1"): Promise<UpdaterStatus | null> {
+export async function fetchUpdaterStatus(fallbackVersion = "1.2.2"): Promise<UpdaterStatus | null> {
   try {
     const res = await fetch(`${resolveApiBase()}/updater/status`);
     if (!res.ok) return null;
@@ -918,7 +918,7 @@ export async function fetchUpdaterStatus(fallbackVersion = "1.2.1"): Promise<Upd
   }
 }
 
-export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.2.1"): Promise<UpdaterStatus> {
+export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.2.2"): Promise<UpdaterStatus> {
   const body = repo !== undefined && repo.trim() ? { repo: repo.trim() } : {};
   const res = await fetch(`${resolveApiBase()}/updater/check`, {
     method: "POST",
@@ -932,7 +932,7 @@ export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.2.1"
   return normalizeUpdaterStatus(await res.json(), fallbackVersion);
 }
 
-export async function downloadGithubUpdate(fallbackVersion = "1.2.1"): Promise<UpdaterStatus> {
+export async function downloadGithubUpdate(fallbackVersion = "1.2.2"): Promise<UpdaterStatus> {
   const res = await fetch(`${resolveApiBase()}/updater/download`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
