@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import json
 import sys
 from pathlib import Path
 
@@ -24,10 +25,11 @@ ITEM = "test-docshield"
 CLAIM = "The repository has 1,260 stars."
 SOURCE = "https://github.com/mcp-fixtures/docshield"
 QUOTE = "DocShield records evidence from public sources."
+MEASUREMENT = "DocShield measured throughput of 1,260 requests per second on the public test set."
 
 
 @pytest.fixture
-def record(tmp_path, monkeypatch):
+def record(tmp_path, monkeypatch, request):
     monkeypatch.setenv("PROOFVAULT_DATA_DIR", str(tmp_path))
     db = Database(tmp_path)
     db.initialize()
@@ -51,9 +53,15 @@ def record(tmp_path, monkeypatch):
                 last_commit_iso="2025-04-10T00:00:00Z",
             ),
             sources=[source],
-            metrics=[MetricItem(label="Stars", value="1,260", ref_idx=0)],
+            # Stars belong to GitHub telemetry. Reuse the number to test that
+            # only the independently supported measurement reaches MCP search.
+            metrics=[
+                MetricItem(label="Stars", value="1,260", ref_idx=0),
+                MetricItem(label="Throughput", value="1,260", ref_idx=0),
+            ],
         ),
-        captures={SOURCE: f"{QUOTE}\n{CLAIM}\nUnverified example: fake claim 4400 stars."},
+        captures={SOURCE: f"{QUOTE}\n{CLAIM}\n{getattr(request, 'param', MEASUREMENT)}\n"
+                          "Unverified example: fake claim 4400 stars."},
         awarded_at="2025-04-01",
     )
     return tmp_path / source.snapshot_path
@@ -109,8 +117,51 @@ def test_search_returns_metrics_and_snapshot_id(frozen):
     assert item["name"] == "DocShield"
     assert item["snapshot_ids"] == [frozen.stem]
     assert [metric["value"] for metric in item["metrics"]] == ["1,260"]
+    metric, = item["metrics"]
+    assert metric["label"] == "Throughput" and metric["refIdx"] == 0
+    proof = metric["evidence"]
+    assert proof["status"] == "matched" and proof["subject"] == "DocShield"
+    assert proof["metric"] == "throughput" and proof["quote"] == MEASUREMENT
+    assert proof["condition"] == "on the public test set"
     assert search_verified_items("DocShield", source_filter="global") == []
     assert search_verified_items("DocShield", limit=0) == []
+
+
+@pytest.mark.parametrize("record", [
+    "",  # The stars claim alone cannot establish the same number as throughput.
+    MEASUREMENT.replace("DocShield", "OtherProject"),
+    MEASUREMENT.replace("measured", "targets"),
+], indirect=True)
+def test_search_excludes_unsupported_metrics_despite_a_matching_number(frozen):
+    item, = search_verified_items("DocShield")
+    assert item["snapshot_ids"] == [frozen.stem] and item["metrics"] == []
+    assert verify_snapshot_evidence(ITEM, CLAIM)["claim_grounded"]
+
+
+def test_search_rechecks_legacy_metrics_without_rewriting_records_or_snapshots(frozen):
+    db = Database(frozen.parents[1])
+    snapshot = frozen.read_bytes()
+    select = "SELECT record_json FROM projects WHERE id = ?"
+    with db.transaction(write=True) as connection:
+        row = json.loads(connection.execute(select, (ITEM,)).fetchone()[0])
+        row.pop("unverifiedMetrics", None)
+        row["metrics"] = [
+            {"label": label, "value": "1,260", "refIdx": 0}
+            for label in ("Accuracy", "Throughput")
+        ]
+        legacy = json.dumps(row)
+        connection.execute("UPDATE projects SET record_json = ? WHERE id = ?", (legacy, ITEM))
+
+    item, = search_verified_items("DocShield")
+    metric, = item["metrics"]
+    assert metric["label"] == "Throughput" and metric["value"] == "1,260"
+    assert metric["evidence"]["status"] == "matched" and metric["evidence"]["quote"] == MEASUREMENT
+    assert frozen.read_bytes() == snapshot
+    frozen.unlink()
+    assert search_verified_items("DocShield")[0]["metrics"] == []
+    assert not frozen.exists()
+    with db.transaction() as connection:
+        assert connection.execute(select, (ITEM,)).fetchone()[0] == legacy
 
 
 def test_activity_uses_the_same_proof_grade_vitality_as_project_view(record):
@@ -138,7 +189,7 @@ def test_activity_uses_the_same_proof_grade_vitality_as_project_view(record):
         source(commit_url, "api.github.com", "Commit evidence", commit_quote),
     ])
     repository.upsert_project(item, captures={
-        SOURCE: f"{QUOTE}\n{CLAIM}\nDocShield is authored by 中国证据大学.",
+        SOURCE: f"{QUOTE}\n{CLAIM}\n{MEASUREMENT}\nDocShield is authored by 中国证据大学.",
         award_url: f"{award_title}\n-\n作品名称\t获奖等级\t学校\t获奖日期\n{award_quote}",
         commit_url: commit_quote,
     }, awarded_at="1999-01-01")

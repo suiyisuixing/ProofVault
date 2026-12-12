@@ -20,8 +20,10 @@ from app.analytics.award_state import assess_vitality
 from app.analytics.project_trust import repository_key
 from app.db.database import Database
 from app.db.repository import Repository
+from app.editorial import classified_record
 from app.filesystem import exclusive_file_lock, write_json_atomically
 from app.provenance_gate import SnapshotStore, assertion_text, normalize_text, parse_timestamp
+from app.schemas import IntelligenceRecord
 
 mcp = FastMCP("ProofVault Evidence")
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
@@ -78,12 +80,17 @@ def search_verified_items(keyword: str, source_filter: str = "all", limit: int =
         )
         ORDER BY updated_at DESC, id LIMIT ?
     """
-    return [
-        {"id": item["id"], "name": item["name"], "metrics": item.get("metrics", []),
-         "snapshot_ids": [Path(source["snapshotPath"]).stem for source in item["sources"]]}
-        for record, in rows(query, (keyword, *[source_filter] * 4, min(50, max(0, limit))))
-        for item in [json.loads(record)]
-    ]
+    snapshots = SnapshotStore(get_data_dir())
+    results = []
+    for record, in rows(query, (keyword, *[source_filter] * 4, min(50, max(0, limit)))):
+        # Apply the project view's evidence checks to legacy rows in memory.
+        item = classified_record(IntelligenceRecord.model_validate_json(record), snapshots)
+        results.append({
+            "id": item.id, "name": item.name,
+            "metrics": [metric.model_dump(mode="json", by_alias=True) for metric in item.metrics],
+            "snapshot_ids": [Path(source.snapshot_path).stem for source in item.sources],
+        })
+    return results
 
 
 @mcp.tool(annotations=READ_ONLY, structured_output=True)

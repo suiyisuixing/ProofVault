@@ -10,7 +10,6 @@ app_name=ProofVault.app
 pkg_name="ProofVault-${version}-Installer.pkg"
 dmg_name="ProofVault-${version}-macOS-arm64.dmg"
 build_app_only="${PROOFVAULT_BUILD_APP_ONLY:-0}"
-dmg_mode="${PROOFVAULT_DMG_MODE:-dmgbuild}"
 artifacts=("$app_name" "$pkg_name" "$dmg_name" SHA256SUMS.txt BUILD_INFO.json)
 
 if [[ "$version" == "0.1" ]]; then
@@ -33,11 +32,7 @@ if [[ ! -x "$python" ]] || ! "$python" -c 'import PyInstaller'; then
     exit 1
 fi
 if [[ "$channel" == stable && "$build_app_only" != 1 ]]; then
-    case "$dmg_mode" in
-        dmgbuild) "$python" -c 'import dmgbuild' ;;
-        offline) "$python" -c 'import ds_store, mac_alias' ;;
-        *) printf '%s\n' 'PROOFVAULT_DMG_MODE must be dmgbuild or offline.' >&2; exit 1 ;;
-    esac
+    "$python" -c 'import dmgbuild'
 fi
 [[ "$(/usr/bin/uname -m)" == arm64 ]]
 mkdir -p "$release"
@@ -198,13 +193,9 @@ PY
 /usr/bin/productbuild --distribution "$stage/Distribution.xml" \
     --package-path "$stage" --resources "$stage/pkg-resources" "$stage/$pkg_name"
 
-if [[ "$dmg_mode" == offline ]]; then
-    "$python" "$desktop/build_unmounted_dmg.py" "$app" "$stage/$dmg_name"
-else
-    "$project/backend/.venv/bin/dmgbuild" -s "$desktop/dmg_settings.py" \
-        -D "app=$app" -D "icon=$assets/ProofVault.icns" -D "background=$assets/dmg-background.png" \
-        ProofVault "$stage/$dmg_name"
-fi
+"$project/backend/.venv/bin/dmgbuild" -s "$desktop/dmg_settings.py" \
+    -D "app=$app" -D "icon=$assets/ProofVault.icns" -D "background=$assets/dmg-background.png" \
+    ProofVault "$stage/$dmg_name"
 /usr/bin/hdiutil verify "$stage/$dmg_name"
 
 mv "$app" "$stage/$app_name"
