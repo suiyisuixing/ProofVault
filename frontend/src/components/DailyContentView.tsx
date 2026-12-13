@@ -22,16 +22,18 @@ import {
   IconAward,
   IconBook,
   IconCalendar,
+  IconCheck,
   IconChevronDown,
   IconDownload,
   IconExternal,
   IconGlobe,
   IconGithub,
   IconRefresh,
-  IconSearch,
+  IconSettings,
   IconShield
 } from "./Icons";
-import { DAILY_SECTIONS, filterDailyItems, matchesReading, READING_REGIONS } from "../dailyReading";
+import { DAILY_SECTIONS, filterDailyItems, matchesReading, readingPreview, READING_REGIONS } from "../dailyReading";
+import { vitalityLabel } from "../researchReading";
 import { applyEarlyResearch } from "../workspaceReading";
 import { EarlyResearchToggle } from "./EarlyResearchToggle";
 import { ArticleEvidenceDates, BusinessDate, DisciplineToggle, ProjectEvidenceDates, ProjectVitality } from "./ProjectEvidenceDates";
@@ -55,7 +57,10 @@ interface Props {
   settings: SystemSettingsView;
   collecting: boolean;
   onRequestSectionUpdate: (section: ContentSection) => void;
-  onQuickSearch: (query: string) => void;
+  expandedArticles: string[];
+  onToggleArticle: (id: string) => void;
+  showArchive: boolean | null;
+  onShowArchive: (show: boolean) => void;
   onOpenGenerationSettings: () => void;
   showAllDisciplines?: boolean;
   onShowAllDisciplines?: (enabled: boolean) => void;
@@ -84,7 +89,10 @@ export const DailyContentView: React.FC<Props> = ({
   settings,
   collecting,
   onRequestSectionUpdate,
-  onQuickSearch,
+  expandedArticles,
+  onToggleArticle,
+  showArchive,
+  onShowArchive,
   onOpenGenerationSettings,
   showAllDisciplines,
   onShowAllDisciplines,
@@ -95,8 +103,14 @@ export const DailyContentView: React.FC<Props> = ({
   onOpenExample,
   onImportList
 }) => {
-  const [quickQuery, setQuickQuery] = useState("");
-  const [showDateRail, setShowDateRail] = useState<boolean>(true);
+  const [moreFilters, setMoreFilters] = useState(false);
+  const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && !!window.matchMedia?.("(max-width: 767px)").matches);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 767px)");
+    const resize = () => setNarrow(media.matches);
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
   const [batchExportMode, setBatchExportMode] = useState<boolean>(false);
   const [archives, setArchives] = useState<DailyArchiveSummary[]>([]);
   const [checkedDates, setCheckedDates] = useState<string[]>([]);
@@ -176,11 +190,12 @@ export const DailyContentView: React.FC<Props> = ({
   const canExport = backendOnline && !loading && !readError && !!current && !saving;
   const canCollect = backendOnline && !localOnly && settingsReady && !collecting &&
     (sectionFilter !== "all" || settings.enabledSections.length > 0);
-  const filtering = sectionFilter !== "all" || viewRegion !== "all" || earlyResearch;
-  const resetFilters = () => {
+  const filtering = sectionFilter !== "all" || viewRegion !== "all" || earlyResearch || showAllDisciplines;
+  const resetFilters = (allDisciplines = false) => {
     onSectionChange("all");
     onViewRegionChange("all");
     onEarlyResearchChange(false);
+    onShowAllDisciplines?.(allDisciplines);
   };
 
   async function addWatch(id: string) {
@@ -275,10 +290,12 @@ export const DailyContentView: React.FC<Props> = ({
       ? "统一英文"
       : "保持原语言";
 
+  const scopeHint = `下次生成：${scopeLabel} · ${langLabel}`;
   const today = localCalendarDay();
   const isLatest = activeDate === archives[0]?.date;
   const waiting = booting || loading || (backendOnline && activeDate && !current && !readError);
   const hasHistory = archives.length > 0;
+  const showDateRail = showArchive ?? (!narrow && archives.length > 1);
   const firstVisit = !hasHistory && backendOnline && !waiting && !readError;
   const hidden = (current?.articles?.length ?? 0) - articleCards.length;
   const unsectioned = articleCards.filter(card => !card.section).length;
@@ -290,7 +307,7 @@ export const DailyContentView: React.FC<Props> = ({
     <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden bg-[var(--pv-bg)]">
       {/* Left Collapsible Date Rail */}
       {showDateRail && hasHistory ? (
-        <aside className="w-full md:w-52 max-h-44 md:max-h-none shrink-0 bg-[var(--pv-bg-elevated)] border-b md:border-b-0 md:border-r border-[var(--pv-border)] flex flex-col overflow-hidden">
+        <aside className="w-full md:w-48 max-h-[45%] md:max-h-none shrink-0 bg-[var(--pv-bg-elevated)] border-b md:border-b-0 md:border-r border-[var(--pv-border)] flex flex-col overflow-hidden">
           <div className="px-3.5 py-2.5 border-b border-[var(--pv-border)] flex items-center justify-between text-xs">
             <span className="font-bold text-[var(--pv-text)] inline-flex items-center gap-1.5">
               <IconCalendar className="w-3.5 h-3.5" />
@@ -309,7 +326,7 @@ export const DailyContentView: React.FC<Props> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setShowDateRail(false)}
+                onClick={() => onShowArchive(false)}
                 className="text-[var(--pv-text-muted)] hover:text-[var(--pv-text)]"
                 title="收起左侧日期列表，专注阅读"
               >
@@ -388,7 +405,10 @@ export const DailyContentView: React.FC<Props> = ({
                           onClick={e => e.stopPropagation()}
                         />
                       ) : null}
-                    <button type="button" aria-pressed={selected} onClick={() => onReadingDate(item.date)}
+                    <button type="button" aria-pressed={selected} onClick={() => {
+                      if (!selected) onReadingDate(item.date);
+                      if (narrow && !batchExportMode) onShowArchive(false);
+                    }}
                       className="flex flex-1 py-3 text-left items-center justify-between min-w-0 gap-1">
                       <span className="min-w-0">
                         <span className="font-bold mono tabular text-[var(--pv-text)]">{item.date}</span>
@@ -411,143 +431,83 @@ export const DailyContentView: React.FC<Props> = ({
       {/* Main Clean Editorial Mini-Article Reading Stream */}
       <main ref={reader} aria-label="线索发现流"
         onScroll={event => { if (current) position.current = { date: activeDate, top: event.currentTarget.scrollTop }; }}
-        className="flex-1 min-w-0 min-h-0 overflow-y-auto px-4 py-5 sm:px-7">
-        <div className="max-w-5xl mx-auto space-y-4">
-          {/* Calm Editorial Masthead */}
-          <div className="pb-4 border-b border-[var(--pv-border)] flex flex-wrap items-end justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                {!showDateRail && hasHistory ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowDateRail(true)}
-                    className="px-2.5 py-1 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-xs font-medium text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)] inline-flex items-center gap-1"
-                  >
-                    <IconCalendar className="w-3.5 h-3.5" />
-                    历史日期
+        className="daily-reader flex-1 min-w-0 min-h-0 overflow-y-auto">
+        <div className="max-w-5xl mx-auto">
+          {!firstVisit && <>
+            <header className="daily-heading">
+              <div>
+                <div className="flex items-center gap-2">
+                  {!showDateRail && hasHistory && (
+                    <button type="button" title="查看历史日期和多日导出" aria-label="历史日期"
+                      onClick={() => onShowArchive(true)} className="daily-date">
+                      <IconCalendar /> <IconChevronDown />
+                    </button>
+                  )}
+                  <h2 className="text-lg sm:text-xl font-bold tracking-tight">
+                    {activeDate ? `${activeDate} · ` : ""}{sectionHeading}
+                  </h2>
+                </div>
+                <div className="daily-status" aria-live="polite">
+                  {waiting ? "正在读取线索…" : current && <>
+                    <span>{isLatest ? activeDate === today ? "今日归档" : "最近归档" : "历史归档"} · {articleCards.length}
+                      {hidden > 0 && ` / ${current.articles?.length}`} 条</span>
+                    {unsectioned > 0 && <span>含 {unsectioned} 条未分类</span>}
+                    {!isLatest && <button type="button" onClick={() => onReadingDate("")}>回到最新</button>}
+                  </>}
+                  {backendOnline && !waiting && !readError && <button type="button" aria-label="刷新归档"
+                    title="重新读取本地归档，不联网采集" onClick={() => setRetry(n => n + 1)}><IconRefresh /></button>}
+                  {filtering && <button type="button" onClick={() => resetFilters()}>清除筛选</button>}
+                </div>
+              </div>
+              <div className="daily-actions">
+                <button type="button" disabled={!canExport || !articleCards.length} onClick={() => void saveDay()}
+                  title="把当前显示的线索保存为 Markdown" className="executive-button">
+                  <IconDownload /> {saving ? "正在保存…" : "保存 .md"}
+                </button>
+                <div className="daily-update">
+                  <button type="button" disabled={!canCollect} onClick={() => onRequestSectionUpdate(sectionFilter)}
+                    className="executive-button is-primary" title={scopeHint}>
+                    <IconRefresh /> {collecting ? "采集中…" : updateButtonLabel}
                   </button>
-                ) : null}
-                <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--pv-text)]">
-                  {activeDate ? `${activeDate} · ` : ""}{sectionHeading}
-                </h2>
+                  <button type="button" onClick={onOpenGenerationSettings} aria-label="采集设置"
+                    title={`采集设置 · ${scopeHint}`} className="executive-button is-primary">
+                    <IconSettings />
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--pv-text-muted)]" aria-live="polite">
-                {waiting ? "正在读取线索…" : current ? <>
-                  <span>{isLatest ? activeDate === today ? "今日归档" : "最近归档" : "历史归档"} · 显示 {articleCards.length} / {current.articles?.length} 条</span>
-                  {unsectioned > 0 && <span>含 {unsectioned} 条未分板块的公开资料</span>}
-                  {!isLatest && <button type="button" className="font-semibold text-[var(--pv-link)] hover:underline"
-                    onClick={() => onReadingDate("")}>回到最新</button>}
-                </> : "浏览论文、获奖作品和开源项目，直接核验或加入盯盘池。"}
-                {backendOnline && !waiting && !readError && <button type="button"
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pv-link)] hover:underline"
-                  title="只读取本地归档，不发起采集" onClick={() => setRetry(n => n + 1)}>
-                  <IconRefresh /> 刷新归档
-                </button>}
+            </header>
+            <div className="daily-filters">
+              <div role="group" aria-label="每日内容分类" className="daily-types">
+                {DAILY_SECTIONS.map(section => (
+                  <button key={section.id} type="button" aria-pressed={sectionFilter === section.id}
+                    onClick={() => onSectionChange(section.id)}>
+                    {section.label} <span className="tabular">{filterDailyItems(dayCards, section.id, viewRegion).length}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2">
+                <div role="group" aria-label="阅读范围" className="daily-regions">
+                  {READING_REGIONS.map(region => (
+                    <button key={region.id} type="button" aria-pressed={viewRegion === region.id}
+                      onClick={() => onViewRegionChange(region.id)}>
+                      {region.label} <span className="tabular">{filterDailyItems(dayCards, sectionFilter, region.id).length}</span>
+                    </button>
+                  ))}
+                </div>
+                <button type="button" className="daily-more" aria-expanded={moreFilters}
+                  aria-controls="daily-more-filters" onClick={() => setMoreFilters(value => !value)}>
+                  {moreFilters ? "收起筛选" : [earlyResearch && "早期投研", showAllDisciplines && "全学科"].filter(Boolean).join(" · ") || "更多筛选"}
+                  <IconChevronDown className={`h-3.5 w-3.5 shrink-0 ${moreFilters ? "rotate-180" : ""}`} />
+                </button>
               </div>
             </div>
-
-            <form
-              className="flex items-center gap-2 w-full sm:w-auto text-xs"
-              role="search"
-              aria-label={localOnly ? "快捷库内搜索" : "快捷全网搜索"}
-              onSubmit={e => {
-                e.preventDefault();
-                if (backendOnline && quickQuery.trim()) onQuickSearch(quickQuery.trim());
-              }}
-            >
-              <input
-                type="search"
-                aria-label={localOnly ? "快捷库内搜索" : "快捷全网搜索"}
-                value={quickQuery}
-                maxLength={120}
-                onChange={e => setQuickQuery(e.target.value)}
-                placeholder="搜索论文、项目、赛事"
-                className="min-w-0 flex-1 sm:w-44 px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text)]"
-              />
-              <button
-                type="submit"
-                disabled={!quickQuery.trim() || !backendOnline}
-                className="px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-link)] font-semibold inline-flex items-center gap-1 disabled:opacity-50"
-              >
-                <IconSearch className="w-3.5 h-3.5" /> {localOnly ? "库内快搜" : "全网快搜"}
-              </button>
-            </form>
-          </div>
-
-          {!firstVisit && <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div role="group" aria-label="每日内容分类" className="flex flex-wrap gap-1.5">
-              {DAILY_SECTIONS.map(section => (
-                <button
-                  key={section.id}
-                  type="button"
-                  aria-pressed={sectionFilter === section.id}
-                  onClick={() => onSectionChange(section.id)}
-                  className={`px-2.5 py-1.5 rounded-full border whitespace-nowrap ${
-                    sectionFilter === section.id
-                      ? "border-[var(--pv-primary)] bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)] font-semibold"
-                      : "border-[var(--pv-border)] bg-[var(--pv-surface)] text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)]"
-                  }`}
-                >
-                  {section.label} <span className="tabular">{filterDailyItems(dayCards, section.id, viewRegion).length}</span>
-                </button>
-              ))}
-              <EarlyResearchToggle enabled={earlyResearch} onChange={onEarlyResearchChange} />
+            <div id="daily-more-filters" hidden={!moreFilters}>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 py-1">
+                <EarlyResearchToggle enabled={earlyResearch} onChange={onEarlyResearchChange} />
+                {onShowAllDisciplines && <DisciplineToggle enabled={Boolean(showAllDisciplines)} onChange={onShowAllDisciplines} />}
+              </div>
             </div>
-            <div role="group" aria-label="阅读范围" className="inline-flex flex-wrap gap-0.5 p-0.5 rounded-xl border border-[var(--pv-border)] bg-[var(--pv-bg-elevated)]">
-              {READING_REGIONS.map(region => (
-                <button
-                  key={region.id}
-                  type="button"
-                  aria-pressed={viewRegion === region.id}
-                  onClick={() => onViewRegionChange(region.id)}
-                  className={`px-2 py-1.5 rounded-lg whitespace-nowrap ${
-                    viewRegion === region.id
-                      ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold"
-                      : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface)]"
-                  }`}
-                >
-                  {region.label} <span className="tabular">({filterDailyItems(dayCards, sectionFilter, region.id).length})</span>
-                </button>
-              ))}
-            </div>
-          </div>}
-
-          {!firstVisit && <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={onOpenGenerationSettings}
-                title="修改下次生成的范围与语言"
-                className="px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)] inline-flex items-center gap-1.5"
-              >
-                <IconGlobe className="w-3.5 h-3.5" />
-                下次生成：{scopeLabel} · {langLabel}
-              </button>
-              {onShowAllDisciplines && <DisciplineToggle enabled={Boolean(showAllDisciplines)} onChange={onShowAllDisciplines} />}
-              {filtering && <button type="button" className="font-semibold text-[var(--pv-link)] hover:underline"
-                onClick={resetFilters}>清除筛选</button>}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={!canExport || articleCards.length === 0}
-                onClick={() => void saveDay()}
-                className="px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] font-semibold text-[var(--pv-text-secondary)] hover:text-[var(--pv-text)] inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <IconDownload />
-                保存 .md
-              </button>
-              <button
-                type="button"
-                disabled={!canCollect}
-                onClick={() => onRequestSectionUpdate(sectionFilter)}
-                className="px-3.5 py-2 rounded-lg bg-[var(--pv-primary)] hover:bg-[var(--pv-primary-hover)] text-[var(--pv-primary-fg)] font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
-              >
-                <IconRefresh />
-                {collecting ? "采集中…" : updateButtonLabel}
-              </button>
-            </div>
-          </div>}
+          </>}
 
           {!booting && (!backendOnline || readError || actionError || localOnly || settingsReady === false ||
             (!settings.enabledSections.length && sectionFilter === "all")) && (
@@ -566,12 +526,12 @@ export const DailyContentView: React.FC<Props> = ({
             </div>
           )}
           {firstVisit ? (
-            <section aria-labelledby="daily-start" className="executive-card space-y-5">
+            <section aria-labelledby="daily-start" className="executive-card space-y-5 max-w-3xl mx-auto sm:mt-8">
               <div className="space-y-2">
                 <h3 id="daily-start" className="text-lg font-semibold">开始今天的线索发现</h3>
                 <p className="text-sm text-[var(--pv-text-secondary)]">
                   {localOnly ? "联网后可采集新线索。现在可以先阅读本地范例，了解如何核对公开证据。" :
-                    "按当前偏好采集公开资料。结果会按日期保存，方便你随时回看原文和快照。"}
+                    "采集论文、获奖作品和开源项目，按日期保存原文和快照。"}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3">
@@ -612,10 +572,10 @@ export const DailyContentView: React.FC<Props> = ({
               </p>}
               {hidden > 0 && !waiting && !readError && backendOnline && <button type="button"
                 className="text-sm font-semibold text-[var(--pv-link)] hover:underline"
-                onClick={() => { resetFilters(); onShowAllDisciplines?.(true); }}>显示当日全部记录</button>}
+                onClick={() => resetFilters(true)}>显示当日全部记录</button>}
             </div>
           ) : (
-            <div className="space-y-4">
+            <div className="space-y-3">
               {articleCards.map(card => {
                 const archive = { name: card.title, sources: card.sources ?? [], metrics: card.metrics ?? [],
                   unverifiedMetrics: card.unverifiedMetrics };
@@ -628,104 +588,78 @@ export const DailyContentView: React.FC<Props> = ({
                   const url = businessLink(link.url);
                   return url && url !== primary ? [{ ...link, url }] : [];
                 }).slice(0, primary ? 2 : 3);
-                return <article
-                  key={card.id}
-                  className="executive-card space-y-3.5 p-5 sm:p-6 [overflow-wrap:anywhere]"
-                >
-                  {/* Top Category & Update Badge Row */}
-                  <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="px-2.5 py-0.5 rounded-full bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)] font-semibold inline-flex items-center gap-1">
-                        {card.section === "papers" ? (
-                          <IconBook className="w-3.5 h-3.5" />
-                        ) : card.section === "awards" ? (
-                          <IconAward className="w-3.5 h-3.5" />
-                        ) : card.section === "github" ? (
-                          <IconGithub className="w-3.5 h-3.5" />
-                        ) : null}
-                        {sectionDisplayLabel(card.section, settings.outputLanguage)}
-                      </span>
-
-                      <span className="px-2 py-0.5 rounded-full bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)]">
-                        {card.regionLabel}
-                      </span>
-
-                      {card.updatedBadge ? (
-                        <span className="px-2.5 py-0.5 rounded-full bg-[var(--pv-award-bg)] border border-[var(--pv-award-border)] text-[var(--pv-award-fg)] font-semibold mono tabular">
-                          {businessText(card.updatedBadge)}
-                        </span>
-                      ) : null}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      {card.section === "awards" && <ProjectVitality value={card.vitality} />}
-                      <EvidenceBadge count={evidenceCount(evidence.evidence ?? [])} onClick={() => setAudit(evidence)} />
-                      {pending > 0 && <button type="button" aria-haspopup="dialog" onClick={() => setAudit(evidence)}
-                        className="text-[var(--pv-text-muted)] hover:underline">{pending} 项旧版指标待复核</button>}
-                      {backendOnline && <button type="button" disabled={pendingWatch.includes(card.id)}
-                        className="font-semibold text-[var(--pv-link)] hover:underline disabled:opacity-60"
-                        onClick={() => watched.has(card.id) ? onWatchlist(card.id) : void addWatch(card.id)}>
-                        {watched.has(card.id) ? "已在盯盘池" : pendingWatch.includes(card.id) ? "正在加入…" : "加入盯盘池"}
-                      </button>}
-                      {backendOnline && <button type="button" className="font-semibold text-[var(--pv-link)] hover:underline underline-offset-4"
-                        onClick={() => onDiligence({ id: card.id, query: card.title })}>项目尽调</button>}
-                    </div>
+                const articleKey = activeDate + "/" + card.id;
+                const expanded = expandedArticles.includes(articleKey);
+                const paragraphs = card.paragraphs.map(businessText).filter(Boolean);
+                const preview = readingPreview(paragraphs);
+                const hasDetails = preview !== paragraphs;
+                const highlights = card.highlights.filter(item => card.metricHighlightRefs?.[item] != null ||
+                  (item !== card.updatedBadge && (card.section !== "awards" || item !== vitalityLabel(card.vitality))));
+                return <article key={articleKey} className="executive-card daily-article">
+                  <div className="daily-byline">
+                    <span className="daily-category">
+                      {card.section === "papers" ? <IconBook className="w-3.5 h-3.5" />
+                        : card.section === "awards" ? <IconAward />
+                        : card.section === "github" ? <IconGithub /> : null}
+                      {sectionDisplayLabel(card.section, settings.outputLanguage)}
+                    </span>
+                    <span>{card.regionLabel}</span>
+                    {primary && <span className="daily-domain">{new URL(primary).hostname.replace(/^www\./, "")}</span>}
+                    {card.updatedBadge && <span className="executive-chip" data-tone="review">{businessText(card.updatedBadge)}</span>}
+                    {card.section === "awards" && <ProjectVitality value={card.vitality} />}
+                    {card.editorialOrigin === "model_summary" && <span>模型概括</span>}
                   </div>
-
-
-                  {/* Clickable Article Headline */}
-                  <h3 className="text-base sm:text-lg font-bold leading-snug text-[var(--pv-text)]">
-                    {primary ? <a
-                      href={primary}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="hover:text-[var(--pv-link)] hover:underline underline-offset-4 inline-flex items-baseline gap-1.5"
-                    >
-                      <span>{businessText(card.title)}</span>
-                      <IconExternal className="w-3.5 h-3.5 shrink-0 translate-y-0.5 text-[var(--pv-link)]" />
+                  <h3>
+                    {primary ? <a href={primary} target="_blank" rel="noreferrer" title="打开原文">
+                      {businessText(card.title)}<IconExternal className="inline-block w-3.5 h-3.5 ml-1.5 text-[var(--pv-link)]" />
                     </a> : businessText(card.title)}
                   </h3>
-
                   {card.section === "papers" && !card.latestActivityAt && !card.activityObservedAt
                     && !card.latestCommitAt && !card.latestReleaseAt && !card.activityLimits?.length
                     ? <ArticleEvidenceDates publishedAt={card.eventDate} capturedAt={card.firstCapturedAt} />
                     : <ProjectEvidenceDates {...card} compact />}
 
-                  {/* Clean Prose Paragraphs (Zero Raw Markdown Symbols) */}
-                  <div className="space-y-2 text-sm leading-7 text-[var(--pv-text-secondary)]">
-                    {card.editorialOrigin === "model_summary" &&
-                      <p className="text-xs font-semibold text-[var(--pv-text-muted)]">模型概括</p>}
-                    {card.paragraphs.map((para, pIdx) => (
-                      <p key={pIdx}>{businessText(para)}</p>
-                    ))}
-                  </div>
-
-                  {/* Key Data Strip */}
-                  {card.highlights.length > 0 ? (
-                    <div className="pt-1 flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-semibold text-[var(--pv-text-muted)]">重点数据：</span>
-                      {card.highlights.map((item, index) => <button key={index} type="button" aria-haspopup="dialog"
-                        onClick={() => {
-                          const metricIndex = card.metricHighlightRefs?.[item];
-                          setAudit(typeof metricIndex === "number" && archive.metrics[metricIndex]
-                            ? { ...evidence, focusClaim: String(metricIndex) } : { ...evidence, initialTab: "sources" });
-                        }} className="executive-chip hover:underline">
-                        {businessText(item)}
-                      </button>)}
+                  {!!paragraphs.length && <div className="daily-prose">
+                    {(expanded ? paragraphs : preview).map((paragraph, i) => <p key={i}>{paragraph}</p>)}
+                  </div>}
+                  {(highlights.length > 0 || pending > 0) && <div className="flex flex-wrap items-center gap-1.5">
+                    {highlights.map((item, index) => <button key={index} type="button" aria-haspopup="dialog"
+                      onClick={() => {
+                        const metricIndex = card.metricHighlightRefs?.[item];
+                        setAudit(typeof metricIndex === "number" && archive.metrics[metricIndex]
+                          ? { ...evidence, focusClaim: String(metricIndex) } : { ...evidence, initialTab: "sources" });
+                      }} className="executive-chip hover:underline">
+                      {businessText(item)}
+                    </button>)}
+                    {pending > 0 && <button type="button" aria-haspopup="dialog" onClick={() => setAudit(evidence)}
+                      className="text-xs text-[var(--pv-award-fg)] hover:underline">{pending} 项旧版指标待复核</button>}
+                  </div>}
+                  <footer className="daily-footer">
+                    {(hasDetails || links.length > 0) && <div>
+                      {hasDetails && <button type="button" aria-expanded={expanded} onClick={() => onToggleArticle(articleKey)}>
+                        {expanded ? "收起正文" : "展开正文"} <IconChevronDown className={`h-3.5 w-3.5 shrink-0 ${expanded ? "rotate-180" : ""}`} />
+                      </button>}
+                      {links.map(link => <a key={link.url} href={link.url} target="_blank" rel="noopener noreferrer">
+                        {businessText(link.label)} <IconExternal className="h-3 w-3 shrink-0" />
+                      </a>)}
+                    </div>}
+                    <div>
+                      <EvidenceBadge count={evidenceCount(evidence.evidence ?? [])} onClick={() => setAudit(evidence)} />
+                      {backendOnline && <button type="button" disabled={pendingWatch.includes(card.id)}
+                        title={watched.has(card.id) ? "在盯盘池中查看" : undefined}
+                        onClick={() => watched.has(card.id) ? onWatchlist(card.id) : void addWatch(card.id)}>
+                        {watched.has(card.id) ? <><IconCheck />已在盯盘池</> : pendingWatch.includes(card.id) ? "正在加入…" : "加入盯盘池"}
+                      </button>}
+                      {backendOnline && <button type="button"
+                        onClick={() => onDiligence({ id: card.id, query: card.title })}>项目尽调</button>}
                     </div>
-                  ) : null}
-                  {links.length > 0 && <footer className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--pv-border)] pt-3 text-sm">
-                    {links.map(link => <a key={link.url} href={link.url} target="_blank" rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-semibold text-[var(--pv-link)] hover:underline">
-                      {businessText(link.label)} <IconExternal className="h-3 w-3" />
-                    </a>)}
-                  </footer>}
+                  </footer>
                 </article>;
               })}
             </div>
           )}
 
-          {current && <section aria-label="当日采集记录" className="executive-card p-4 text-sm">
+          {current && <section aria-label="当日采集记录" className="py-4 text-sm">
             <button type="button" onClick={() => setAuditExpanded(value => !value)} aria-expanded={auditExpanded}
               className="inline-flex items-center gap-2 font-semibold text-[var(--pv-link)] hover:underline">
               <IconShield className="h-4 w-4" /> 当日采集凭证 <IconChevronDown className={`h-4 w-4 ${auditExpanded ? "rotate-180" : ""}`} />

@@ -42,6 +42,7 @@ import {
   IconSettings,
   ProofVaultLogo
 } from "./components/Icons";
+import { QuickSearch } from "./components/QuickSearch";
 import { DailyContentView } from "./components/DailyContentView";
 import { AuditLedgerView } from "./components/AuditLedgerView";
 import { ArchivalFolioView } from "./components/ArchivalFolioView";
@@ -109,6 +110,8 @@ export const App: React.FC = () => {
   const [dailySection, setDailySection] = useState<ContentSection>("all");
   const [readingDate, setReadingDate] = useState("");
   const readingPosition = useRef({ date: "", top: 0 });
+  const [expandedArticles, setExpandedArticles] = useState<string[]>([]);
+  const [showArchive, setShowArchive] = useState<boolean | null>(null);
   const [engineOffline, setEngineOffline] = useState(false);
   const [settingsReady, setSettingsReady] = useState<boolean | null>(null);
   const initialRefresh = useRef(true);
@@ -122,7 +125,7 @@ export const App: React.FC = () => {
   const [researchProject, setResearchProject] = useState<{ id: string; name: string } | null>(null);
   const [searchSeed, setSearchSeed] = useState("");
   const [ledgerDetailOpen, setLedgerDetailOpen] = useState(false);
-  const [quickDiligence, setQuickDiligence] = useState("");
+  const [searchLocal, setSearchLocal] = useState(false);
   const [networkAvailable, setNetworkAvailable] = useState(() => typeof navigator === "undefined" || navigator.onLine !== false);
   const [notice, setNotice] = useState("");
 
@@ -352,7 +355,7 @@ export const App: React.FC = () => {
           stage: "discover",
           status: "running",
           progress: 15,
-          message: `正在更新「${sectionName}」并按设定范围与语言生成 .md 文档…`,
+          message: `正在采集「${sectionName}」…`,
           addedCount: 0,
           addedIds: []
         });
@@ -369,6 +372,7 @@ export const App: React.FC = () => {
           ev => setJobProgress(ev)
         );
         setReadingDate("");
+        setExpandedArticles([]);
         readingPosition.current = { date: "", top: 0 };
         await refreshFromBackend();
         return;
@@ -436,7 +440,7 @@ export const App: React.FC = () => {
     : localOnly ? "仅本地" : "引擎已连接";
 
   const openLedgerProject = (id: string) => {
-    if (layout !== "ledger") setSearchSeed("");
+    if (layout !== "ledger") { setSearchSeed(""); setSearchLocal(false); }
     // The explicitly requested project must not be replaced by the first visible row.
     if (allPool.some(record => record.id === id && record.softwareTrack === "other")) {
       setShowAllDisciplines(true);
@@ -491,41 +495,35 @@ export const App: React.FC = () => {
             );
           })}
         </nav>
-        <form role="search" aria-label="全局快速尽调" className="executive-search macos-no-drag"
-          onSubmit={event => {
-            event.preventDefault();
-            const query = quickDiligence.trim();
-            if (!query) return;
-            openDiligence({ query });
-            setQuickDiligence("");
-          }}>
-          <input type="search" aria-label="快速尽调项目名称或链接" placeholder="快速尽调…" value={quickDiligence}
-            maxLength={500} onChange={event => setQuickDiligence(event.target.value)} />
-          <button type="submit" aria-label="打开快速尽调" disabled={!quickDiligence.trim()}><IconSearch className="h-4 w-4" /></button>
-        </form>
+        {layout !== "diligence" && layout !== "ledger" && !folioVisible && (
+          <QuickSearch localOnly={localOnly} backendOnline={backendOnline} onDiligence={openDiligence}
+            onSearch={(query, local) => {
+              setSearchSeed(query);
+              setSearchLocal(local);
+              setLedgerDetailOpen(false);
+              setLayout("ledger");
+            }} />
+        )}
         <div className="executive-header-tools macos-no-drag">
           <span className="executive-connection" data-online={backendOnline && !localOnly} role="status">
             <i aria-hidden="true" />{connectionLabel}
           </span>
-          <button type="button" className="executive-button executive-settings" aria-label="设置与信源状态" onClick={() => setModalTab("sources")}>
+          <button type="button" className="executive-button executive-settings" aria-label="设置与信源状态" title="设置与信源状态" onClick={() => setModalTab("sources")}>
             <IconSettings className="h-4 w-4" />
-            <span>设置与信源状态</span>
+            <span>设置</span>
           </button>
         </div>
       </header>
 
       {discoveryVisible && (
-        <nav aria-label="线索发现视图" className="flex shrink-0 flex-wrap gap-1 border-b border-[var(--pv-border)] px-2 py-2 text-xs sm:gap-2 sm:px-5 sm:text-sm">
+        <nav aria-label="线索发现视图" className="subnav">
           {DISCOVERY_NAV.map(({ id, label }) => <button key={id} type="button" aria-pressed={layout === id}
-            onClick={() => { if (id === "ledger") { setSearchSeed(""); setLedgerDetailOpen(false); } setLayout(id); }}
-            className={`rounded-lg px-1.5 py-1.5 font-semibold focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)] sm:px-3 ${layout === id
-              ? "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)]"
-              : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"}`}>{label}</button>)}
+            onClick={() => { if (id === "ledger") { setSearchSeed(""); setSearchLocal(false); setLedgerDetailOpen(false); } setLayout(id); }}>{label}</button>)}
         </nav>
       )}
 
       {layout === "folio" && (
-        <nav aria-label="档案册视图" className="flex shrink-0 flex-wrap gap-2 border-b border-[var(--pv-border)] px-4 py-2 text-sm sm:px-5">
+        <nav aria-label="档案册视图" className="subnav">
           {(Object.keys(FOLIO_NAV) as FolioView[]).map(view => (
             <button
               key={view}
@@ -536,11 +534,6 @@ export const App: React.FC = () => {
                 setWatchTarget(undefined);
                 setFolioView(view);
               }}
-              className={
-                "rounded-lg px-3 py-1.5 font-semibold focus-visible:outline-2 focus-visible:outline-[var(--pv-primary)] " +
-                (folioView === view ? "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)]" :
-                  "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]")
-              }
             >
               {FOLIO_NAV[view]}
             </button>
@@ -655,8 +648,12 @@ export const App: React.FC = () => {
           viewRegion={dailyViewRegion}
           onViewRegionChange={setDailyViewRegion}
           readingDate={readingDate}
-          onReadingDate={setReadingDate}
+          onReadingDate={date => { setReadingDate(date); setExpandedArticles([]); }}
           position={readingPosition}
+          expandedArticles={expandedArticles}
+          onToggleArticle={id => setExpandedArticles(open => open.includes(id) ? open.filter(key => key !== id) : [...open, id])}
+          showArchive={showArchive}
+          onShowArchive={setShowArchive}
           backendOnline={backendOnline}
           booting={bootingEngine}
           settingsReady={settingsReady}
@@ -667,11 +664,6 @@ export const App: React.FC = () => {
           collecting={collecting}
           onRequestSectionUpdate={handleRequestSectionUpdate}
           onOpenGenerationSettings={() => setModalTab("content")}
-          onQuickSearch={query => {
-            setSearchSeed(query);
-            setLedgerDetailOpen(false);
-            setLayout("ledger");
-          }}
           showAllDisciplines={showAllDisciplines}
           onShowAllDisciplines={setShowAllDisciplines}
           refreshTrigger={refreshTrigger}
@@ -686,6 +678,7 @@ export const App: React.FC = () => {
           <div className={ledgerVisible ? "hidden" : "contents"}>
             <LiveSearchView
               initialQuery={searchSeed}
+              initialLocal={searchLocal}
               localOnly={localOnly}
               backendOnline={backendOnline}
               onOpenProject={openLedgerProject}

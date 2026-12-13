@@ -11,6 +11,7 @@ import { BusinessDate } from "./ProjectEvidenceDates";
 
 interface Props {
   initialQuery: string;
+  initialLocal?: boolean;
   localOnly?: boolean;
   backendOnline: boolean;
   onOpenProject: (id: string) => void;
@@ -61,11 +62,11 @@ function webUrl(url: string): URL | null {
 }
 
 export const LiveSearchView: React.FC<Props> = ({
-  initialQuery, localOnly = false, backendOnline, onOpenProject, onImported, earlyResearch, onEarlyResearchChange, onDiligence
+  initialQuery, initialLocal = false, localOnly = false, backendOnline, onOpenProject, onImported, earlyResearch, onEarlyResearchChange, onDiligence
 }) => {
   const [draft, setDraft] = useState(initialQuery);
   const [request, setRequest] = useState<{ query: string } | null>(initialQuery ? { query: initialQuery } : null);
-  const [preferredMode, setMode] = useState<"combined" | "local">(localOnly ? "local" : "combined");
+  const [preferredMode, setMode] = useState<"combined" | "local">(initialLocal || localOnly ? "local" : "combined");
   const mode = localOnly ? "local" : preferredMode;
   const [region, setRegion] = useState<RegionScope>("all");
   const [section, setSection] = useState<ContentSection>("all");

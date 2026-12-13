@@ -9,8 +9,8 @@ export const DAILY_SECTIONS = [
 
 export const READING_REGIONS = [
   { id: "all", label: "全部" },
-  { id: "cn", label: "只看国内" },
-  { id: "global", label: "只看国外" }
+  { id: "cn", label: "国内" },
+  { id: "global", label: "海外" }
 ] as const;
 
 export function filterDailyItems<T extends Pick<DailyArticleCard, "section" | "region">>(
@@ -22,6 +22,16 @@ export function filterDailyItems<T extends Pick<DailyArticleCard, "section" | "r
     (section === "all" || item.section === section) &&
     (viewRegion === "all" || item.region === viewRegion)
   );
+}
+
+// Keep short summaries intact. Only the reading view abbreviates long excerpts.
+export function readingPreview(paragraphs: string[]): string[] {
+  if (paragraphs.join(" ").length <= 145 && paragraphs.length <= 2) return paragraphs;
+  const first = Array.from(paragraphs[0]);
+  if (first.length <= 145) return paragraphs.length === 1 ? paragraphs : [paragraphs[0]];
+  const excerpt = first.slice(0, 145).join("");
+  const end = Math.max(...["。", "！", "？", ". "].map(mark => excerpt.lastIndexOf(mark)));
+  return [end >= 60 ? excerpt.slice(0, end + 1) : excerpt.trimEnd() + "…"];
 }
 
 // Filtered and unfiltered archives can have different last-run times on the same day.

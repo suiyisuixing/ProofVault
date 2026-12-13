@@ -312,7 +312,7 @@ test("daily reading filters keep both historical regions independent of the next
   }));
   assert.match(html, /每日内容分类/);
   assert.match(html, /aria-pressed="true"[^>]*>论文迭代 /);
-  assert.match(html, /aria-pressed="true"[^>]*>只看国外 /);
+  assert.match(html, /aria-pressed="true"[^>]*>海外 /);
   assert.match(html, /下次生成：仅国内/);
   assert.match(html, /更新论文迭代/);
   assert.equal(settings.defaultRegionScope, "cn");
@@ -328,7 +328,7 @@ test("primary navigation starts on discovery with diligence and monitoring one c
   assert.equal((nav.match(/aria-current="page"/g) ?? []).length, 1);
   assert.doesNotMatch(nav, /论文迭代|比赛获奖|GitHub 开源|手工补录|Obsidian|更多/);
   const header = html.match(/<header [^>]*executive-header[^>]*>(.*?)<\/header>/s)?.[1] ?? "";
-  assert.match(header, /全局快速尽调.*role="status".*设置与信源状态/s);
+  assert.match(header, /搜索线索或快速尽调.*全网搜索.*库内搜索.*快速尽调.*role="status".*设置与信源状态/s);
   assert.doesNotMatch(header, /deepseek-chat|本地引擎就绪|实时库|https?:\/\//);
   assert.match(html, /线索发现视图.*每日内容.*全网与库内搜索.*GitHub 实时排行榜.*每日内容分类/s);
   assert.doesNotMatch(html, /项目与名单穿透尽调|本地记录暂时不可读取/);
@@ -346,6 +346,19 @@ test("legacy pages and section filters cannot displace the daily feed", async t 
     assert.match(html, /aria-pressed="true"[^>]*>全部内容 /);
     assert.doesNotMatch(html, /项目与名单穿透尽调|盯盘池暂无项目/);
   }
+});
+
+test("daily previews keep short items intact and never rewrite the export source", async () => {
+  const { readingPreview } = await vite.ssrLoadModule("/src/dailyReading.ts");
+  const short = Object.freeze(["优先核验项目归属。", "来源已存档。"]);
+  assert.equal(readingPreview(short), short);
+  assert.deepEqual(readingPreview([]), []);
+  const lead = "已核实时间和项目来源。".repeat(6);
+  const paragraphs = Object.freeze([lead, "长原文".repeat(150)]);
+  assert.deepEqual(readingPreview(paragraphs), [lead]);
+  assert.equal(paragraphs.length, 2);
+  assert.deepEqual(readingPreview([lead + "w".repeat(200)]), [lead]);
+  assert.deepEqual(readingPreview(["𠀀".repeat(180)]), ["𠀀".repeat(145) + "…"]);
 });
 
 test("reading exports match the articles, not the timestamp of a different collection run", async () => {

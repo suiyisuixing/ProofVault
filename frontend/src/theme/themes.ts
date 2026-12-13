@@ -13,8 +13,8 @@ export const THEME_OPTIONS: ThemeOption[] = [
     id: "daylight-archival",
     name: "日光宣纸 · 真源绿",
     badge: "C 经典浅色",
-    swatchBg: "#F5F2EB",
-    swatchAccent: "#14532D"
+    swatchBg: "#F3F5F6",
+    swatchAccent: "#164C43"
   },
   {
     id: "obsidian-cobalt",

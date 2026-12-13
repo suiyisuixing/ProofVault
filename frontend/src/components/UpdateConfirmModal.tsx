@@ -1,5 +1,5 @@
 import { deepseekModelLabel } from "../data/modelCatalog";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ContentSection, RegionScope, SystemSettingsView } from "../types/intelligence";
 import { IconClose, IconRefresh } from "./Icons";
 
@@ -25,31 +25,35 @@ export const UpdateConfirmModal: React.FC<Props> = ({
   const [topicQuery, setTopicQuery] = useState("");
   const [dontAskAgain, setDontAskAgain] = useState(false);
 
+  const dialog = useRef<HTMLDialogElement>(null);
+
   useEffect(() => {
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCancel();
+    const panel = dialog.current;
+    const previous = document.activeElement;
+    panel?.showModal();
+    return () => {
+      panel?.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
     };
-    window.addEventListener("keydown", dismiss);
-    return () => window.removeEventListener("keydown", dismiss);
-  }, [onCancel]);
+  }, []);
 
   const sectionTitle =
     openSection === "all"
-      ? `今日全部启用板块（${settings.enabledSections
+      ? settings.enabledSections
           .map(s => (s === "papers" ? "论文迭代" : s === "awards" ? "比赛获奖" : "GitHub 开源"))
-          .join(" + ")}）`
+          .join("、")
       : openSection === "papers"
-      ? "前沿论文与版本迭代板块"
+      ? "论文迭代"
       : openSection === "awards"
-      ? "国内外比赛获奖板块"
-      : "GitHub 开源项目板块";
+      ? "比赛获奖"
+      : "GitHub 开源";
 
   const langText =
     settings.outputLanguage === "zh"
-      ? "统一生成中文文章"
+      ? "中文"
       : settings.outputLanguage === "en"
-      ? "统一生成英文文章 (English)"
-      : "保持搜索出来的原始语言（中英文混合）";
+      ? "英文"
+      : "保留原语言";
 
   const activeModelText =
     settings.aiProviderMode === "rules_only"
@@ -61,18 +65,13 @@ export const UpdateConfirmModal: React.FC<Props> = ({
       : `DeepSeek (${deepseekModelLabel(settings.deepseekBaseUrl, settings.deepseekModel)})`;
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4"
-      onClick={onCancel}
-      role="dialog"
-      aria-modal="true"
-    >
-      <div
-        className="w-full max-w-md rounded-2xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] overflow-hidden text-xs"
-        onClick={e => e.stopPropagation()}
-      >
+    <dialog ref={dialog} aria-labelledby="confirm-update-heading"
+      className="m-auto w-[min(28rem,94vw)] max-h-[92dvh] overflow-y-auto rounded-xl bg-[var(--pv-surface)] text-[var(--pv-text)] border border-[var(--pv-border)] text-sm backdrop:bg-black/40"
+      onCancel={event => { event.preventDefault(); onCancel(); }}
+      onClick={event => { if (event.target === event.currentTarget) onCancel(); }}>
+      <div>
         <header className="px-5 py-3.5 bg-[var(--pv-bg-elevated)] border-b border-[var(--pv-border)] flex items-center justify-between">
-          <h3 className="text-sm font-bold text-[var(--pv-text)]">确认更新并生成每日 .md 文档</h3>
+          <h3 id="confirm-update-heading" className="text-base font-semibold">采集今日线索</h3>
           <button
             type="button"
             onClick={onCancel}
@@ -86,11 +85,11 @@ export const UpdateConfirmModal: React.FC<Props> = ({
         <div className="p-5 space-y-4">
           <div className="p-3.5 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-1.5 text-[var(--pv-text-secondary)]">
             <div>
-              <span className="font-semibold text-[var(--pv-text)]">更新板块：</span>
+              <span className="mr-3 font-semibold text-[var(--pv-text)]">采集内容</span>
               {sectionTitle}
             </div>
             <label className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-[var(--pv-text)]">本次生成范围</span>
+              <span className="font-semibold text-[var(--pv-text)]">采集地区</span>
               <select
                 value={regionScope}
                 onChange={e => setRegionScope(e.target.value as RegionScope)}
@@ -102,18 +101,18 @@ export const UpdateConfirmModal: React.FC<Props> = ({
               </select>
             </label>
             <div>
-              <span className="font-semibold text-[var(--pv-text)]">输出语言：</span>
+              <span className="mr-3 font-semibold text-[var(--pv-text)]">输出语言</span>
               {langText}
             </div>
             <div>
-              <span className="font-semibold text-[var(--pv-text)]">使用模型：</span>
+              <span className="mr-3 font-semibold text-[var(--pv-text)]">使用模型</span>
               {activeModelText}
             </div>
           </div>
 
           <label className="block space-y-1">
             <span className="font-semibold text-[var(--pv-text)]">
-              本次聚焦主题或关键词（选填，留空则按该板块日常巡航更新）
+              关键词（选填）
             </span>
             <input
               type="text"
@@ -134,9 +133,10 @@ export const UpdateConfirmModal: React.FC<Props> = ({
               checked={dontAskAgain}
               onChange={e => setDontAskAgain(e.target.checked)}
             />
-            <span>以后点击板块更新按钮直接自动更新，不再每次弹出确认（可在设置中随时开启）</span>
+            <span>下次直接采集，可在设置中恢复确认</span>
           </label>
 
+          <p className="text-xs text-[var(--pv-text-muted)]">采集后自动归档，并生成 Markdown 文档。</p>
           <div className="flex items-center justify-end gap-2 pt-1">
             <button
               type="button"
@@ -158,11 +158,11 @@ export const UpdateConfirmModal: React.FC<Props> = ({
               className="px-4 py-2 rounded-xl bg-[var(--pv-primary)] hover:bg-[var(--pv-primary-hover)] text-[var(--pv-primary-fg)] font-semibold inline-flex items-center gap-1.5"
             >
               <IconRefresh />
-              <span>确认更新并生成 .md</span>
+              <span>确认采集</span>
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };

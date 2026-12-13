@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import { isRecentMajorChange } from "../executiveReading";
 import { exportDiligenceBrief, fetchBatchDiligence, fetchBatchHistory, fetchWatchlist,
   patchWorkspaceTracking, retryBatchDiligence, runBatchDiligence } from "../services/apiClient";
@@ -7,6 +7,7 @@ import { trackingLabels } from "../workspaceReading";
 import { anchorLabel } from "../researchReading";
 import { AuditEvidenceDrawer, auditDecision, claimLabels, type AuditDrawerRequest, type AuditEvidence } from "./AuditEvidenceDrawer";
 import { businessLink, businessText, EvidenceBadge, evidenceCount, VitalityBadge } from "./ExecutiveEvidence";
+import { IconChevronDown } from "./Icons";
 import {
   DiligenceReportView, WorkspaceLink, workspaceButton, workspaceField, workspacePrimary
 } from "./DiligenceReportView";
@@ -74,7 +75,7 @@ function rowActivity(row: BatchRow) {
   return undefined;
 }
 
-function RowDecision({ row }: { row: BatchRow }) {
+function RowDecision({ row, compact = false }: { row: BatchRow; compact?: boolean }) {
   const verdict = row.awardClaim?.verdict;
   const status = rowActivity(row);
   const reason = row.error || (row.checkStatus === "complete" && row.awardClaim?.reason) ||
@@ -84,11 +85,11 @@ function RowDecision({ row }: { row: BatchRow }) {
     <span className="executive-chip" data-tone={verdict === "match" ? "positive" : "review"}>
       奖项 · {verdict ? claimLabels[verdict] : "旧版待复核"}
     </span>
-    {reason && <p className="mt-1 text-xs text-[var(--pv-text-secondary)]">{businessText(reason)}</p>}
+    {!compact && reason && <p className="mt-1 text-xs text-[var(--pv-text-secondary)]">{businessText(reason)}</p>}
     {status ? <div className="mt-1"><VitalityBadge value={status} /></div>
       : hasCurrentProject(row) && activity && activity.verdict !== "match" && <div className="mt-1">
         <span className="executive-chip" data-tone="review">赛后活动 · {claimLabels[activity.verdict]}</span>
-        {activity.reason && activity.reason !== reason &&
+        {!compact && activity.reason && activity.reason !== reason &&
           <p className="mt-1 text-xs text-[var(--pv-text-secondary)]">{businessText(activity.reason)}</p>}
       </div>}
   </>;
@@ -193,8 +194,9 @@ function RowCorrection({ row, disabled, onCheck }: {
 }
 
 
-export function BatchResults({ batch, backendOnline = true, busy = false, onRetry }: {
-  batch: BatchDiligence; backendOnline?: boolean; busy?: boolean; onRetry?: (input: BatchRetry) => void;
+export function BatchResults({ batch, backendOnline = true, busy = false, reused = false, onRetry, onReturn }: {
+  batch: BatchDiligence; backendOnline?: boolean; busy?: boolean; reused?: boolean;
+  onRetry?: (input: BatchRetry) => void; onReturn?: () => void;
 }) {
   const [showAll, setShowAll] = useState(false);
   const [activeFilter, setActiveFilter] = useState<BatchFilter>("all");
@@ -207,6 +209,8 @@ export function BatchResults({ batch, backendOnline = true, busy = false, onRetr
   const [selectedProjects, setSelectedProjects] = useState<ReadonlySet<string>>(new Set());
   const [saving, setSaving] = useState(false);
   const [exportError, setExportError] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  const expandedRow = useRef<HTMLTableRowElement>(null);
   const { totals } = batch;
   const noChanges = new Set<string>();
   const keys = majorKeys ?? noChanges;
@@ -222,9 +226,16 @@ export function BatchResults({ batch, backendOnline = true, busy = false, onRetr
   const rows = batch.rows.map((row, index) => ({ row, index }))
     .filter(({ row }) => (showAll || row.softwareTrack !== "other" || row.disposition === "duplicate") &&
       batchFilterMatches(row, activeFilter, keys));
-  const active = selected !== null && rows.some(row => row.index === selected) ? batch.rows[selected] : null;
   const trackableIds = new Set(batch.rows.map(followUpId).filter(Boolean));
   const selectedIds = [...selectedProjects].filter(id => trackableIds.has(id));
+
+  useEffect(() => {
+    heading.current?.scrollIntoView({ block: "start" });
+  }, [batch.id, reused]);
+
+  useEffect(() => {
+    expandedRow.current?.scrollIntoView({ block: "start", inline: "nearest" });
+  }, [selected]);
 
   useEffect(() => {
     if (!backendOnline) return;
@@ -269,22 +280,30 @@ export function BatchResults({ batch, backendOnline = true, busy = false, onRetr
     <section aria-labelledby="batch-result-heading" className="space-y-4">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="space-y-1">
-          <h3 id="batch-result-heading" className="text-xl font-bold">名单穿透核验总表</h3>
-          <p className={subtle}>核验时间 <BatchTime value={batch.completedAt || batch.capturedAt} /> · 名单 {totals.total} 行 · 确认独立仓库 {totals.verifiedRepositories} 个</p>
-          <p className={subtle}>有效 {totals.valid ?? "—"} 行 · 重复 {totals.duplicate ?? "—"} 行 · 排除 {totals.excluded ?? "—"} 行 · 奖项冲突 {totals.awardConflicts ?? 0} 行</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <h3 ref={heading} id="batch-result-heading" className="scroll-mt-5 text-xl font-bold">名单穿透核验总表</h3>
+            {onReturn && <button type="button" className="text-sm font-semibold text-[var(--pv-link)] hover:underline"
+              onClick={onReturn}>返回导入</button>}
+          </div>
+          <p className={subtle}>
+            {reused && <span role="status">已复用历史结果 · 原核验时间 </span>}
+            {!reused && (batch.parentId ? "复查时间 " : "核验时间 ")}
+            <BatchTime value={batch.completedAt || batch.capturedAt} /> · 名单 {totals.total} 行 · 确认独立仓库 {totals.verifiedRepositories} 个
+          </p>
+          {(totals.valid !== totals.total || totals.duplicate || totals.excluded || totals.awardConflicts) ?
+            <p className={subtle}>有效 {totals.valid ?? "—"} 行 · 重复 {totals.duplicate ?? "—"} 行 · 排除 {totals.excluded ?? "—"} 行 · 奖项冲突 {totals.awardConflicts ?? 0} 行</p> : null}
           {totals.independentProjects != null && <p className={subtle}>
             赛后有开发记录 {totals.postAwardActive} 项 · 仅见赛前或获奖时活动 {totals.stalled} 项
           </p>}
-          {batch.parentId && <p className={subtle}>复查批次。原批次可在核验历史查看。</p>}
         </div>
         <div className="flex flex-wrap gap-2">
           {onRetry && <>
-            <button type="button" className={workspaceButton} disabled={busy || !backendOnline || !totals.failed}
-              onClick={() => onRetry({ mode: "failed" })}>仅重试失败项</button>
+            {Boolean(totals.failed) && <button type="button" className={workspaceButton} disabled={busy || !backendOnline}
+              onClick={() => onRetry({ mode: "failed" })}>仅重试失败项</button>}
             <button type="button" className={workspaceButton} disabled={busy || !backendOnline}
               onClick={() => onRetry({ mode: "all" })}>重新核验全部</button>
           </>}
-          <button type="button" className={workspaceButton} disabled={saving || busy || !backendOnline} onClick={() => void saveBrief()}>
+          <button type="button" className={workspacePrimary} disabled={saving || busy || !backendOnline} onClick={() => void saveBrief()}>
             {saving ? "正在生成…" : "导出批量简报"}
           </button>
         </div>
@@ -294,23 +313,26 @@ export function BatchResults({ batch, backendOnline = true, busy = false, onRetr
       {trackingError && <p role="alert" className="text-sm text-[var(--pv-stale-fg)]">{trackingError}</p>}
       <div role="group" aria-label="名单核验指标" className="executive-kpis batch-kpis">
         {metrics.map(([key, label, value, detail]) => <button key={key} type="button" className="executive-kpi"
-          aria-pressed={activeFilter === key} onClick={() => { setActiveFilter(key); setSelected(null); }}>
+          aria-pressed={activeFilter === key} onClick={() => { setActiveFilter(activeFilter === key ? "all" : key); setSelected(null); }}>
           <span>{label}</span>
           <strong>{value}</strong>
           <small>{detail}</small>
         </button>)}
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <label className="inline-flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={showAll} onChange={event => setShowAll(event.target.checked)} />
+      <div className="flex flex-wrap items-center gap-3">
+        <span role="status" className={subtle}>显示 {rows.length} / {batch.rows.length} 行</span>
+        {activeFilter !== "all" && <button type="button" className="text-sm font-semibold text-[var(--pv-link)] hover:underline"
+          onClick={() => { setActiveFilter("all"); setSelected(null); }}>清除筛选</button>}
+        {batch.rows.some(row => row.softwareTrack === "other" && row.disposition !== "duplicate") && <label className="inline-flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={showAll} onChange={event => { setShowAll(event.target.checked); setSelected(null); }} />
           显示全学科原始记录
-        </label>
+        </label>}
         {selectedIds.length > 0 && <button type="button" className={workspaceButton}
           disabled={busy || !backendOnline || updating.size > 0}
           onClick={() => void Promise.all(selectedIds.map(id => saveFollowUp(id, "watching")))}>
           将所选 {selectedIds.length} 个项目加入盯盘池
         </button>}
-        <button type="button" className={workspaceButton} aria-haspopup="dialog" onClick={() => setAudit({
+        <button type="button" className={workspaceButton + " ml-auto"} aria-haspopup="dialog" onClick={() => setAudit({
           title: "获奖名单原件", evidence: [inputEvidence(batch)], focusEvidence: batch.inputSha256,
           initialTab: "sources"
         })}>核验名单原件</button>
@@ -333,11 +355,16 @@ export function BatchResults({ batch, backendOnline = true, busy = false, onRetr
                 .map(claim => businessLink(claim.value)).filter(Boolean) ?? [];
               const projectId = followUpId(row);
               const trackingState = projectId && (tracking[projectId] ?? row.trackingState);
-              return <tr key={index} className={selected === index ? "bg-[var(--pv-surface-subtle)]" : ""}>
+              const expanded = selected === index;
+              return <Fragment key={index}>
+              <tr ref={expanded ? expandedRow : undefined} className={expanded ? "scroll-mt-10 bg-[var(--pv-surface-subtle)]" : ""}>
                 <td className={tableCell}>
-                  <button type="button" aria-expanded={selected === index} aria-controls="batch-row-proof"
-                    className="text-start font-semibold text-[var(--pv-link)] hover:underline"
-                    onClick={() => setSelected(current => current === index ? null : index)}>{businessText(row.title)}</button>
+                  <button type="button" aria-expanded={expanded} aria-controls={expanded ? "batch-row-proof" : undefined}
+                    className="inline-flex items-baseline gap-1 text-start font-semibold text-[var(--pv-link)] hover:underline"
+                    onClick={() => setSelected(expanded ? null : index)}>
+                    <IconChevronDown className={`h-3.5 w-3.5 shrink-0 self-start mt-1 ${expanded ? "" : "-rotate-90"}`} />
+                    {businessText(row.title)}
+                  </button>
                   {row.institution && <p className="mt-1 text-xs text-[var(--pv-text-secondary)]">{businessText(row.institution)}</p>}
                 </td>
                 <td className={tableCell}>
@@ -346,7 +373,7 @@ export function BatchResults({ batch, backendOnline = true, busy = false, onRetr
                   {row.anchor && <p className="mt-1 break-words text-xs text-[var(--pv-text-secondary)]">{anchorLabel(row.anchor)}</p>}
                 </td>
                 <td className={tableCell}>
-                  <RowDecision row={row} />
+                  <RowDecision row={row} compact={expanded} />
                   {row.disposition === "duplicate" && <p className={subtle}>重复行</p>}
                   {row.disposition === "excluded" && <p className={subtle}>已排除</p>}
                   {row.checkedAt && <p className="text-xs text-[var(--pv-text-secondary)]">判定 <BatchTime value={row.checkedAt} /></p>}
@@ -379,31 +406,29 @@ export function BatchResults({ batch, backendOnline = true, busy = false, onRetr
                     </select>
                   </label></div> : <span className={subtle}>暂无跟进记录</span>}
                 </td>
-              </tr>;
+              </tr>
+              {expanded && <tr role="presentation"><td role="presentation" colSpan={5} className="bg-[var(--pv-surface-subtle)] p-3">
+                <section id="batch-row-proof" aria-label="项目核验结论" className="space-y-3">
+                  {row.originalText && <p className={subtle}>名单原文 · {row.originalText}</p>}
+                  <div><RowDecision row={row} /></div>
+                  {Boolean(row.links?.length) && <ul className="space-y-1 text-sm">{row.links?.map(link =>
+                    <li key={link.url}><WorkspaceLink value={link.url}>{link.kind} · {link.url}</WorkspaceLink> · {link.reason}</li>)}</ul>}
+                  {onRetry && row.disposition !== "duplicate" && row.disposition !== "excluded" &&
+                    <RowCorrection row={row} disabled={busy || !backendOnline}
+                      onCheck={update => onRetry({ mode: "row", rowIndex: index, ...update })} />}
+                  {row.report && <section aria-label="独立发现" className="space-y-2">
+                    <h4 className="font-bold" aria-label={discoveryTitle(row.report)}>独立发现</h4>
+                    <DiligenceReportView report={row.report} />
+                  </section>}
+                </section>
+              </td></tr>}
+              </Fragment>;
             })}
           </tbody>
         </table>
       </div> : <p className={subtle} role="status">
         {activeFilter === "major" && majorKeys === null ? "暂无可用盯盘对照。" : "当前筛选暂无匹配项目。"}
       </p>}
-      <div id="batch-row-proof">
-        {active && <section aria-label="项目核验结论" className="space-y-3">
-          <div className="executive-card space-y-3 p-4">
-            <h4 className="font-bold">{businessText(active.title)} · 名单行</h4>
-            {active.originalText && <p className={subtle}>{active.originalText}</p>}
-            <RowDecision row={active} />
-            {Boolean(active.links?.length) && <ul className="space-y-1 text-sm">{active.links?.map(link =>
-              <li key={link.url}><WorkspaceLink value={link.url}>{link.kind} · {link.url}</WorkspaceLink> · {link.reason}</li>)}</ul>}
-            {onRetry && active.disposition !== "duplicate" && active.disposition !== "excluded" &&
-              <RowCorrection key={selected} row={active} disabled={busy || !backendOnline}
-                onCheck={update => onRetry({ mode: "row", rowIndex: selected!, ...update })} />}
-          </div>
-          {active.report && <section aria-label="独立发现" className="space-y-2">
-            <h4 className="font-bold">{discoveryTitle(active.report)}</h4>
-            <DiligenceReportView report={active.report} />
-          </section>}
-        </section>}
-      </div>
       <AuditEvidenceDrawer request={audit} onClose={() => setAudit(null)} />
     </section>
   );
@@ -419,6 +444,7 @@ export function BatchDiligenceView({ backendOnline }: { backendOnline: boolean }
   const [history, setHistory] = useState<BatchHistoryItem[]>([]);
   const [historyError, setHistoryError] = useState("");
   const [reused, setReused] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
   const inFlight = useRef(false);
   const activeBatchId = batch && batch.status !== "done" ? batch.id : undefined;
   const running = Boolean(activeBatchId) || pending;
@@ -500,22 +526,24 @@ export function BatchDiligenceView({ backendOnline }: { backendOnline: boolean }
 
   return (
     <div className="space-y-6">
-      <form className="executive-card space-y-4 p-4 sm:p-5" onSubmit={event => void submit(event)}>
+      <form ref={form} className="executive-card scroll-mt-24 space-y-4" onSubmit={event => void submit(event)}>
         <div className="grid gap-4 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
           <label className="grid content-start gap-2 text-sm font-semibold">
             粘贴获奖名单
-            <textarea className={workspaceField + " min-h-32 w-full resize-y"} rows={4} disabled={running || Boolean(file)}
-              placeholder="每行一个项目，列用 | 分隔：作品名 | 学校或团队 | 赛事与奖级"
+            <textarea className={workspaceField + " min-h-32 w-full resize-y font-normal"} rows={4} disabled={running || Boolean(file)}
+              placeholder="作品名 | 学校或团队 | 赛事与奖级 | 来源链接（可选）"
               aria-describedby="batch-official-help"
               value={text} onChange={event => setText(event.target.value)} />
-            <span id="batch-official-help" className="text-xs font-normal text-[var(--pv-text-secondary)]">第 4 列起可填公开来源。GitHub 或 Gitee 链接作为待核验仓库。</span>
+            <span id="batch-official-help" className="text-xs font-normal text-[var(--pv-text-secondary)]">
+              {file ? "本次只核验所选文件。移除文件后可继续粘贴。" : "每行一个项目，用 | 分列。第 4 列起可填公开来源或候选仓库。"}
+            </span>
           </label>
           <div className="grid content-start gap-2" onDragOver={event => { event.preventDefault(); if (!running) setDragging(true); }}
             onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); selectFiles(event.dataTransfer.files); }}>
-            <p className="text-sm font-semibold">导入名单文件</p>
+            <p className="text-sm font-semibold">或导入名单文件</p>
             <label className={`grid min-h-32 cursor-pointer place-content-center gap-2 rounded-lg border border-dashed px-4 py-4 text-center focus-within:outline-2 focus-within:outline-[var(--pv-primary)] ${dragging ? "border-[var(--pv-primary)] bg-[var(--pv-primary-soft)]" : "border-[var(--pv-border-strong)] bg-[var(--pv-surface)]"}`}>
               <span className="break-all text-sm font-semibold text-[var(--pv-link)]">{file?.name ?? "拖入名单或点击选择"}</span>
-              <span className="text-xs text-[var(--pv-text-secondary)]">Excel .xlsx、.csv 或 .pdf</span>
+              <span className="text-xs text-[var(--pv-text-secondary)]">.xlsx、.csv、.pdf · 最大 20 MiB</span>
               <input type="file" aria-label="选择获奖名单文件" className="sr-only" accept=".xlsx,.csv,.pdf" disabled={running}
                 onChange={event => { selectFiles(event.target.files); event.target.value = ""; }} />
             </label>
@@ -523,33 +551,33 @@ export function BatchDiligenceView({ backendOnline }: { backendOnline: boolean }
               className="justify-self-start text-xs font-semibold text-[var(--pv-link)] hover:underline">移除文件</button>}
           </div>
         </div>
-        <button type="submit" className={workspacePrimary} disabled={!backendOnline || running || !file && !text.trim()}>
-          {running ? "正在核验名单…" : "开始批量穿透尽调"}
-        </button>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button type="submit" className={workspacePrimary} disabled={!backendOnline || running || !file && !text.trim()}>
+            {running ? "正在核验名单…" : "开始批量穿透尽调"}
+          </button>
+          {history.length > 0 && <label className="flex min-w-0 items-center gap-2 text-sm">
+            <span className="shrink-0">批次历史</span>
+            <select className={workspaceField + " min-w-0 max-w-96"} value={batch?.id ?? ""} disabled={running}
+              onChange={event => {
+                const id = event.target.value;
+                if (id) void openBatch(() => fetchBatchDiligence(id), "无法读取所选批次。");
+              }}>
+              <option value="">查看已保存的批次</option>
+              {history.map(item => <option value={item.id} key={item.id}>
+                {item.capturedAt ? new Date(item.capturedAt).toLocaleString("zh-CN") : "旧版日期未记录"} · {item.inputFilename || "粘贴名单"}
+                {item.parentId ? " · 复查" : ""} · {item.id.slice(-8)}
+              </option>)}
+            </select>
+          </label>}
+        </div>
         {running && <p role="status" className={subtle}>
           {activeBatchId && batch ? `已处理 ${batch.processed} / ${batch.totalToCheck} 个目标项目` : "正在读取名单。"}
         </p>}
         {error && <p role="alert" className="text-sm text-[var(--pv-stale-fg)]">{error}</p>}
-      </form>
-      <section className="executive-card space-y-2 p-4" aria-label="批次历史">
-        <label className="grid gap-2 text-sm font-semibold">
-          批次历史
-          <select className={workspaceField} value={batch?.id ?? ""} disabled={running || !history.length}
-            onChange={event => {
-              const id = event.target.value;
-              if (id) void openBatch(() => fetchBatchDiligence(id), "无法读取所选批次。");
-            }}>
-            <option value="">选择已保存的批次</option>
-            {history.map(item => <option value={item.id} key={item.id}>
-              {item.capturedAt ? new Date(item.capturedAt).toLocaleString("zh-CN") : "旧版日期未记录"} · {item.inputFilename || "粘贴名单"}
-              {item.parentId ? " · 复查" : ""} · {item.id.slice(-8)}
-            </option>)}
-          </select>
-        </label>
         {historyError && <p role="status" className={subtle}>{historyError}</p>}
-        {reused && batch && <p role="status" className={subtle}>已复用历史结果 · 原核验时间 <BatchTime value={batch.completedAt || batch.capturedAt} /></p>}
-      </section>
-      {batch?.status === "done" && <BatchResults key={batch.id} batch={batch} backendOnline={backendOnline} busy={running}
+      </form>
+      {batch?.status === "done" && <BatchResults key={batch.id} batch={batch} backendOnline={backendOnline} busy={running} reused={reused}
+        onReturn={() => form.current?.scrollIntoView({ block: "start" })}
         onRetry={input => void openBatch(() => retryBatchDiligence(batch.id, input), "无法启动复查。", true)} />}
     </div>
   );

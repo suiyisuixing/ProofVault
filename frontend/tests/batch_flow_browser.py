@@ -85,6 +85,10 @@ def checks(base: str, folder: Path) -> None:
         batch_api = base + "/api/v1/workspace/batches"
 
         input_box.fill("\n".join(UNKNOWN))
+        page.get_by_role("button", name="单项目尽调", exact=True).click()
+        expect(input_box).not_to_be_visible()
+        page.get_by_role("button", name="获奖名单批量尽调").click()
+        expect(input_box).to_have_value("\n".join(UNKNOWN))
         with page.expect_response(lambda response: response.url == batch_api and response.request.method == "POST") as submitted:
             go.click()
         unknown_id = submitted.value.json()["id"]

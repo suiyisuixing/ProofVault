@@ -6,7 +6,7 @@ ProofVault 在 Windows 10/11 上以本机浏览器界面运行。后端监听 `1
 
 1. 安装 [Python 3.11–3.13](https://www.python.org/downloads/windows/) 和 [Node.js](https://nodejs.org/en/download/)。Node.js 20–26 可兼容，当前新装建议使用仍获安全维护的 LTS 版本。Python 安装程序可保留 `py.exe` 启动器。Node.js 安装应包含 npm。
 2. 克隆仓库或解压源码，进入能访问 `backend/`、`frontend/` 和 `scripts/` 的仓库根目录，打开 Windows PowerShell。
-3. 运行下面的命令。脚本复用有效的原生 Python 环境，首次运行会创建 `backend/.venv`，安装依赖、编译前端并启动本机服务。浏览器会自动打开「设置与信源状态」中的「AI 模型与本地部署」。
+3. 运行下面的命令。脚本复用有效的原生 Python 环境，首次运行会创建 `backend/.venv`，安装依赖、编译前端并启动本机服务。浏览器会自动打开「设置」中的「AI 模型与本地部署」。
 
 ```powershell
 .\scripts\windows\setup_and_run.ps1
@@ -41,7 +41,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\windows\
 
 普通赛事页面、公开接口和 PDF、Excel、Word 名单默认走轻量抓取，名单解析依赖随核心后端安装。遇到符合条件的公开动态页面才会使用 Crawl4AI。缺少 Crawl4AI 或 Chromium 时，可在「投研研究」查看该来源的离线状态并继续使用其他来源。
 
-公开订阅源免登录。在「设置与信源状态」的「每日内容与范围语言」中可编辑 RSS、Atom 或 JSON Feed，也可在尽调台粘贴公开的公众号文章链接。浏览器验证页和限流会被跳过，已存的哈希快照仍可离线读取。 [中文信源与可选本地兼容接口](CHINESE_SOURCES.md)
+公开订阅源免登录。在「设置」的「每日内容与范围语言」中可编辑 RSS、Atom 或 JSON Feed，也可在尽调台粘贴公开的公众号文章链接。浏览器验证页和限流会被跳过，已存的哈希快照仍可离线读取。 [中文信源与可选本地兼容接口](CHINESE_SOURCES.md)
 
 关闭浏览器窗口后，只要 PowerShell 中的 ProofVault 服务仍在运行，定时采集和盯盘就会继续。退出服务或关机后，下次启动会补跑已启用规则错过的最近一期，并复测到期的盯盘项目。运行中的任务与启动补跑共用任务记录，补跑失败会保留已有观测。
 

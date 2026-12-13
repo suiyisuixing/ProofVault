@@ -2,9 +2,9 @@
 
 ## 1. Visual Identity & Core Thesis
 
-ProofVault opens on 项目与名单穿透尽调. The other destinations are 线索发现流 and 盯盘与异动. Keep filters and archive dates visible. Distinguish the latest available archive from today’s collection. Single-project and batch inputs share the same source-linked reports. Batch results start with aggregate counts and a compact table, then disclose the selected row's evidence. The workbench retains the established dense editorial typography and semantic color tokens.
+ProofVault opens on 线索发现流 → 每日内容. The other destinations are 项目与名单尽调 and 盯盘与异动. Keep content types and regions visible. Show the date rail by default only when there are multiple archives on a wide screen. Keep a calendar button for reopening it. Distinguish the latest available archive from today’s collection. Single-project and batch inputs share the same source-linked reports. Batch results start with aggregate counts and a compact table, then disclose the selected row's evidence. The workbench retains the established dense editorial typography and semantic color tokens.
 
-Discovery groups daily reading, search, and the GitHub leaderboard. Archive and watchlist views remain readily accessible. Article cards show source and reading information. Only project cards display repository, license and development metrics. Reports distinguish award or publication, first capture, and latest development activity.
+Discovery groups daily reading, search, and the GitHub leaderboard. Use one search box with an explicit scope. Long entries open in place. Preserve the active date, filters, expanded text and reading position during a visit to the workbench. Archive and watchlist views remain readily accessible. Article cards show source and reading information. Only project cards display repository, license and development metrics. Reports distinguish award or publication, first capture, and latest development activity.
 
 ## 2. Multi-Theme Semantic Color Architecture
 
@@ -12,7 +12,7 @@ All components bind strictly to `--pv-*` CSS custom properties rather than hardc
 
 | Theme ID | Display Name | Ground (`--pv-bg`) | Surface (`--pv-surface`) | Primary Accent (`--pv-primary`) | Character |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `daylight-archival` | 日光宣纸 · 真源绿 | `#F5F2EB` | `#FFFFFF` | `#14532D` | Warm mineral paper & deep forest ink for daytime reading |
+| `daylight-archival` | 日光宣纸 · 真源绿 | `#F3F5F6` | `#FFFFFF` | `#164C43` | Light gray and deep green ink for daytime reading |
 | `obsidian-cobalt` | 曜石电光 · 证猎蓝 | `#09090B` | `#131318` | `#2563EB` | Crisp titanium obsidian & electric cobalt for rapid verification |
 | `abyssal-emerald` | 深海声呐 · 极光青 | `#0B1018` | `#131C2B` | `#10B981` | Deep slate & emerald telemetry for low-light dual-monitor stations |
 | `nordic-cobalt` | 晨雾岩白 · 皇家蓝 | `#F3F5F9` | `#FFFFFF` | `#1D4ED8` | Cool daylight slate & royal blue aligned with macOS Aqua light |

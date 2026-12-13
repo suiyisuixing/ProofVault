@@ -139,7 +139,9 @@ export const SettingsAndManualModal: React.FC<Props> = ({
   const [confirmBefore, setConfirmBefore] = useState<boolean>(settings.confirmBeforeUpdate);
   const [auditExpanded, setAuditExpanded] = useState<boolean>(settings.auditDefaultExpanded);
   const [contentSavedMsg, setContentSavedMsg] = useState<string>("");
-  const [feedInput, setFeedInput] = useState(() => (settings.researchFeedUrls ?? settings.researchFeedDefaults).join("\n"));
+  // Preferences arrive after mount. Use them until the user starts editing.
+  const [feedDraft, setFeedInput] = useState<string | null>(null);
+  const feedInput = feedDraft ?? (settings.researchFeedUrls ?? settings.researchFeedDefaults).join("\n");
   const [feedSavedMsg, setFeedSavedMsg] = useState("");
 
   // Tab 2: Multi-Engine, Multi-Version Pricing & Local LLM
@@ -210,6 +212,9 @@ export const SettingsAndManualModal: React.FC<Props> = ({
   const [updaterFeedback, setUpdaterFeedback] = useState("");
   const [updaterError, setUpdaterError] = useState("");
   const mountedRef = useRef(true);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const feedField = useRef<HTMLTextAreaElement>(null);
+  const jumpToFeeds = useRef(false);
 
   useEffect(() => {
     if (!openTab || activeTab !== "models" || !backendOnline) return;
@@ -237,6 +242,8 @@ export const SettingsAndManualModal: React.FC<Props> = ({
       setLocalKey("");
       setGhToken("");
       setContentSavedMsg("");
+      setFeedSavedMsg("");
+      setFeedInput(null);
       setModelsSavedMsg("");
       setObsMsg("");
       setObsError("");
@@ -292,10 +299,22 @@ export const SettingsAndManualModal: React.FC<Props> = ({
 
   useEffect(() => {
     if (!openTab) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [openTab, activeTab, onClose]);
+    const panel = dialog.current;
+    const previous = document.activeElement;
+    panel?.showModal();
+    return () => {
+      panel?.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [openTab]);
+
+  useEffect(() => {
+    if (activeTab === "content" && jumpToFeeds.current) {
+      jumpToFeeds.current = false;
+      feedField.current?.focus({ preventScroll: true });
+      feedField.current?.scrollIntoView({ block: "center" });
+    }
+  }, [activeTab]);
 
   useEffect(() => { setFormError(""); }, [activeTab, openTab]);
 
@@ -341,6 +360,47 @@ export const SettingsAndManualModal: React.FC<Props> = ({
     }
   };
 
+  function modelOptions(provider: "deepseek" | "google") {
+    const deepseek = provider === "deepseek";
+    const versions = deepseek ? DEEPSEEK_MODEL_VERSIONS : GOOGLE_GEMINI_MODEL_VERSIONS;
+    const candidates = deepseek ? dsCandidates : ggCandidates;
+    const model = deepseek ? dsModel : ggModel;
+    const selectModel = deepseek ? setDsModel : setGgModel;
+    return (
+      <details className="space-y-2">
+        <summary className="cursor-pointer font-semibold text-[var(--pv-link)]">
+          选择模型、备用版本与价格
+        </summary>
+        <p className="text-[var(--pv-text-muted)]">
+          单选主用模型，勾选可自动轮换的版本。{" "}
+          <a className="underline" target="_blank" rel="noreferrer"
+            href={deepseek ? "https://api-docs.deepseek.com/quick_start/pricing/" : "https://aistudio.google.com/docs/pricing"}>
+            {deepseek ? "DeepSeek" : "Google"} 官方价格表
+          </a>
+        </p>
+        {versions.map(ver => (
+          <div key={ver.id} className="py-2 space-y-1 border-t border-[var(--pv-border)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex flex-wrap items-center gap-1.5 font-semibold cursor-pointer">
+                <input type="radio" name={provider + "-model"} checked={model === ver.id} onChange={() => selectModel(ver.id)} className="accent-[var(--pv-primary)]" />
+                {ver.name}
+                <span className="mono font-normal text-[var(--pv-text-muted)]">{ver.id}</span>
+              </label>
+              <label className="inline-flex items-center gap-1">
+                <input type="checkbox" aria-label={ver.name + " 自动轮换"} checked={candidates.includes(ver.id)}
+                  disabled={candidates.length === 1 && candidates[0] === ver.id} onChange={() => toggleCandidateModel(provider, ver.id)}
+                  className="accent-[var(--pv-primary)]" />
+                自动轮换
+              </label>
+            </div>
+            <p className="text-[var(--pv-text-muted)]">{ver.description}</p>
+            <p className="tabular">{modelPrices[ver.id] || "费率见官方价格表。"}</p>
+          </div>
+        ))}
+      </details>
+    );
+  }
+
   // GitHub Updater actions
   const handleToggleAutoCheck = async (nextVal: boolean) => {
     setAutoCheck(nextVal);
@@ -358,7 +418,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
         autoUpdateCheck: nextVal,
         autoUpdateDownload: nextDownload
       });
-      setUpdaterFeedback(nextVal ? "已开启自动检查 GitHub 最新版本" : "已切换为手动检查更新模式");
+      setUpdaterFeedback(nextVal ? "已自动检查更新" : "已切换为手动检查更新模式");
     } catch (err) {
       setUpdaterError(err instanceof Error ? err.message : "保存自动更新开关失败");
     }
@@ -413,7 +473,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
         setUpdaterFeedback("");
       } else if (checked.updateAvailable) {
         setUpdaterFeedback(officialUpdate
-          ? `发现新版本 v${checked.latestVersion}，点击右侧「一键拉取并更新」即可升级。`
+          ? `发现新版本 v${checked.latestVersion}，点击「一键拉取并更新」即可升级。`
           : `该仓库发布了 v${checked.latestVersion}。你可以手动下载文件并核实来源。`);
       } else {
         setUpdaterFeedback(`当前版本 v${checked.currentVersion} 已是最新正式版。`);
@@ -508,272 +568,200 @@ export const SettingsAndManualModal: React.FC<Props> = ({
       case "downloaded":
         return { label: officialUpdate ? "安装包已核验就绪" : "文件已下载", cls: "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] border-[var(--pv-verified-fg)]" };
       case "error":
-        return { label: "更新检查异常", cls: "bg-[var(--pv-surface)] text-[var(--pv-danger-fg)] border-[var(--pv-danger-fg)]" };
+        return { label: "更新检查异常", cls: "bg-[var(--pv-surface)] text-[var(--pv-stale-fg)] border-[var(--pv-stale-fg)]" };
       default:
         return { label: "待检查更新", cls: "bg-[var(--pv-surface)] text-[var(--pv-text-muted)] border-[var(--pv-border)]" };
     }
   })();
 
+  const groups = [
+    { id: "sources", label: "信源状态", icon: IconShield },
+    { id: "content", label: "每日内容与范围语言", icon: IconBook },
+    { id: "models", label: "AI 模型与本地部署", icon: IconCpu },
+    { id: "schedules", label: "定时与链接补录", icon: IconClock },
+    { id: "obsidian", label: "Obsidian 知识库", icon: IconFolder },
+    { id: "updater", label: isTrial ? "版本信息" : "GitHub 自动更新", icon: IconGithub }
+  ] as const;
+  const current = activeTab === "manual" ? "schedules" : activeTab;
+
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
+    <dialog
+      ref={dialog}
+      className="m-auto h-[min(43rem,92dvh)] w-[min(62rem,96vw)] rounded-2xl bg-[var(--pv-surface)] text-[var(--pv-text)] border border-[var(--pv-border)] overflow-hidden backdrop:bg-black/40"
       aria-label="设置与信源状态"
+      aria-modal="true"
+      onCancel={event => { event.preventDefault(); onClose(); }}
+      onClick={event => { if (event.target === event.currentTarget) onClose(); }}
     >
-      <div
-        className="w-full max-w-4xl rounded-2xl bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] overflow-hidden"
-        onClick={e => e.stopPropagation()}
-      >
-        {/* Clean 5-Tab Modal Header */}
-        <header className="px-5 py-3.5 bg-[var(--pv-bg-elevated)] border-b border-[var(--pv-border)] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <button type="button" onClick={() => setActiveTab("sources")}
-              className={`executive-button ${activeTab === "sources" ? "is-primary" : ""}`}>
-              <IconShield className="w-3.5 h-3.5" /> 信源状态
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("content")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-                activeTab === "content"
-                  ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
-                  : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"
-              }`}
-            >
-              <IconBook className="w-3.5 h-3.5" />
-              每日内容与范围语言
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab("models")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-                activeTab === "models"
-                  ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
-                  : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"
-              }`}
-            >
-              <IconCpu className="w-3.5 h-3.5" />
-              AI 模型与本地部署
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab("obsidian")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-                activeTab === "obsidian"
-                  ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
-                  : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"
-              }`}
-            >
-              <IconFolder className="w-3.5 h-3.5" />
-              Obsidian 知识库
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab("schedules")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-                activeTab === "schedules" || activeTab === "manual"
-                  ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
-                  : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"
-              }`}
-            >
-              <IconClock className="w-3.5 h-3.5" />
-              定时与链接补录
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab("updater")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-                activeTab === "updater"
-                  ? "bg-[var(--pv-primary)] text-[var(--pv-primary-fg)]"
-                  : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"
-              }`}
-            >
-              <IconGithub />
-              <span>{isTrial ? "版本信息" : "GitHub 自动更新"}</span>
-              {!isTrial && updaterStatus.updateAvailable ? (
-                <span className="px-1.5 py-0.5 rounded bg-[var(--pv-award-bg)] border border-[var(--pv-award-border)] text-[var(--pv-award-fg)] mono tabular text-[11px] leading-none">
-                  v{updaterStatus.latestVersion}
-                </span>
-              ) : null}
-            </button>
-          </div>
-
+      <div className="h-full flex flex-col">
+        <header className="shrink-0 px-3 md:px-5 py-2.5 border-b border-[var(--pv-border)] flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold">设置</h2>
+          <select
+            aria-label="设置分类"
+            className="md:hidden executive-input min-w-0"
+            value={current}
+            onChange={event => setActiveTab(event.target.value as SettingsModalTab)}
+          >
+            {groups.map(group => <option key={group.id} value={group.id}>{group.label}</option>)}
+          </select>
           <button
             type="button"
             onClick={onClose}
             aria-label="关闭设置窗口"
-            className="p-1.5 rounded-lg text-[var(--pv-text-muted)] hover:text-[var(--pv-text)] shrink-0"
+            title="关闭设置 (Esc)"
+            className="p-2 rounded-lg text-[var(--pv-text-muted)] hover:bg-[var(--pv-surface-subtle)] shrink-0"
           >
             <IconClose />
           </button>
         </header>
-
-        <div className="p-5 max-h-[80vh] overflow-y-auto text-xs space-y-4">
-          {/* ================================================================
-              TAB 1: 每日内容范围、统一语言、板块开关与确认交互
-             ================================================================ */}
-          {formError && <p role="alert" className="pb-3 text-sm text-[var(--pv-danger-fg)]">{formError}</p>}
+        <div className="flex min-h-0 flex-1">
+          <nav aria-label="设置分类" className="hidden md:block shrink-0 w-48 bg-[var(--pv-bg-elevated)] border-r border-[var(--pv-border)] p-3 space-y-1 overflow-y-auto">
+            {groups.map(({ id, icon: Icon, label }) => (
+              <button
+                type="button"
+                key={id}
+                aria-current={current === id ? "page" : undefined}
+                onClick={() => setActiveTab(id)}
+                className={`flex w-full items-center gap-2 text-left px-2.5 py-2.5 rounded-lg text-[13px] ${
+                  current === id
+                    ? "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)] font-semibold"
+                    : "text-[var(--pv-text-secondary)] hover:bg-[var(--pv-surface-subtle)]"
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>
+                  {label}
+                  {id === "updater" && !isTrial && updaterStatus.updateAvailable && (
+                    <span className="block mono text-xs text-[var(--pv-award-fg)]">新版 v{updaterStatus.latestVersion}</span>
+                  )}
+                </span>
+              </button>
+            ))}
+          </nav>
+          <div key={activeTab} className="min-w-0 flex-1 p-3 md:p-5 overflow-y-auto overscroll-contain text-xs space-y-4 [overflow-wrap:anywhere] [&_input]:min-w-0 [&_select]:max-w-full scroll-pb-20">
+          {formError && <p role="alert" className="sticky top-0 z-10 p-3 text-sm bg-[var(--pv-stale-bg)] text-[var(--pv-stale-fg)] rounded-lg">{formError}</p>}
           {activeTab === "sources" && (
             <div className="space-y-5">
-              <section className="executive-card space-y-3" aria-label="本机连接">
-                <h2 className="text-base font-semibold">本机连接与信源</h2>
-                <p>ProofVault {appVersion} · {connectionLabel || (backendOnline ? "在线" : "离线核验模式")}{typeof libraryCount === "number" && libraryCount > 0 && ` · 实时库 ${libraryCount} 项`}</p>
+              <section className="space-y-3" aria-label="本机连接">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div>
+                    <h3 className="text-base font-semibold">本机连接</h3>
+                    <p className="mt-1 text-[var(--pv-text-secondary)]">ProofVault {appVersion} · {connectionLabel || (backendOnline ? "在线" : "离线核验模式")}{typeof libraryCount === "number" && libraryCount > 0 && ` · 实时库 ${libraryCount} 项`}</p>
+                  </div>
+                  {theme && onChangeTheme && <label className="flex flex-wrap items-center gap-2">
+                    外观
+                    <select className="executive-input" value={theme} onChange={event => onChangeTheme(event.target.value as ThemeId)}>
+                      {THEME_OPTIONS.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+                    </select>
+                  </label>}
+                </div>
                 <div className="flex flex-wrap gap-2">
                   {onRefreshConnection && <button type="button" className="executive-button" onClick={() => void onRefreshConnection()}>重新检查连接</button>}
-                  <button type="button" className="executive-button" onClick={() => setActiveTab("content")}>管理订阅源</button>
                   {onOpenRunAudit && <button type="button" className="executive-button" onClick={onOpenRunAudit}>打开运行审计记录</button>}
                 </div>
-                {theme && onChangeTheme && <label className="flex items-center gap-3">
-                  外观
-                  <select className="executive-input" value={theme} onChange={event => onChangeTheme(event.target.value as ThemeId)}>
-                    {THEME_OPTIONS.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
-                  </select>
-                </label>}
               </section>
-              {sources && <ResearchSourceDiagnostics sources={sources} />}
+              <div className="flex items-center justify-between gap-2 border-t border-[var(--pv-border)] pt-4">
+                <h3 className="text-base font-semibold">信源状态</h3>
+                <button type="button" className="executive-button" onClick={() => {
+                  jumpToFeeds.current = true;
+                  setActiveTab("content");
+                }}>管理订阅源</button>
+              </div>
+              {backendOnline && sources && <div className="[&_section]:lg:grid-cols-2 [&_section>div]:border-b [&_section>div]:pb-3 [&_section>div]:border-[var(--pv-border)]">
+                <ResearchSourceDiagnostics sources={sources} />
+              </div>}
+              {!backendOnline && <p role="status">连接本地引擎后可查看信源状态。</p>}
               {!sources && backendOnline && <p role="status">{checkingSources ? "正在读取信源状态…" : "暂未读取到信源状态。"}</p>}
             </div>
           )}
           {activeTab === "content" ? (
-            <div className="space-y-4">
-              {/* 1. Region Scope for .md Generation */}
-              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
-                <h3 className="text-sm font-bold text-[var(--pv-text)]">每日 .md 文档生成范围</h3>
-                <p className="text-[var(--pv-text-muted)]">
-                  自行指定每次生成的每日内容涵盖国内、海外还是全球联合信源。
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {(
-                    [
-                      { id: "all", title: "生成全球内容", desc: "国内 + 海外全部精选合并生成" },
-                      { id: "cn", title: "仅生成国内内容", desc: "专注国内赛事、中文社区与团队成果" },
-                      { id: "global", title: "仅生成海外内容", desc: "专注国际开源项目、arXiv 论文与赛事" }
-                    ] as const
-                  ).map(opt => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setRegionScope(opt.id)}
-                      className={`p-3 rounded-xl border text-left space-y-1 transition-colors ${
-                        regionScope === opt.id
-                          ? "bg-[var(--pv-primary-soft)] border-[var(--pv-primary)] text-[var(--pv-primary-soft-fg)]"
-                          : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text)] hover:bg-[var(--pv-surface-subtle)]"
-                      }`}
-                    >
-                      <div className="font-bold">{opt.title}</div>
-                      <div className="text-[var(--pv-text-muted)]">{opt.desc}</div>
-                    </button>
-                  ))}
-                </div>
+            <div className="space-y-3" onChange={() => setContentSavedMsg("")}>
+              <h3 className="text-base font-semibold">每日内容偏好</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="font-semibold">
+                  采集范围
+                  <select className="executive-input mt-1.5 w-full" value={regionScope} onChange={e => setRegionScope(e.target.value as RegionScope)}>
+                    <option value="all">国内与海外</option>
+                    <option value="cn">仅国内</option>
+                    <option value="global">仅海外</option>
+                  </select>
+                </label>
+                <label className="font-semibold">
+                  输出语言
+                  <select className="executive-input mt-1.5 w-full" value={outputLang} onChange={e => setOutputLang(e.target.value as OutputLanguage)}>
+                    <option value="zh">中文</option>
+                    <option value="en">英文</option>
+                    <option value="original">保留原语言</option>
+                  </select>
+                </label>
+                <label className="font-semibold">
+                  单次更新上限
+                  <select className="executive-input mt-1.5 w-full" value={updateSize} onChange={e => setUpdateSize(Number(e.target.value))}>
+                    {![10, 18, 28].includes(updateSize) && <option value={updateSize}>{updateSize} 篇</option>}
+                    <option value={10}>10 篇</option>
+                    <option value={18}>18 篇</option>
+                    <option value={28}>28 篇</option>
+                  </select>
+                </label>
               </div>
 
-              <label className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] flex items-center justify-between gap-3">
-                <span className="text-sm font-bold text-[var(--pv-text)]">单次更新篇数上限</span>
-                <select
-                  value={updateSize}
-                  onChange={e => setUpdateSize(Number(e.target.value))}
-                  className="px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text)]"
-                >
-                  {![10, 18, 28].includes(updateSize) && <option value={updateSize}>{updateSize} 篇</option>}
-                  <option value={10}>10 篇</option>
-                  <option value={18}>18 篇</option>
-                  <option value={28}>28 篇</option>
-                </select>
-              </label>
-
-              {/* 2. Unified Output Language */}
-              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
-                <h3 className="text-sm font-bold text-[var(--pv-text)]">每日内容文字语言统一规则</h3>
-                <p className="text-[var(--pv-text-muted)]">
-                  控制 AI 与整理引擎写入每日 .md 小文章的文字语种（保留项目原名、链接与真实数字不篡改）。
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {(
-                    [
-                      {
-                        id: "zh",
-                        title: "统一生成中文",
-                        desc: "无论原始网页或论文是英文还是中文，统一整理为通顺自然的中文小文章"
-                      },
-                      {
-                        id: "en",
-                        title: "统一生成英文 (English)",
-                        desc: "所有国内外项目与论文统一输出为规范的英文文章卡片"
-                      },
-                      {
-                        id: "original",
-                        title: "中英文混合（保持原语言）",
-                        desc: "搜索抓取出来是什么语言就保留什么语言，不做跨语种翻译"
-                      }
-                    ] as const
-                  ).map(opt => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setOutputLang(opt.id)}
-                      className={`p-3 rounded-xl border text-left space-y-1 transition-colors ${
-                        outputLang === opt.id
-                          ? "bg-[var(--pv-primary-soft)] border-[var(--pv-primary)] text-[var(--pv-primary-soft-fg)]"
-                          : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text)] hover:bg-[var(--pv-surface-subtle)]"
-                      }`}
-                    >
-                      <div className="font-bold">{opt.title}</div>
-                      <div className="text-[var(--pv-text-muted)] leading-relaxed">{opt.desc}</div>
-                    </button>
+              <fieldset>
+                <legend className="font-semibold">内容板块 <span className="text-[var(--pv-text-muted)] font-normal">（至少选一项）</span></legend>
+                <div className="mt-2 flex flex-wrap gap-x-5 gap-y-2">
+                  {([
+                    ["papers", "前沿论文与版本迭代"], ["awards", "国内外比赛获奖"], ["github", "GitHub 开源项目"]
+                  ] as const).map(([id, title]) => (
+                    <label key={id} className="flex gap-2 items-center py-1">
+                      <input type="checkbox" className="w-4 h-4 accent-[var(--pv-primary)]" checked={sections.includes(id)}
+                        disabled={sections.length === 1 && sections[0] === id} onChange={() => toggleSectionEnabled(id)} />
+                      {title}
+                    </label>
                   ))}
                 </div>
+              </fieldset>
+
+              <div className="border-y border-[var(--pv-border)] py-3 space-y-3">
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" className="w-4 h-4 accent-[var(--pv-primary)]" checked={confirmBefore} onChange={e => setConfirmBefore(e.target.checked)} />
+                  更新前确认范围和关键词
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" className="w-4 h-4 accent-[var(--pv-primary)]" checked={auditExpanded} onChange={e => setAuditExpanded(e.target.checked)} />
+                  打开日报时展开运行与爬取记录
+                </label>
               </div>
 
-              {/* 3. Enabled Sections */}
-              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
-                <h3 className="text-sm font-bold text-[var(--pv-text)]">启用的内容板块（各板块均独立生成 .md 并配固定更新按钮）</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {(
-                    [
-                      { id: "papers", title: "前沿论文与版本迭代", desc: "追踪 arXiv v1→v2→v3 修订、新实验与开源代码" },
-                      { id: "awards", title: "国内外比赛获奖", desc: "追踪挑战杯、国创、计设、Devpost、Kaggle 获奖作品" },
-                      { id: "github", title: "GitHub 开源项目", desc: "追踪高星与近期飙升的优质开源工程仓库" }
-                    ] as const
-                  ).map(sec => {
-                    const active = sections.includes(sec.id);
-                    return (
-                      <button
-                        key={sec.id}
-                        type="button"
-                        onClick={() => toggleSectionEnabled(sec.id)}
-                        className={`p-3 rounded-xl border text-left space-y-1 transition-colors ${
-                          active
-                            ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
-                            : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
-                        }`}
-                      >
-                        <div className="font-bold flex items-center justify-between">
-                          <span>{sec.title}</span>
-                          <span>{active ? "已启用" : "已停用"}</span>
-                        </div>
-                        <div className="opacity-85 leading-relaxed">{sec.desc}</div>
-                      </button>
-                    );
+              <div className="flex flex-wrap gap-2 items-center justify-between">
+                <span role="status" className="text-[var(--pv-verified-fg)] font-semibold">{contentSavedMsg}</span>
+                <button
+                  type="button"
+                  onClick={() => saveForm(async () => {
+                    await onSaveSettings({
+                      defaultRegionScope: regionScope,
+                      defaultUpdateMaxItems: updateSize,
+                      outputLanguage: outputLang,
+                      enabledSections: sections,
+                      confirmBeforeUpdate: confirmBefore,
+                      auditDefaultExpanded: auditExpanded
+                    });
+                    setContentSavedMsg("每日内容偏好已保存。");
                   })}
-                </div>
+                  className="px-4 py-2 rounded-xl bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold"
+                >
+                  保存每日内容偏好
+                </button>
               </div>
-
-              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
+              <div className="p-3 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2">
                 <label htmlFor="research-feed-urls" className="block text-sm font-bold text-[var(--pv-text)]">投研公开订阅源</label>
                 <p id="research-feed-help" className="text-[var(--pv-text-muted)]">
-                  每行一个公开订阅地址。合并预设会保留自定义地址；留空并保存会停用订阅。
+                  每行一个公开地址。合并预设会保留自定义地址。留空并保存会停用订阅。
                 </p>
                 <textarea
+                  ref={feedField}
                   id="research-feed-urls"
                   aria-describedby="research-feed-help"
                   className="w-full rounded-lg border border-[var(--pv-border)] bg-[var(--pv-surface)] px-3 py-2 text-[var(--pv-text)]"
-                  rows={4}
+                  rows={3}
                   value={feedInput}
                   onChange={event => {
                     setFeedSavedMsg("");
@@ -782,7 +770,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span role="status" className="font-semibold text-[var(--pv-verified-fg)]">{feedSavedMsg}</span>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       className="px-3 py-2 rounded-xl border border-[var(--pv-border)] text-[var(--pv-text)]"
@@ -820,74 +808,6 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   </div>
                 </div>
               </div>
-
-              {/* 4. Confirmation & Collapsible Crawl Record Preferences */}
-              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
-                <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] flex items-center justify-between gap-3">
-                  <div>
-                    <div className="font-bold text-[var(--pv-text)]">点击各板块固定「更新」按钮前先弹出确认</div>
-                    <div className="text-[var(--pv-text-muted)]">
-                      开启时点击更新会先让您确认范围与可选关键词；关掉后点击各板块更新按钮即刻直接自动更新并生成 .md。
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={confirmBefore}
-                    onClick={() => setConfirmBefore(v => !v)}
-                    className={`px-3.5 py-1.5 rounded-lg border font-semibold shrink-0 ${
-                      confirmBefore
-                        ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
-                        : "bg-[var(--pv-surface-subtle)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
-                    }`}
-                  >
-                    {confirmBefore ? "需确认" : "直接自动更新"}
-                  </button>
-                </div>
-
-                <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] flex items-center justify-between gap-3">
-                  <div>
-                    <div className="font-bold text-[var(--pv-text)]">每日 .md 文档内默认展开「运行与爬取记录」</div>
-                    <div className="text-[var(--pv-text-muted)]">
-                      默认关闭（折叠成底部一行，点击才展开，保持阅读界面整洁）；开启后每次查看日报自动展开爬取明细。
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={auditExpanded}
-                    onClick={() => setAuditExpanded(v => !v)}
-                    className={`px-3.5 py-1.5 rounded-lg border font-semibold shrink-0 ${
-                      auditExpanded
-                        ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
-                        : "bg-[var(--pv-surface-subtle)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
-                    }`}
-                  >
-                    {auditExpanded ? "默认展开" : "默认折叠"}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[var(--pv-verified-fg)] font-semibold">{contentSavedMsg}</span>
-                <button
-                  type="button"
-                  onClick={() => saveForm(async () => {
-                    await onSaveSettings({
-                      defaultRegionScope: regionScope,
-                      defaultUpdateMaxItems: updateSize,
-                      outputLanguage: outputLang,
-                      enabledSections: sections,
-                      confirmBeforeUpdate: confirmBefore,
-                      auditDefaultExpanded: auditExpanded
-                    });
-                    setContentSavedMsg("每日内容偏好已保存。");
-                  })}
-                  className="px-4 py-2 rounded-xl bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold"
-                >
-                  保存每日内容偏好
-                </button>
-              </div>
             </div>
           ) : null}
 
@@ -895,106 +815,43 @@ export const SettingsAndManualModal: React.FC<Props> = ({
               TAB 2: AI 模型自由选择、多版本官方定价与自动切换、本地部署模型
              ================================================================ */}
           {activeTab === "models" ? (
-            <div className="space-y-4">
-              {/* Engine Selector */}
-              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-[var(--pv-text)]">
-                    选择运行模型引擎（可自由指定 DeepSeek、Gemini 或本地部署模型）
-                  </h3>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={autoTryVersions}
-                    onClick={() => setAutoTryVersions(v => !v)}
-                    className={`px-3 py-1 rounded-lg border font-semibold ${
-                      autoTryVersions
-                        ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
-                        : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
-                    }`}
-                  >
-                    {autoTryVersions ? "多版本自动切换尝试：已开启" : "多版本自动切换尝试：已关闭"}
-                  </button>
-                </div>
-
-                <select
-                  value={aiMode}
-                  onChange={e => setAiMode(e.target.value as AiProviderMode)}
-                  className="w-full px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border-strong)] text-[var(--pv-text)] font-semibold"
-                >
-                  <option value="deepseek_only">指定使用 DeepSeek 运行（仅 DeepSeek）</option>
-                  <option value="google_only">指定使用 Google Gemini 运行（仅 Gemini）</option>
-                  <option value="local_only">指定使用本地部署模型运行（Ollama / LM Studio / vLLM · ¥0 免费离线）</option>
-                  <option value="deepseek_primary">优先 DeepSeek · 异常时自动切换 Google Gemini 主备容灾</option>
-                  <option value="google_primary">优先 Google Gemini · 异常时自动切换 DeepSeek 主备容灾</option>
-                  <option value="local_primary">优先本地部署模型 · 未启动时自动回退云端模型</option>
-                  <option value="rules_only">不使用大模型（纯本地确定性规则整理 · ¥0）</option>
-                </select>
-                <p className="text-[var(--pv-text-muted)]">
-                  开启「多版本自动切换尝试」后，当所选版本（如 <code className="mono">gemini-4-carbon</code> 或{" "}
-                  <code className="mono">deepseek-v4-pro</code>）遇到限流或权限受限时，会自动顺次切换您勾选的其他版本尝试运行。所有量化数字依然经过原文逐字核验防造假。
-                </p>
+            <div className="space-y-3" onChange={() => setModelsSavedMsg("")}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-base font-semibold">模型与网络</h3>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" className="w-4 h-4 accent-[var(--pv-primary)]"
+                    checked={autoTryVersions} onChange={e => setAutoTryVersions(e.target.checked)} />
+                  限流或权限不足时尝试备用版本
+                </label>
               </div>
+              <select
+                aria-label="模型选择"
+                value={aiMode}
+                onChange={e => setAiMode(e.target.value as AiProviderMode)}
+                className="executive-input w-full font-semibold"
+              >
+                <option value="deepseek_only">仅 DeepSeek</option>
+                <option value="google_only">仅 Google Gemini</option>
+                <option value="local_only">仅本地模型</option>
+                <option value="deepseek_primary">优先 DeepSeek，备用 Gemini</option>
+                <option value="google_primary">优先 Gemini，备用 DeepSeek</option>
+                <option value="local_primary">优先本地模型，备用云端模型</option>
+                <option value="rules_only">仅用本地规则，不调用模型</option>
+              </select>
+              <p className="text-[var(--pv-text-secondary)]">
+                先确认接口地址，再填写密钥。更改协议、主机或端口后，留空保存会清除该接口的旧密钥。仅改路径会保留旧密钥。
+              </p>
 
-              {/* DeepSeek Multi-Version Selector with Official API Pricing */}
-              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
+              <section className="p-3 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-bold text-[var(--pv-text)]">DeepSeek 模型版本选择与官方 API 价格</h3>
-                    <p className="text-[var(--pv-text-muted)]">点击卡片选择主用模型，勾选可参与轮换的版本。 <a className="underline" href="https://api-docs.deepseek.com/quick_start/pricing/" target="_blank" rel="noreferrer">DeepSeek 官方价格表</a></p>
-                  </div>
-                  <span
-                    className={`px-2 py-0.5 rounded mono ${
-                      settings.hasDeepseekApiKey
-                        ? "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)]"
-                        : "bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-muted)]"
-                    }`}
-                  >
+                  <h3 className="text-sm font-bold text-[var(--pv-text)]">DeepSeek</h3>
+                  <span className="mono text-[var(--pv-text-muted)]">
                     {settings.hasDeepseekApiKey ? settings.deepseekApiKeyMasked : "未填密钥"}
                   </span>
                 </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                  {DEEPSEEK_MODEL_VERSIONS.map(ver => {
-                    const selected = dsModel === ver.id;
-                    const inPool = dsCandidates.includes(ver.id);
-                    return (
-                      <div
-                        key={ver.id}
-                        onClick={() => setDsModel(ver.id)}
-                        className={`p-3 rounded-xl border cursor-pointer space-y-1.5 transition-colors ${
-                          selected
-                            ? "bg-[var(--pv-primary-soft)] border-[var(--pv-primary)]"
-                            : "bg-[var(--pv-surface)] border-[var(--pv-border)] hover:bg-[var(--pv-surface-subtle)]"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="font-bold text-[var(--pv-text)]">{ver.name}</span>
-                          <label
-                            className="inline-flex items-center gap-1 text-[11px] text-[var(--pv-text-muted)]"
-                            onClick={e => e.stopPropagation()}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={inPool}
-                              onChange={() => toggleCandidateModel("deepseek", ver.id)}
-                            />
-                            <span>自动轮换</span>
-                          </label>
-                        </div>
-                        <div className="mono text-[11px] text-[var(--pv-link)] font-semibold">{ver.id}</div>
-                        <div className="px-2 py-1 rounded bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] mono tabular text-[11px] text-[var(--pv-text)]">
-                          {modelPrices[ver.id] || "费率请查阅官方价格表。"}
-                        </div>
-                        <div className="text-[var(--pv-text-muted)] leading-snug">{ver.description}</div>
-                      </div>
-                    );
-                  })}
-                </div>
-
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-1">
                   <label className="space-y-1">
-                    <span className="text-[var(--pv-text-secondary)] font-medium">当前模型 ID（支持手填新版本）</span>
+                    <span className="text-[var(--pv-text-secondary)] font-medium">DeepSeek 模型 ID</span>
                     <input
                       type="text"
                       value={dsModel}
@@ -1020,74 +877,24 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                       type="password"
                       value={dsKey}
                       onChange={e => setDsKey(e.target.value)}
-                      placeholder="请先确认接口地址，再输入密钥"
+                      placeholder="确认接口后输入密钥"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
                     />
                   </label>
                 </div>
-              </div>
+                {modelOptions("deepseek")}
+              </section>
 
-              {/* Google Gemini Multi-Version Selector (Pro / Carbon / Neon / Hydrogen / Flash) with Official Pricing */}
-              <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
+              <section className="p-3 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-bold text-[var(--pv-text)]">
-                      Google Gemini 全系版本选择（含 Pro / Carbon / Neon / Hydrogen / Flash）与官方价格
-                    </h3>
-                    <p className="text-[var(--pv-text-muted)]">价格按文本输入和输出列示。 <a className="underline" href="https://aistudio.google.com/docs/pricing" target="_blank" rel="noreferrer">Google 官方价格表</a></p>
-                  </div>
-                  <span
-                    className={`px-2 py-0.5 rounded mono ${
-                      settings.hasGoogleApiKey
-                        ? "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)]"
-                        : "bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-muted)]"
-                    }`}
-                  >
+                  <h3 className="text-sm font-bold text-[var(--pv-text)]">Google Gemini</h3>
+                  <span className="mono text-[var(--pv-text-muted)]">
                     {settings.hasGoogleApiKey ? settings.googleApiKeyMasked : "未填密钥"}
                   </span>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
-                  {GOOGLE_GEMINI_MODEL_VERSIONS.map(ver => {
-                    const selected = ggModel === ver.id;
-                    const inPool = ggCandidates.includes(ver.id);
-                    return (
-                      <div
-                        key={ver.id}
-                        onClick={() => setGgModel(ver.id)}
-                        className={`p-3 rounded-xl border cursor-pointer space-y-1.5 transition-colors ${
-                          selected
-                            ? "bg-[var(--pv-primary-soft)] border-[var(--pv-primary)]"
-                            : "bg-[var(--pv-surface)] border-[var(--pv-border)] hover:bg-[var(--pv-surface-subtle)]"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="font-bold text-[var(--pv-text)]">{ver.name}</span>
-                          <label
-                            className="inline-flex items-center gap-1 text-[11px] text-[var(--pv-text-muted)]"
-                            onClick={e => e.stopPropagation()}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={inPool}
-                              onChange={() => toggleCandidateModel("google", ver.id)}
-                            />
-                            <span>自动轮换</span>
-                          </label>
-                        </div>
-                        <div className="mono text-[11px] text-[var(--pv-link)] font-semibold">{ver.id}</div>
-                        <div className="px-2 py-1 rounded bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] mono tabular text-[11px] text-[var(--pv-text)]">
-                          {modelPrices[ver.id] || "费率请查阅官方价格表。"}
-                        </div>
-                        <div className="text-[var(--pv-text-muted)] leading-snug">{ver.description}</div>
-                      </div>
-                    );
-                  })}
-                </div>
-
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-1">
                   <label className="space-y-1">
-                    <span className="text-[var(--pv-text-secondary)] font-medium">当前 Gemini 模型 ID</span>
+                    <span className="text-[var(--pv-text-secondary)] font-medium">Gemini 模型 ID</span>
                     <input
                       type="text"
                       value={ggModel}
@@ -1110,22 +917,23 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                       type="password"
                       value={ggKey}
                       onChange={e => setGgKey(e.target.value)}
-                      placeholder="请先确认接口地址，再输入密钥"
+                      placeholder="确认接口后输入密钥"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
                     />
                   </label>
                 </div>
-              </div>
+                {modelOptions("google")}
+              </section>
 
               {/* Local Deployed Models (Ollama / LM Studio / vLLM) */}
               <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-bold text-[var(--pv-text)]">
-                      本地部署模型（Ollama / LM Studio / vLLM · 官方费用 ¥0 / $0）
+                      本地模型
                     </h3>
                     <p className="text-[var(--pv-text-muted)]">
-                      直接使用您 Mac 本机或局域网部署的开源大模型离线运行，无需支付任何云端 Token 费用。
+                      {settings.hasLocalLlmApiKey ? "已保存密钥 " + settings.localLlmApiKeyMasked : "可连接本机或局域网中的模型服务。"}
                     </p>
                   </div>
                   <button
@@ -1170,7 +978,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                           : "bg-[var(--pv-surface)] border-[var(--pv-border)] text-[var(--pv-text-secondary)]"
                       }`}
                     >
-                      {preset.name}（¥0）
+                      {preset.name}
                     </button>
                   ))}
                 </div>
@@ -1238,18 +1046,18 @@ export const SettingsAndManualModal: React.FC<Props> = ({
               <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] grid grid-cols-1 md:grid-cols-2 gap-3">
                 <label className="space-y-1">
                   <span className="font-semibold text-[var(--pv-text)]">
-                    GitHub Token（可选 · {settings.hasGithubToken ? settings.githubTokenMasked : "当前使用公开免鉴权配额"}）
+                    GitHub Token（可选 · {settings.hasGithubToken ? settings.githubTokenMasked : "使用公开配额"}）
                   </span>
                   <input
                     type="password"
                     value={ghToken}
                     onChange={e => setGhToken(e.target.value)}
-                    placeholder="ghp_...（可提升至 5,000 次/小时）"
+                    placeholder="填写 Token 可提升请求配额"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="font-semibold text-[var(--pv-text)]">本地出站代理（可选 · 加速 GitHub / Gemini / arXiv）</span>
+                  <span className="font-semibold text-[var(--pv-text)]">出站代理（选填，留空直连）</span>
                   <input
                     type="text"
                     value={proxyUrl}
@@ -1260,15 +1068,12 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                 </label>
               </div>
 
-              <p className="text-[var(--pv-text-secondary)]">
-                模型接口的协议、主机或端口变更后，留空保存会清除该接口的旧密钥。仅修改路径时，留空会保留原密钥。
-              </p>
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[var(--pv-text-muted)]">
+              <div className="sticky -bottom-3 md:-bottom-5 flex flex-wrap items-center justify-between py-3 gap-2 border-t border-[var(--pv-border)] bg-[var(--pv-surface)]">
+                <span role="status" className="text-[var(--pv-text-muted)]">
                   {modelsSavedMsg ? (
                     <span className="text-[var(--pv-verified-fg)] font-semibold">{modelsSavedMsg}</span>
                   ) : backendOnline ? (
-                    `本地引擎已连接 ${describeActiveEngineHost()}（所有密钥以 0600 权限离线保护）`
+                    `本地引擎已连接 ${describeActiveEngineHost()}`
                   ) : (
                     "离线预览模式"
                   )}
@@ -1299,7 +1104,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                     setGgKey("");
                     setLocalKey("");
                     setGhToken("");
-                    setModelsSavedMsg("AI 引擎、版本轮换与本地模型配置已保存！");
+                    setModelsSavedMsg("模型与网络配置已保存。");
                   })}
                   className="px-4 py-2 rounded-xl bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold"
                 >
@@ -1317,9 +1122,9 @@ export const SettingsAndManualModal: React.FC<Props> = ({
               <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="space-y-1">
-                    <h3 className="text-sm font-bold text-[var(--pv-text)]">连接本地 Obsidian 知识库自动整理</h3>
+                    <h3 className="text-sm font-bold text-[var(--pv-text)]">Obsidian 同步</h3>
                     <p className="text-[var(--pv-text-muted)] leading-relaxed">
-                      绑定您的 Obsidian Vault 本地文件夹后，每次生成的每日内容与分板块（论文迭代、比赛获奖、GitHub 开源）干净 .md 文章都会自动写入知识库，并维护一份支持双链跳转的 <code className="mono">00_ProofVault知识库总索引.md</code>。
+                      开启后，新日报和各板块的 Markdown 文件会自动写入知识库并更新索引。
                     </p>
                   </div>
                   <button
@@ -1339,7 +1144,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                   <label className="sm:col-span-2 block space-y-1">
-                    <span className="font-semibold text-[var(--pv-text)]">Obsidian Vault 知识库本地路径</span>
+                    <span className="font-semibold text-[var(--pv-text)]">本地知识库路径</span>
                     <div className="flex items-center gap-2">
                       <input
                         type="text"
@@ -1364,7 +1169,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   </label>
 
                   <label className="block space-y-1">
-                    <span className="font-semibold text-[var(--pv-text)]">知识库内归档子文件夹</span>
+                    <span className="font-semibold text-[var(--pv-text)]">归档子文件夹</span>
                     <input
                       type="text"
                       value={obsSubfolder}
@@ -1375,14 +1180,15 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   </label>
                 </div>
 
-                <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text-secondary)] space-y-1">
-                  <div className="font-sans font-semibold text-[var(--pv-text)]">自动整理的 Obsidian 目录结构：</div>
-                  <div>{obsVaultPath || "<ObsidianVault>"}/{obsSubfolder || "ProofVault"}/00_ProofVault知识库总索引.md</div>
-                  <div>{obsVaultPath || "<ObsidianVault>"}/{obsSubfolder || "ProofVault"}/每日内容/2026-12/2026-12-10.md</div>
-                  <div>{obsVaultPath || "<ObsidianVault>"}/{obsSubfolder || "ProofVault"}/论文迭代/2026-12-10_论文更新.md</div>
-                  <div>{obsVaultPath || "<ObsidianVault>"}/{obsSubfolder || "ProofVault"}/比赛获奖/2026-12-10_比赛获奖.md</div>
-                  <div>{obsVaultPath || "<ObsidianVault>"}/{obsSubfolder || "ProofVault"}/GitHub开源/2026-12-10_GitHub开源.md</div>
-                </div>
+                <details className="space-y-1 mono text-[var(--pv-text-secondary)]">
+                  <summary className="cursor-pointer font-sans font-semibold text-[var(--pv-link)]">查看归档目录示例</summary>
+                  <div>{obsDestination || `<ObsidianVault>/${obsSubfolder || "ProofVault"}`}/</div>
+                  <div>00_ProofVault知识库总索引.md</div>
+                  <div>每日内容/2026-12/2026-12-10.md</div>
+                  <div>论文迭代/2026-12-10_论文更新.md</div>
+                  <div>比赛获奖/2026-12-10_比赛获奖.md</div>
+                  <div>GitHub开源/2026-12-10_GitHub开源.md</div>
+                </details>
 
                 {obsMsg ? (
                   <div className="p-2.5 rounded-lg bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] font-semibold">
@@ -1390,7 +1196,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   </div>
                 ) : null}
                 {obsError ? (
-                  <div className="p-2.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-danger-fg)] text-[var(--pv-danger-fg)] font-semibold">
+                  <div className="p-2.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-stale-fg)] text-[var(--pv-stale-fg)] font-semibold">
                     {obsError}
                   </div>
                 ) : null}
@@ -1408,7 +1214,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                     ) : null}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => saveForm(async () => {
@@ -1467,10 +1273,9 @@ export const SettingsAndManualModal: React.FC<Props> = ({
           {activeTab === "schedules" || activeTab === "manual" ? (
             <div className="space-y-4">
               <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
-                <h3 className="text-sm font-bold text-[var(--pv-text)]">日常定时自动生成规则</h3>
+                <h3 className="text-sm font-bold text-[var(--pv-text)]">定时采集</h3>
                 <p className="text-xs leading-5 text-[var(--pv-text-secondary)]">
-                  在 macOS 关闭最后一个窗口后，应用仍在后台运行。Windows 关闭浏览器后，启动终端继续运行。
-                  退出应用或关闭启动终端、关机及休眠期间会暂停。重新启动时，后台补跑每条逾期采集规则的最新一次和到期盯盘。
+                  关闭窗口后仍可采集。请保持 Mac 应用或 Windows 启动终端运行。退出或休眠期间暂停，重启后补跑每条规则最近一次逾期采集和到期盯盘。
                 </p>
                 <div className="space-y-2">
                   {schedules.map(rule => (
@@ -1514,7 +1319,8 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                 </div>
 
                 <p role="status">{scheduleBusy ? "正在执行，请稍候…" : scheduleMessage}</p>
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-2">
+                <p className="font-semibold">新增规则 <span className="font-normal text-[var(--pv-text-muted)]">· 名称、范围与 Cron 时间表达式</span></p>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                   <input
                     type="text"
                     aria-label="定时规则名称"
@@ -1524,6 +1330,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                     className="sm:col-span-2 px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text)]"
                   />
                   <select
+                    aria-label="定时采集范围"
                     value={schedRegion}
                     onChange={e => setSchedRegion(e.target.value as RegionScope)}
                     className="px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text)]"
@@ -1561,17 +1368,19 @@ export const SettingsAndManualModal: React.FC<Props> = ({
               </div>
 
               <div className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-3">
-                <h3 className="text-sm font-bold text-[var(--pv-text)]">手工粘贴单篇论文 / 赛事公告 / GitHub 链接入库</h3>
+                <h3 className="text-sm font-bold text-[var(--pv-text)]">补录论文、赛事或 GitHub 链接</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input
                     type="url"
+                    aria-label="主链接"
                     value={manualUrl}
                     onChange={e => setManualUrl(e.target.value)}
-                    placeholder="主链接（如 https://arxiv.org/abs/... 或 GitHub / 获奖公示网址）"
+                    placeholder="粘贴原文或仓库链接"
                     className="sm:col-span-2 px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
                   />
                   <input
                     type="url"
+                    aria-label="补充印证链接"
                     value={extraUrl}
                     onChange={e => setExtraUrl(e.target.value)}
                     placeholder="补充印证链接（选填）"
@@ -1579,6 +1388,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   />
                   <div className="flex items-center gap-2">
                     <select
+                      aria-label="链接分区"
                       value={manualRegion}
                       onChange={e => setManualRegion(e.target.value as "auto" | "cn" | "global")}
                       className="px-2.5 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text)]"
@@ -1589,6 +1399,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                     </select>
                     <input
                       type="text"
+                      aria-label="所属分类"
                       value={manualTopic}
                       onChange={e => setManualTopic(e.target.value)}
                       placeholder="所属分类"
@@ -1632,11 +1443,6 @@ export const SettingsAndManualModal: React.FC<Props> = ({
           {/* ================================================================
               TAB 5: GitHub 自动拉取更新
              ================================================================ */}
-          {activeTab === "updater" && (
-            <p className="mb-3 text-[var(--pv-text-muted)] break-all">
-              构建标识 <code className="mono">{buildId || (backendOnline ? "旧版未提供" : "引擎未连接")}</code>
-            </p>
-          )}
           {activeTab === "updater" && isTrial && (
             <section className="p-4 rounded-xl bg-[var(--pv-bg-elevated)] border border-[var(--pv-border)] space-y-2">
               <h3 className="text-sm font-bold text-[var(--pv-text)]">ProofVault {appVersion} 试用版</h3>
@@ -1649,7 +1455,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1.5">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-sm font-bold text-[var(--pv-text)]">软件版本与 GitHub 更新</h3>
+                      <h3 className="text-sm font-bold text-[var(--pv-text)]">软件更新</h3>
                       <span className={`px-2 py-0.5 rounded border mono tabular ${stateBadge.cls}`}>
                         {stateBadge.label}
                       </span>
@@ -1703,7 +1509,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                 </div>
 
                 {targetRepo && !officialUpdate && (
-                  <p role="alert" className="text-sm text-[var(--pv-danger-fg)]">
+                  <p role="alert" className="text-sm text-[var(--pv-stale-fg)]">
                     非官方仓库仅支持手动检查和下载。SHA-256 只能核对文件与该仓库的清单是否一致，请独立核实发布者身份。
                     官方仓库为 {DEFAULT_GITHUB_UPDATE_REPO}。
                   </p>
@@ -1735,7 +1541,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   </div>
                 ) : null}
                 {updaterError || (matchesRepo && updaterStatus.error) ? (
-                  <div className="p-2.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-danger-fg)] text-[var(--pv-danger-fg)] font-medium">
+                  <div className="p-2.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-stale-fg)] text-[var(--pv-stale-fg)] font-medium">
                     {updaterError || updaterStatus.error}
                   </div>
                 ) : null}
@@ -1779,16 +1585,17 @@ export const SettingsAndManualModal: React.FC<Props> = ({
 
                 <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] flex items-center justify-between gap-3">
                   <div>
-                    <div className="font-bold text-[var(--pv-text)]">开启自动检查 GitHub 最新版本</div>
-                    <div className="text-[var(--pv-text-muted)]">启动软件时及后台每 6 小时自动检测新版本。</div>
+                    <div className="font-bold text-[var(--pv-text)]">自动检查更新</div>
+                    <div className="text-[var(--pv-text-muted)]">启动时和运行期间每 6 小时检查一次。</div>
                   </div>
                   <button
                     type="button"
                     role="switch"
+                    aria-label="自动检查更新"
                     disabled={!officialUpdate || updaterBusy}
                     aria-checked={officialUpdate && autoCheck}
                     onClick={() => handleToggleAutoCheck(!autoCheck)}
-                    className={`px-3.5 py-1.5 rounded-lg border font-semibold ${
+                    className={`px-3.5 py-1.5 rounded-lg border font-semibold shrink-0 ${
                       officialUpdate && autoCheck
                         ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
                         : "bg-[var(--pv-surface-subtle)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
@@ -1800,16 +1607,17 @@ export const SettingsAndManualModal: React.FC<Props> = ({
 
                 <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] flex items-center justify-between gap-3">
                   <div>
-                    <div className="font-bold text-[var(--pv-text)]">发现新版本后自动在后台拉取更新包</div>
-                    <div className="text-[var(--pv-text-muted)]">预先完成下载与 SHA-256 核验，点击即可秒级安装。</div>
+                    <div className="font-bold text-[var(--pv-text)]">后台自动下载</div>
+                    <div className="text-[var(--pv-text-muted)]">下载并核验更新包，安装前由你确认。</div>
                   </div>
                   <button
                     type="button"
                     role="switch"
+                    aria-label="后台自动下载"
                     disabled={!officialUpdate || updaterBusy}
                     aria-checked={officialUpdate && autoDownload}
                     onClick={() => handleToggleAutoDownload(!autoDownload)}
-                    className={`px-3.5 py-1.5 rounded-lg border font-semibold ${
+                    className={`px-3.5 py-1.5 rounded-lg border font-semibold shrink-0 ${
                       officialUpdate && autoDownload
                         ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
                         : "bg-[var(--pv-surface-subtle)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
@@ -1821,8 +1629,14 @@ export const SettingsAndManualModal: React.FC<Props> = ({
               </div>
             </div>
           ) : null}
+          {activeTab === "updater" && (
+            <p className="mb-3 text-[var(--pv-text-muted)] break-all">
+              构建标识 <code className="mono">{buildId || (backendOnline ? "旧版未提供" : "引擎未连接")}</code>
+            </p>
+          )}
+          </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };

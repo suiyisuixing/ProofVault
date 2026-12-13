@@ -11,6 +11,7 @@ import { VitalityBadge } from "./ExecutiveEvidence";
 import {
   DiligenceReportView, WorkspaceTime, workspaceButton, workspaceField, workspacePrimary
 } from "./DiligenceReportView";
+import "./WorkspaceView.css";
 
 const BatchDiligenceView = lazy(() => import("./BatchDiligenceView").then(module => ({ default: module.BatchDiligenceView })));
 
@@ -104,7 +105,7 @@ function EntryTracking({ entry, onPatch, busy, canExport }: {
   }
 
   return (
-    <section aria-label="项目盯盘和跟进" className="space-y-3 border-b border-[var(--pv-border)] pb-4">
+    <section aria-label="项目盯盘和跟进" className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
         <button type="button" className={workspaceButton} disabled={busy}
           onClick={() => void onPatch({ watching: !entry.watching })}
@@ -250,7 +251,7 @@ export function DiligenceExamples({ examples }: { examples: DiligenceReport[] })
     <section aria-labelledby="diligence-examples" className="space-y-3">
       <div className="executive-section-heading">
         <h3 id="diligence-examples">真实尽调范例</h3>
-        <span>历史快照</span>
+        <span>历史快照 · 点击证据查看来源</span>
       </div>
       <DiligenceReportView report={first} />
       {other.length > 0 && <details className="executive-example space-y-3">
@@ -268,6 +269,7 @@ export function WorkspaceView(props: Props) {
 
 function WorkspaceContent({ mode, backendOnline, booting, seed, onOpenDiligence, inputMode = "single", onInputModeChange }: Props) {
   const [examples, setExamples] = useState<DiligenceReport[]>([]);
+  const [batchOpened, setBatchOpened] = useState(inputMode === "batch");
   const [query, setQuery] = useState(seed?.query ?? "");
   const [entry, setEntry] = useState<WorkspaceEntry | null>(null);
   const [watchlist, setWatchlist] = useState<WorkspaceEntry[]>([]);
@@ -281,6 +283,7 @@ function WorkspaceContent({ mode, backendOnline, booting, seed, onOpenDiligence,
   const diligenceRequest = useRef<AbortController | null>(null);
   const seedRequest = useRef<AbortController | null>(null);
   const [refreshErrors, setRefreshErrors] = useState<{ id: string; detail: string }[]>([]);
+  const batchMode = mode === "diligence" && inputMode === "batch";
   const visibleWatchlist = orderWatchlist(watchlist).filter(item => projectMatchesWatchFilter(item, watchFilter));
   const picked = mode === "watchlist" ? visibleWatchlist.find(item => item.id === selectedId) ?? visibleWatchlist[0] : entry;
 
@@ -410,50 +413,53 @@ function WorkspaceContent({ mode, backendOnline, booting, seed, onOpenDiligence,
   }
 
   return (
-    <main aria-labelledby="workspace-heading" className="executive-page min-h-0 min-w-0 flex-1 overflow-y-auto">
+    <main aria-labelledby="workspace-heading" className="executive-page pv-workspace min-h-0 min-w-0 flex-1 overflow-y-auto">
       <div className="executive-content">
         <header className="executive-page-heading">
-          <div>
-            <h2 id="workspace-heading">{mode === "diligence" ? "项目与名单穿透尽调" : "盯盘与异动台"}</h2>
-            <p>{mode === "diligence" ? "核对项目归属、赛后开发与商用许可。" : "跟进已关注项目，核对新旧证据中的实质变化。"}</p>
-          </div>
-          {mode === "watchlist" && <button type="button" className={workspacePrimary}
+          <h2 id="workspace-heading">{mode === "diligence" ? "项目与名单穿透尽调" : "盯盘与异动台"}</h2>
+          {mode === "diligence" && <div role="group" aria-label="尽调输入方式" className="executive-segment">
+            {([
+              ["single", "单项目尽调"], ["batch", "获奖名单批量尽调"]
+            ] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={inputMode === value}
+                className="executive-segment-button"
+                onClick={() => {
+                  if (value === "batch") setBatchOpened(true);
+                  onInputModeChange?.(value);
+                }}>{label}</button>
+            ))}
+          </div>}
+          {mode === "watchlist" && watchlist.length > 0 && <button type="button" className={workspacePrimary}
             disabled={!backendOnline || loading || running || saving || !watchlist.some(item => !item.watchPaused)}
             onClick={() => void refreshAll()}>{running ? "正在复测…" : "批量复测盯盘池"}</button>}
         </header>
-        {mode === "diligence" && <div aria-label="尽调输入方式" className="executive-segment">
-          {([
-            ["single", "单项目尽调"], ["batch", "获奖名单批量尽调"]
-          ] as const).map(([value, label]) => (
-            <button key={value} type="button" aria-pressed={inputMode === value}
-              className="executive-segment-button"
-              onClick={() => onInputModeChange?.(value)}>{label}</button>
-          ))}
-        </div>}
-        {mode === "diligence" && inputMode === "batch" &&
-          <Suspense fallback={<p role="status" className={statusText}>正在加载名单…</p>}>
-            <BatchDiligenceView backendOnline={backendOnline} />
-          </Suspense>}
+        {/* Keep the draft, selected file and running checks when switching input modes. */}
+        {mode === "diligence" && (batchOpened || inputMode === "batch") &&
+          <div hidden={inputMode !== "batch"}>
+            <Suspense fallback={<p role="status" className={statusText}>正在加载名单…</p>}>
+              <BatchDiligenceView backendOnline={backendOnline} />
+            </Suspense>
+          </div>}
         {mode === "diligence" && inputMode === "single" && (
-          <>
+          <div className="space-y-2">
             <form role="search" aria-label="输入尽调目标" className="executive-entry-form" onSubmit={event => void investigate(event)}>
               <input type="search" aria-label="项目名称或公开链接" aria-describedby="diligence-source-help"
-                placeholder="项目名称或支持的公开链接" value={query} onChange={event => changeQuery(event.target.value)} maxLength={500}
+                placeholder="输入项目名称，或粘贴公开链接" value={query} onChange={event => changeQuery(event.target.value)} maxLength={500}
                 className={workspaceField + " w-full min-w-0"} />
               <button type="submit" className={workspacePrimary} disabled={!backendOnline || loading || running || saving || !query.trim()}>
                 {running ? "正在核验来源…" : entry?.report && query.trim() === entry.query ? "复查项目" : "开始尽调"}
               </button>
             </form>
-            <p id="diligence-source-help" className={statusText}>支持 GitHub 或 Gitee 仓库、arXiv 论文、Devpost 作品和微信公众号文章。赛事名单可切换至批量尽调，粘贴名单或上传附件。</p>
+            <p id="diligence-source-help" className="text-xs text-[var(--pv-text-secondary)]">支持 GitHub、Gitee 仓库，arXiv 论文，Devpost 作品和公众号文章。</p>
             {entry?.report && !reportCurrent && <p role="status" className={alertText}>
               上一次成功报告 · {entry.report.title} · <WorkspaceMoment value={entry.report.capturedAt} />。请完成当前查询后再导出。
             </p>}
-          </>
+          </div>
         )}
         {!booting && !backendOnline && <p role="status" className={statusText}>本地记录暂时不可读取。可在设置中重新检查连接。</p>}
-        {loading && <p role="status" className={statusText}>正在读取本地记录…</p>}
-        {running && <p role="status" className={statusText}>正在核验公开证据…</p>}
-        {error && <p role="alert" className={alertText}>{error}</p>}
+        {loading && !batchMode && <p role="status" className={statusText}>正在读取本地记录…</p>}
+        {running && mode === "diligence" && inputMode === "single" && <span role="status" className="sr-only">正在核验公开证据…</span>}
+        {error && !batchMode && <p role="alert" className={alertText}>{error}</p>}
         {refreshErrors.length > 0 && (
           <ul role="status" className="space-y-1 text-sm text-[var(--pv-stale-fg)]">
             {refreshErrors.map(error => <li key={error.id}>{watchlist.find(item => item.id === error.id)?.title ?? error.id} · {error.detail}</li>)}
@@ -461,12 +467,12 @@ function WorkspaceContent({ mode, backendOnline, booting, seed, onOpenDiligence,
         )}
 
         {mode === "watchlist" && backendOnline && !loading && !error && !watchlist.length && (
-          <p className={statusText}>盯盘池暂无项目。在尽调台选择「持续盯盘」或「加入盯盘池」。</p>
+          <p className={"executive-card " + statusText}>盯盘池暂无项目。在「线索发现流」或尽调报告中点击「加入盯盘池」，即可在此跟进变化。</p>
         )}
-        {mode === "watchlist" && (
+        {mode === "watchlist" && watchlist.length > 0 && (
           <div aria-label="盯盘决策指标" className="executive-kpis">
             {watchFilters.map(({ value, label }) => (
-              <button key={value} type="button" className="executive-kpi" aria-pressed={watchFilter === value} onClick={() => setWatchFilter(value)}>
+              <button key={value} type="button" className="executive-kpi" aria-pressed={watchFilter === value} onClick={() => setWatchFilter(watchFilter === value ? "all" : value)}>
                 <span>{label}</span><strong>{watchlist.filter(item => projectMatchesWatchFilter(item, value)).length}</strong>
               </button>
             ))}
@@ -487,15 +493,15 @@ function WorkspaceContent({ mode, backendOnline, booting, seed, onOpenDiligence,
         )}
 
         {mode === "diligence" && inputMode === "single" && !entry && !seed && !query.trim() && backendOnline && <DiligenceExamples examples={examples} />}
-        {picked && backendOnline && (mode === "watchlist" || inputMode === "single") && (
-          <div className="space-y-5">
+        {picked && backendOnline && (
+          <div hidden={batchMode} className="space-y-5">
             {picked.report ? <DiligenceReportView key={picked.id} report={picked.report}
               tracking={<FollowUpSelect entry={picked} onChange={state => void patch({ state })} disabled={saving || running} />} />
               : <div className="executive-card decision-topline">
                 <div><h3>{picked.title}</h3><p className={statusText}>此项目暂无尽调底稿。</p></div>
                 <FollowUpSelect entry={picked} onChange={state => void patch({ state })} disabled={saving || running} />
               </div>}
-            <div className="executive-card">
+            <div className="executive-card space-y-3">
               {mode === "watchlist" && <button type="button" className={workspaceButton}
                 onClick={() => onOpenDiligence(picked.id, picked.query)}>打开尽调底稿</button>}
               <EntryTracking key={picked.id} entry={picked} onPatch={patch} busy={saving || running}
