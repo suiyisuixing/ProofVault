@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.main import create_app
 from app.updater.repo import DEFAULT_GITHUB_UPDATE_REPO
@@ -20,7 +20,8 @@ from app.version import parse_version
 
 API = "/api/v1"
 UPDATE = API + "/updater"
-REPO = "octo/ProofVault"
+REPO = DEFAULT_GITHUB_UPDATE_REPO
+CUSTOM_REPO = "octo/ProofVault"
 TAG = "v1.0.1"
 PKG = "ProofVault-1.0.1-Installer.pkg"
 DMG = "ProofVault-1.0.1-macOS-arm64.dmg"
@@ -28,7 +29,6 @@ MANIFEST = "SHA256SUMS.txt"
 PAYLOAD = b"ProofVault verified test payload\r\n" * 6000
 DIGEST = hashlib.sha256(PAYLOAD).hexdigest()
 TOKEN = "ghp_fixture-updater-private-0123456789"
-RELEASE_PATH = f"/{REPO}/releases/download/{TAG}/"
 ASSET_IDS = {PKG: 21, DMG: 22, MANIFEST: 23}
 
 
@@ -76,7 +76,8 @@ class Chunks(httpx.SyncByteStream):
 
 
 class ReleaseServer:
-    def __init__(self, *, names=(PKG, DMG, MANIFEST), asset_api=False):
+    def __init__(self, *, names=(PKG, DMG, MANIFEST), asset_api=False, repo=REPO):
+        self.repo = repo
         self.names = names
         self.asset_api = asset_api
         self.calls = []
@@ -88,10 +89,11 @@ class ReleaseServer:
     def release(self):
         rows = []
         for name in self.names:
-            row = {"name": name, "browser_download_url": f"https://github.com{RELEASE_PATH}{name}",
+            row = {"name": name,
+                   "browser_download_url": f"https://github.com/{self.repo}/releases/download/{TAG}/{name}",
                    "size": len(PAYLOAD) if name != MANIFEST else len(self.manifest)}
             if self.asset_api:
-                row["url"] = f"https://api.github.com/repos/{REPO}/releases/assets/{ASSET_IDS[name]}"
+                row["url"] = f"https://api.github.com/repos/{self.repo}/releases/assets/{ASSET_IDS[name]}"
             rows.append(row)
         return {"tag_name": TAG, "assets": rows, "body": "Release changelog",
                 "published_at": "2026-12-09T10:15:00Z"}
@@ -99,7 +101,7 @@ class ReleaseServer:
     def __call__(self, request):
         self.calls.append(request)
         assert request.headers["accept-encoding"] == "gzip, identity"
-        if request.url.path == f"/repos/{REPO}/releases/latest":
+        if request.url.path == f"/repos/{self.repo}/releases/latest":
             return httpx.Response(200, json=self.release())
         name = request.url.path.rsplit("/", 1)[-1]
         if self.asset_api and request.url.host == "api.github.com":
@@ -128,16 +130,18 @@ def test_defaults_preserve_old_settings_and_normalize_repository(data_dir):
             "sha256Verified": False, "canSelfReplace": False, "installMode": "pkg_installer",
             "message": "可检查 GitHub 最新版本", "error": "",
         }
-        values = {"githubUpdateRepo": f"https://github.com/{REPO}.git", "autoUpdateCheck": True,
+        values = {"githubUpdateRepo": f"https://github.com/{CUSTOM_REPO}.git", "autoUpdateCheck": True,
                   "autoUpdateDownload": True}
         saved = client.put(f"{API}/settings", json=values).json()
-        assert saved["githubUpdateRepo"] == REPO and saved["requestTimeoutSec"] == 9
+        assert saved["githubUpdateRepo"] == CUSTOM_REPO and saved["requestTimeoutSec"] == 9
         assert saved["autoUpdateCheck"] and saved["autoUpdateDownload"]
         if os.name != "nt":
             assert stat.S_IMODE(old.stat().st_mode) == 0o600
     with TestClient(app_with(network)) as restarted:
         flags = status(restarted)
-        assert flags["repo"] == REPO and flags["autoUpdateCheck"] and flags["autoUpdateDownload"]
+        assert flags["repo"] == CUSTOM_REPO and not flags["autoUpdateCheck"] and not flags["autoUpdateDownload"]
+        saved = restarted.get(f"{API}/settings").json()
+        assert saved["autoUpdateCheck"] and saved["autoUpdateDownload"]
         assert not network.calls
 
 
@@ -397,3 +401,60 @@ def test_automatic_start_and_six_hours_download_without_models():
             await scheduler.tick()
             assert len(network.calls) == count + 2
         asyncio.run(tick())
+
+
+@pytest.mark.parametrize("asset", [DMG, PKG])
+def test_forks_require_manual_download_and_never_start_an_installer(data_dir, monkeypatch, asset):
+    from app.updater.install import NativeInstaller
+
+    monkeypatch.setattr(NativeInstaller, "can_replace", property(lambda _: True))
+    monkeypatch.setattr(NativeInstaller, "install", lambda *_: pytest.fail("unofficial installer launched"))
+    network = ReleaseServer(repo=CUSTOM_REPO, names=(asset, MANIFEST))
+    with TestClient(app_with(network)) as client:
+        prefs = {"githubUpdateRepo": CUSTOM_REPO, "autoUpdateCheck": True, "autoUpdateDownload": True}
+        assert client.put(f"{API}/settings", json=prefs).status_code == 200
+        updater = client.app.state.updater
+        assert not updater.due(datetime.now(UTC))
+        current = updater.check(automatic=True)
+        assert not current.can_self_replace and not current.auto_update_check and not current.auto_update_download
+        assert not network.calls
+        checked = client.post(f"{UPDATE}/check").json()
+        assert checked["state"] == "available" and "非官方" in checked["message"]
+        assert not checked["canSelfReplace"] and checked["installMode"] != "self_replace"
+        assert len(network.calls) == 1
+        assert client.post(f"{UPDATE}/download").status_code == 200
+        result = wait_state(client, "downloaded")
+        assert result["sha256Verified"] and not result["canSelfReplace"]
+        assert Path(result["downloadedPath"]).read_bytes() == PAYLOAD
+        assert not (data_dir / "updates" / TAG / asset).exists()
+        rejected = client.post(f"{UPDATE}/install")
+        assert rejected.status_code == 409 and "非官方" in rejected.json()["detail"]
+        network.repo = REPO
+        checked = client.post(f"{UPDATE}/check", json={"repo": REPO}).json()
+        assert checked["state"] == "downloading" and checked["canSelfReplace"]
+        trusted = wait_state(client, "downloaded")
+        assert Path(trusted["downloadedPath"]) == data_dir / "updates" / TAG / asset
+
+
+def test_repository_change_during_final_hash_cancels_launch(monkeypatch):
+    from app.schemas import SettingsPatch
+    from app.updater import service
+
+    network = ReleaseServer()
+    with TestClient(app_with(network)) as client:
+        assert client.post(f"{UPDATE}/download").status_code == 200
+        wait_state(client, "downloaded")
+        updater = client.app.state.updater
+        real_match = service.matches_checksum
+
+        def change_repo(*args):
+            valid = real_match(*args)
+            updater.settings.update(SettingsPatch(github_update_repo=CUSTOM_REPO))
+            return valid
+
+        monkeypatch.setattr(service, "matches_checksum", change_repo)
+        monkeypatch.setattr(updater.native, "install", lambda *_: pytest.fail("stale plan launched"))
+        response = client.post(f"{UPDATE}/install")
+        assert response.status_code == 409 and "来源已变化" in response.json()["detail"]
+        assert status(client)["state"] == "idle"
+        assert updater.plan is None and not updater.digest

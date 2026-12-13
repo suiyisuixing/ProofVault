@@ -10,6 +10,7 @@ import sys
 import tempfile
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from math import ceil
 from pathlib import Path
 from threading import BoundedSemaphore
 from time import monotonic
@@ -18,7 +19,7 @@ from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
 
-from app.config import Settings
+from app.config import Settings, validate_http_endpoint
 from app.fetching import (
     MAX_BYTES, RENDER_POLICY_HEADERS, USER_AGENT, FetchError, FetchedDocument, PublicFetcher,
     open_fetcher, validate_fetch_target,
@@ -144,7 +145,8 @@ def stop_renderer(process: subprocess.Popen) -> None:
             process.kill()
 
 
-def render_public_page(url: str, *, timeout: float = 12, initial: FetchedDocument | None = None) -> RenderedDocument:
+def render_public_page(url: str, *, timeout: float = 12, initial: FetchedDocument | None = None,
+                       fetcher: PublicFetcher | None = None) -> RenderedDocument:
     if not render_site(url):
         raise FetchError("该地址不在公开赛事与社区的动态渲染范围内")
     executable = renderer_python()
@@ -155,10 +157,21 @@ def render_public_page(url: str, *, timeout: float = 12, initial: FetchedDocumen
     if not RENDER_SLOTS.acquire(blocking=False):
         raise FetchError("动态渲染达到并发上限")
     try:
-        timeout = max(1, min(45, timeout))
+        proxy = ""
+        if fetcher is not None:
+            proxy = validate_http_endpoint(fetcher.outbound_proxy, proxy=True)
+            if fetcher.check_proxy_targets and not proxy:
+                raise FetchError("渲染器未取得已配置的代理地址")
+            timeout = min(timeout, fetcher.timeout, fetcher.deadline - monotonic())
+        if timeout < 1:
+            raise FetchError("Crawl4AI 动态渲染超时")
+        timeout = min(45, timeout)
         initial_data = ({**asdict(initial), "body": base64.b64encode(initial.body).decode("ascii")}
                         if initial is not None else None)
-        request = json.dumps({"url": url, "timeout": timeout, "initial": initial_data}).encode("utf-8")
+        # Only forward the effective, credential-free network parameters over stdin.
+        request = json.dumps({
+            "url": url, "timeout": timeout, "outbound_proxy": proxy, "initial": initial_data,
+        }).encode("utf-8")
         backend = Path(__file__).resolve().parents[3]
         if getattr(sys, "frozen", False):
             backend = executable.parent.parent.parent
@@ -316,8 +329,9 @@ def run_worker() -> None:
         timeout = min(45.0, max(1.0, float(request["timeout"])))
         if not render_site(url):
             raise FetchError("该地址不在公开赛事与社区的动态渲染范围内")
-        with open_fetcher(Settings()) as direct:
-            fetcher = direct.limited(timeout).fast_requests(connect=2.5, read=4.5)
+        settings = Settings(outbound_proxy=request["outbound_proxy"], request_timeout_sec=ceil(timeout))
+        with open_fetcher(settings) as network:
+            fetcher = network.limited(timeout).fast_requests(connect=2.5, read=4.5)
             initial = decode_document(request["initial"]) if request["initial"] is not None else fetcher.get(url)
             if initial.url != url or not should_render(initial):
                 raise FetchError("来源已能用轻量抓取处理")

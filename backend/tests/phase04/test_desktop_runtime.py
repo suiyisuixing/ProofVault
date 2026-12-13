@@ -8,7 +8,7 @@ from time import monotonic, sleep
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.main import create_app
 
@@ -120,7 +120,9 @@ with open(Path(state).with_suffix(".log"), "w") as log:
             child = int(state.read_text())
             assert health.status_code == 200
             assert health.json()["activeSchedulesCount"] == 1
-            assert "<title>App live</title>" in client.get("/").text
+            # The short polling timeout is only for startup. A loaded Windows
+            # runner may take longer to serve the first static file.
+            assert "<title>App live</title>" in client.get("/", timeout=3).text
             started = monotonic()
             owner.kill()
             owner.wait(timeout=2)

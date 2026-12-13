@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.main import create_app
 

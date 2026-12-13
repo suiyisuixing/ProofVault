@@ -14,6 +14,8 @@ if os.name == "nt":
 else:
     from fcntl import LOCK_EX, flock
 
+_REPLACE_RETRY_DELAYS = (0.01, 0.02, 0.04, 0.08, 0.16) if os.name == "nt" else ()
+
 
 def open_regular_file(path: Path, flags: int, mode: int = 0o600) -> int:
     """Reject final symlinks/reparse points and special files before reading or writing."""
@@ -58,9 +60,13 @@ def exclusive_file_lock(path: Path) -> Iterator[None]:
             lock_windows(fd, msvcrt.locking, msvcrt.LK_NBLCK)
         else:
             flock(fd, LOCK_EX)
-        yield
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     finally:
-        # Closing releases the handle's lock on both systems.
         os.close(fd)
 
 
@@ -82,6 +88,15 @@ def write_bytes_atomically(path: Path, data: bytes) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
+        # Windows file scanners can briefly block replacement. Retry the same flushed file.
+        for delay in _REPLACE_RETRY_DELAYS:
+            try:
+                temp_path.replace(path)
+                return
+            except PermissionError as error:
+                if getattr(error, "winerror", None) not in (None, 5, 32, 33):
+                    raise
+                sleep(delay)
         temp_path.replace(path)
     finally:
         temp_path.unlink(missing_ok=True)

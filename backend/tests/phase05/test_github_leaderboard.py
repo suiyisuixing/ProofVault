@@ -4,7 +4,7 @@ from urllib.parse import unquote
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.leaderboard.models import LeaderboardItem
 from app.leaderboard.store import observe

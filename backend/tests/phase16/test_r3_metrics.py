@@ -5,7 +5,7 @@ import json
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.main import create_app
 from app.metric_grounding import measurements

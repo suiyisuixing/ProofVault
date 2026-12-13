@@ -2,7 +2,7 @@ import json
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.archives.rendering import render_markdown
 from app.main import create_app

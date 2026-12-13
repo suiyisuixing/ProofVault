@@ -29,6 +29,7 @@ def main() -> None:
         os.environ.setdefault("SSL_CERT_FILE", certifi.where())
     try:
         app = create_app(seed_default_schedules=True, web_dir=args.web_dir,
+                         ui_ticket=os.environ.pop("PROOFVAULT_UI_TICKET", None),
                          app_bundle=args.app_bundle, parent_pid=args.parent_pid, offline=args.offline)
     except ValueError as error:
         parser.error(str(error))

@@ -291,3 +291,44 @@ def test_graph_empty_claim_list_requires_review(frozen):
     result = build_graph().invoke({"keyword": "DocShield", "claims": []})
     assert result["status"] == "NEEDS_HUMAN_REVIEW"
     assert not result["briefing"]
+
+
+@pytest.mark.parametrize(("record", "claim", "excerpt"), [
+    ("The repository has 14,791 stars.", "14791 stars", "14,791 stars"),
+    ("The repository has 14791 stars.", "14,791 stars", "14791 stars"),
+    ("The repository has 14,791 stars.", "14791", "14,791"),
+    ("DocShield 通过测试，准确率为 95%。", "准确率为 95%", "准确率为 95%"),
+    ("DocShield measured throughput of 14,791 req/s.", "throughput of 14791 req/s", "14,791 req/s"),
+    ("DocShield denied accuracy of 95%, but DocShield achieved 95% accuracy.", "95% accuracy", "95% accuracy"),
+], indirect=["record"])
+def test_graph_matches_formatted_numbers_and_cites_original_text(frozen, claim, excerpt):
+    evidence = verify_snapshot_evidence(ITEM, claim)
+    assert evidence["claim_grounded"] and excerpt in evidence["matched_excerpt"]
+    assert evidence["sha256"] == hashlib.sha256(frozen.read_bytes()).hexdigest()
+    assert check_claim(claim)["status"] == "VERIFIED"
+
+
+@pytest.mark.parametrize(("record", "claim"), [
+    ("团队否认准确率为 95%。", "准确率为 95%"),
+    ("团队否认准确率为 95%。", "95%"),
+    ("对照组的准确率为 95%。", "准确率为 95%"),
+    ("DocShield 计划将准确率达到 95%。", "准确率达到 95%"),
+    ("DocShield reported accuracy of 95%. The team retracted this result.", "accuracy of 95%"),
+    ("OtherProject achieved 95% accuracy.", "95% accuracy"),
+    ("DocShield 的准确率为 95%。\n该团队撤回上述指标。", "准确率为 95%"),
+    ("团队否认准确率为 95%。召回率为 95%。", "准确率为 95%"),
+    ("The repository has 14,791 stars.", "4791 stars"),
+    ("The repository has 14,791 stars.", "14,79,1 stars"),
+    ("The repository has 14,791.5 stars.", "14791"),
+    ("DocShield denied accuracy of 95%, but DocShield achieved 95% accuracy.", "accuracy of 95%"),
+    ("DocShield measured throughput of 14,791 req/s.", "throughput of 14791"),
+    ("OtherProject has 14,791 stars.", "OtherProject has 14791 stars"),
+    ("The dependency has 14,791 stars.", "14791 stars"),
+    ("The repository does not have 14,791 stars.", "14791 stars"),
+], indirect=["record"])
+def test_graph_reviews_denied_external_or_partial_claims(frozen, claim):
+    evidence = verify_snapshot_evidence(ITEM, claim)
+    assert evidence["snapshot_exists"] and evidence["sha256_valid"]
+    assert not evidence["claim_grounded"] and not evidence["matched_excerpt"]
+    result = check_claim(claim)
+    assert result["status"] == "NEEDS_HUMAN_REVIEW" and not result["briefing"]

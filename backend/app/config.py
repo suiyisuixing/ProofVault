@@ -50,6 +50,12 @@ def validate_http_endpoint(value: str, *, proxy: bool = False) -> str:
     return url
 
 
+def _model_origin(value: str) -> tuple[str, bytes, int | None]:
+    # Use the provider client's host normalization and default port handling.
+    url = httpx.URL(value)
+    return url.scheme, url.raw_host, url.port
+
+
 def synchronize_legacy_fields(changes: dict) -> dict:
     synchronized = changes.copy()
     for legacy, provider in LEGACY_FIELDS:
@@ -208,6 +214,13 @@ class SettingsStore:
             except ValidationError as error:
                 fields = "、".join(to_camel(str(item["loc"][0])) for item in error.errors())
                 raise SettingsError(f"设置地址或参数无效（{fields}）") from None
+            # Compare with the locked record. Both DeepSeek aliases were synchronized above.
+            for provider in ("deepseek", "llm", "google", "local_llm"):
+                endpoint, key = f"{provider}_base_url", f"{provider}_api_key"
+                if endpoint not in changes or key in changes or not getattr(current, key):
+                    continue
+                if _model_origin(getattr(current, endpoint)) != _model_origin(getattr(updated, endpoint)):
+                    setattr(updated, key, SecretStr(""))
             payload = updated.model_dump(mode="json", by_alias=True)
             for field in SECRET_FIELDS:
                 payload[to_camel(field)] = getattr(updated, field).get_secret_value()

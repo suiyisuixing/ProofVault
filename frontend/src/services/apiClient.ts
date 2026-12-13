@@ -1,3 +1,4 @@
+import { sessionFetch } from "./writeSession";
 import {
   AutoRefreshMinutes,
   CollectJobProgress,
@@ -129,7 +130,7 @@ export async function checkBackendHealth(): Promise<HealthStatus> {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 1800);
-    const res = await fetch(`${resolveApiBase()}/health`, { signal: ctrl.signal });
+    const res = await sessionFetch(`${resolveApiBase()}/health`, { signal: ctrl.signal });
     clearTimeout(timer);
     if (!res.ok) throw new Error("not ok");
     const data = await res.json();
@@ -137,7 +138,7 @@ export async function checkBackendHealth(): Promise<HealthStatus> {
       online: data.status === "ok",
       offline: data.offline === true,
       releaseChannel: data.releaseChannel === "trial" ? "trial" : "stable",
-      version: typeof data.version === "string" && data.version ? data.version : "1.2.2",
+      version: typeof data.version === "string" && data.version ? data.version : "1.2.3",
       buildId: typeof data.buildId === "string" && /^(source|bundle)-[0-9a-f]{64}$/.test(data.buildId) ? data.buildId : undefined,
       dbProjectsCount: data.dbProjectsCount ?? 0,
       activeSchedulesCount: data.activeSchedulesCount ?? 0,
@@ -148,7 +149,7 @@ export async function checkBackendHealth(): Promise<HealthStatus> {
     return {
       online: false,
       releaseChannel: "stable",
-      version: "1.2.2",
+      version: "1.2.3",
       dbProjectsCount: 0,
       activeSchedulesCount: 0,
       llmConfigured: false,
@@ -180,7 +181,7 @@ export async function fetchProjects(params: {
   if (params.dates && params.dates.length > 0) sp.set("dates", params.dates.join(","));
   if (params.earlyResearch) sp.set("earlyResearch", "true");
 
-  const res = await fetch(`${resolveApiBase()}/projects?${sp.toString()}`, { signal: params.signal });
+  const res = await sessionFetch(`${resolveApiBase()}/projects?${sp.toString()}`, { signal: params.signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -189,7 +190,7 @@ export async function searchLive(
   params: { query: string; region: RegionScope; section: ContentSection; limit?: number; forceRefresh?: boolean; earlyResearch?: boolean },
   signal?: AbortSignal
 ): Promise<LiveSearchResponse> {
-  const res = await fetch(`${resolveApiBase()}/search/live`, {
+  const res = await sessionFetch(`${resolveApiBase()}/search/live`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     signal,
@@ -200,20 +201,20 @@ export async function searchLive(
 }
 
 export async function fetchResearch(signal?: AbortSignal): Promise<ResearchResponse> {
-  const res = await fetch(resolveApiBase() + "/research", { signal });
+  const res = await sessionFetch(resolveApiBase() + "/research", { signal });
   if (!res.ok) throw await requestError(res);
   return res.json();
 }
 
 export async function refreshResearch(signal?: AbortSignal): Promise<ResearchResponse> {
-  const res = await fetch(resolveApiBase() + "/research/refresh", { method: "POST", signal });
+  const res = await sessionFetch(resolveApiBase() + "/research/refresh", { method: "POST", signal });
   if (res.status === 409) throw new Error("另一轮投研采集正在进行，完成后会显示新入库的线索。");
   if (!res.ok) throw await requestError(res);
   return res.json();
 }
 
 export async function exportResearchFile(format: "markdown" | "zip"): Promise<void> {
-  const res = await fetch(resolveApiBase() + "/research/export?format=" + format);
+  const res = await sessionFetch(resolveApiBase() + "/research/export?format=" + format);
   if (!res.ok) throw await requestError(res);
   const data = await res.json();
   saveClientFile(data.filename, data.content, data.mimeType, data.encoding === "base64" ? "base64" : "utf-8");
@@ -221,7 +222,7 @@ export async function exportResearchFile(format: "markdown" | "zip"): Promise<vo
 
 export async function saveResearchSnapshot(evidence: Pick<ResearchEvidence, "sha256" | "mimeType"> & { kind: string }): Promise<void> {
   if (!/^[a-f0-9]{64}$/i.test(evidence.sha256)) throw new Error("缺少可核验的快照指纹。");
-  const res = await fetch(resolveApiBase() + "/research/snapshots/" + evidence.sha256);
+  const res = await sessionFetch(resolveApiBase() + "/research/snapshots/" + evidence.sha256);
   if (!res.ok) throw await requestError(res);
   const mimeType = evidence.mimeType.split(";", 1)[0].trim().toLowerCase();
   const extensions: Record<string, string> = {
@@ -255,7 +256,7 @@ export async function fetchSnapshotPreview(
   const digest = sha256.toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error("缺少可核验的快照指纹。");
   const query = new URLSearchParams({ mimeType, offset: String(offset) });
-  const res = await fetch(`${resolveApiBase()}/research/snapshots/${digest}/preview?${query}`, { signal });
+  const res = await sessionFetch(`${resolveApiBase()}/research/snapshots/${digest}/preview?${query}`, { signal });
   if (!res.ok) throw await requestError(res);
   const result: SnapshotPreview = await res.json();
   if (result.sha256 !== digest) throw new Error("快照版本与所选指纹不一致。");
@@ -267,7 +268,7 @@ function workspaceProjectPath(id: string): string {
 }
 
 async function requestWorkspace<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(resolveApiBase() + path, init);
+  const res = await sessionFetch(resolveApiBase() + path, init);
   if (!res.ok) throw await requestError(res);
   return res.json();
 }
@@ -357,7 +358,7 @@ export async function patchProjectCuration(
   projectId: string,
   payload: { bookmarked?: boolean; rating?: number; notes?: string; tags?: string[] }
 ): Promise<IntelligenceRecord> {
-  const res = await fetch(`${resolveApiBase()}/projects/${encodeURIComponent(projectId)}/curation`, {
+  const res = await sessionFetch(`${resolveApiBase()}/projects/${encodeURIComponent(projectId)}/curation`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
@@ -367,7 +368,7 @@ export async function patchProjectCuration(
 }
 
 export async function verifyProjectLinks(projectId: string): Promise<LinkVerifyReport> {
-  const res = await fetch(`${resolveApiBase()}/projects/${encodeURIComponent(projectId)}/verify-links`, {
+  const res = await sessionFetch(`${resolveApiBase()}/projects/${encodeURIComponent(projectId)}/verify-links`, {
     method: "POST"
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -381,7 +382,7 @@ export async function createManualProject(payload: {
   topic?: string;
   section?: ConcreteSection;
 }): Promise<IntelligenceRecord> {
-  const res = await fetch(`${resolveApiBase()}/projects/manual`, {
+  const res = await sessionFetch(`${resolveApiBase()}/projects/manual`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
@@ -411,7 +412,7 @@ export async function startCollectJob(
     ...(payload.sections ? { sections: payload.sections } : {}),
     ...(payload.language ? { language: payload.language } : {})
   };
-  const res = await fetch(`${resolveApiBase()}/collect/jobs`, {
+  const res = await sessionFetch(`${resolveApiBase()}/collect/jobs`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(fullBody)
@@ -429,7 +430,7 @@ async function requestError(res: Response): Promise<Error> {
 }
 
 export async function runScheduleNow(id: string, onProgress: (ev: CollectJobProgress) => void): Promise<void> {
-  const res = await fetch(`${resolveApiBase()}/schedules/${encodeURIComponent(id)}/run-now`, { method: "POST" });
+  const res = await sessionFetch(`${resolveApiBase()}/schedules/${encodeURIComponent(id)}/run-now`, { method: "POST" });
   if (!res.ok) throw await requestError(res);
   const { jobId } = await res.json();
   await followCollectJob(jobId, onProgress);
@@ -491,14 +492,14 @@ async function followCollectJob(jobId: string, onProgress: (ev: CollectJobProgre
 }
 
 export async function fetchSchedules(): Promise<ScheduleRule[]> {
-  const res = await fetch(`${resolveApiBase()}/schedules`);
+  const res = await sessionFetch(`${resolveApiBase()}/schedules`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   return data.items ?? [];
 }
 
 export async function toggleScheduleRule(id: string, enabled: boolean): Promise<ScheduleRule> {
-  const res = await fetch(`${resolveApiBase()}/schedules/${encodeURIComponent(id)}`, {
+  const res = await sessionFetch(`${resolveApiBase()}/schedules/${encodeURIComponent(id)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ enabled })
@@ -513,7 +514,7 @@ export async function createScheduleRule(payload: {
   topics: string[];
   cronExpr: string;
 }): Promise<ScheduleRule> {
-  const res = await fetch(`${resolveApiBase()}/schedules`, {
+  const res = await sessionFetch(`${resolveApiBase()}/schedules`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...payload, enabled: true })
@@ -644,13 +645,13 @@ function normalizeSettingsView(raw: Partial<SystemSettingsView>): SystemSettings
 }
 
 export async function fetchSettings(): Promise<SystemSettingsView> {
-  const res = await fetch(`${resolveApiBase()}/settings`);
+  const res = await sessionFetch(`${resolveApiBase()}/settings`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return normalizeSettingsView(await res.json());
 }
 
 export async function updateSettings(payload: SettingsUpdatePayload): Promise<SystemSettingsView> {
-  const res = await fetch(`${resolveApiBase()}/settings`, {
+  const res = await sessionFetch(`${resolveApiBase()}/settings`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
@@ -672,7 +673,7 @@ interface ModelPrice {
 }
 
 export async function fetchModelPrices(): Promise<Record<string, string>> {
-  const res = await fetch(`${resolveApiBase()}/llm/catalog`);
+  const res = await sessionFetch(`${resolveApiBase()}/llm/catalog`);
   if (!res.ok) throw await requestError(res);
   const catalog: { deepseek: ModelPrice[]; google: ModelPrice[] } = await res.json();
   return Object.fromEntries([...catalog.deepseek, ...catalog.google].map(model => [
@@ -686,7 +687,7 @@ export async function fetchModelPrices(): Promise<Record<string, string>> {
 export async function probeLocalLlmModels(baseUrl: string): Promise<LocalModelsProbeResponse> {
   try {
     const sp = new URLSearchParams({ baseUrl: baseUrl.trim() });
-    const res = await fetch(`${resolveApiBase()}/llm/local-models?${sp.toString()}`);
+    const res = await sessionFetch(`${resolveApiBase()}/llm/local-models?${sp.toString()}`);
     if (res.ok) {
       return res.json();
     }
@@ -714,7 +715,7 @@ export async function probeLocalLlmModels(baseUrl: string): Promise<LocalModelsP
 
 export async function fetchObsidianStatus(): Promise<ObsidianStatusResponse | null> {
   try {
-    const res = await fetch(`${resolveApiBase()}/obsidian/status`);
+    const res = await sessionFetch(`${resolveApiBase()}/obsidian/status`);
     if (!res.ok) return null;
     return res.json();
   } catch {
@@ -727,7 +728,7 @@ export async function syncObsidianVault(payload?: {
   subfolder?: string;
   dates?: string[];
 }): Promise<ObsidianSyncResponse> {
-  const res = await fetch(`${resolveApiBase()}/obsidian/sync`, {
+  const res = await sessionFetch(`${resolveApiBase()}/obsidian/sync`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload ?? {})
@@ -753,7 +754,7 @@ function archiveFilters(section: ContentSection, region: RegionScope, sections?:
 export async function fetchDailyArchives(
   section: ContentSection = "all", region: RegionScope = "all", sections?: ConcreteSection[], earlyResearch?: boolean
 ): Promise<DailyArchivesResponse> {
-  const res = await fetch(`${resolveApiBase()}/archives/daily?${archiveFilters(section, region, sections, earlyResearch)}`);
+  const res = await sessionFetch(`${resolveApiBase()}/archives/daily?${archiveFilters(section, region, sections, earlyResearch)}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -767,7 +768,7 @@ export async function fetchDailyArchiveDetail(
   softwareOnly?: boolean
 ): Promise<DailyArchiveDetail> {
   const filters = archiveFilters(section, region, sections, earlyResearch) + (softwareOnly ? "&softwareOnly=true" : "");
-  const res = await fetch(`${resolveApiBase()}/archives/daily/${encodeURIComponent(date)}?${filters}`);
+  const res = await sessionFetch(`${resolveApiBase()}/archives/daily/${encodeURIComponent(date)}?${filters}`);
   if (res.status === 404) {
     return { date, mdPath: "", updatedAt: "", projectCount: 0, runCount: 0, markdown: "", projectIds: [], articles: [], runs: [] };
   }
@@ -777,20 +778,20 @@ export async function fetchDailyArchiveDetail(
 
 export async function fetchAuditRuns(date?: string): Promise<RunAuditSummary[]> {
   const qs = date ? `?date=${encodeURIComponent(date)}` : "";
-  const res = await fetch(`${resolveApiBase()}/audit/runs${qs}`);
+  const res = await sessionFetch(`${resolveApiBase()}/audit/runs${qs}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   return data.items ?? [];
 }
 
 export async function fetchRunAuditDetail(jobId: string): Promise<RunAuditDetail> {
-  const res = await fetch(`${resolveApiBase()}/audit/runs/${encodeURIComponent(jobId)}`);
+  const res = await sessionFetch(`${resolveApiBase()}/audit/runs/${encodeURIComponent(jobId)}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
 export async function fetchProjectAudit(projectId: string): Promise<ProjectAuditResponse> {
-  const res = await fetch(`${resolveApiBase()}/projects/${encodeURIComponent(projectId)}/audit`);
+  const res = await sessionFetch(`${resolveApiBase()}/projects/${encodeURIComponent(projectId)}/audit`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -798,7 +799,7 @@ export async function fetchProjectAudit(projectId: string): Promise<ProjectAudit
 export async function fetchRawSnapshot(url: string, sha256?: string, signal?: AbortSignal): Promise<RawSnapshotView> {
   const query = new URLSearchParams({ url });
   if (sha256) query.set("sha256", sha256);
-  const res = await fetch(`${resolveApiBase()}/snapshots/raw?${query}`, { signal });
+  const res = await sessionFetch(`${resolveApiBase()}/snapshots/raw?${query}`, { signal });
   if (!res.ok) throw await requestError(res);
   const result: RawSnapshotView = await res.json();
   if (sha256 && (result.snapshotMatch !== "exact" || result.snapshotSha256 !== sha256)) {
@@ -824,7 +825,7 @@ export async function fetchGithubLeaderboard(params: {
   sp.set("source", params.source);
   sp.set("window", params.window);
   if (params.language) sp.set("language", params.language);
-  const res = await fetch(`${resolveApiBase()}/github/leaderboard?${sp.toString()}`);
+  const res = await sessionFetch(`${resolveApiBase()}/github/leaderboard?${sp.toString()}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -835,7 +836,7 @@ export async function refreshGithubLeaderboard(params: {
   window: LeaderboardWindow;
   language: string;
 }): Promise<GithubLeaderboardResponse> {
-  const res = await fetch(`${resolveApiBase()}/github/leaderboard/refresh`, {
+  const res = await sessionFetch(`${resolveApiBase()}/github/leaderboard/refresh`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params)
@@ -848,8 +849,10 @@ export async function refreshGithubLeaderboard(params: {
 // GitHub Releases Auto-Updater APIs
 // ============================================================================
 
-export function createDefaultUpdaterStatus(settings?: SystemSettingsView, currentVersion = "1.2.2"): UpdaterStatus {
+export function createDefaultUpdaterStatus(settings?: SystemSettingsView, currentVersion = "1.2.3"): UpdaterStatus {
   const repo = settings ? settings.githubUpdateRepo : DEFAULT_GITHUB_UPDATE_REPO;
+  const official = repo.toLowerCase() === DEFAULT_GITHUB_UPDATE_REPO.toLowerCase();
+  const canSelfReplace = official && isNativeMacShell();
   return {
     currentVersion,
     releaseChannel: "stable",
@@ -857,8 +860,8 @@ export function createDefaultUpdaterStatus(settings?: SystemSettingsView, curren
     releaseTag: "",
     updateAvailable: false,
     repo,
-    autoUpdateCheck: settings?.autoUpdateCheck ?? false,
-    autoUpdateDownload: settings?.autoUpdateDownload ?? false,
+    autoUpdateCheck: official && Boolean(settings?.autoUpdateCheck),
+    autoUpdateDownload: official && Boolean(settings?.autoUpdateDownload),
     state: "idle",
     progress: 0,
     downloadedBytes: 0,
@@ -871,24 +874,28 @@ export function createDefaultUpdaterStatus(settings?: SystemSettingsView, curren
     lastCheckedAt: "",
     downloadedPath: "",
     sha256Verified: false,
-    canSelfReplace: isNativeMacShell(),
-    installMode: isNativeMacShell() ? "self_replace" : "pkg_installer",
-    message: repo ? "点击「检查最新发版」或「一键拉取并更新」获取最新 GitHub Release" : "请先填写 GitHub 发布仓库（格式：owner/repo）",
+    canSelfReplace,
+    installMode: canSelfReplace ? "self_replace" : "pkg_installer",
+    message: !repo ? "请先填写 GitHub 发布仓库（格式：owner/repo）"
+      : official ? "点击「检查最新发版」或「一键拉取并更新」获取最新 GitHub Release" : "非官方仓库仅支持手动检查和下载。",
     error: ""
   };
 }
 
-function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "1.2.2"): UpdaterStatus {
+function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "1.2.3"): UpdaterStatus {
   const currentVersion = raw.currentVersion || fallbackVersion;
+  const repo = typeof raw.repo === "string" ? raw.repo : "";
+  const official = repo.toLowerCase() === DEFAULT_GITHUB_UPDATE_REPO.toLowerCase();
+  const canSelfReplace = official && raw.releaseChannel !== "trial" && raw.canSelfReplace === true;
   return {
     currentVersion,
     releaseChannel: raw.releaseChannel === "trial" ? "trial" : "stable",
     latestVersion: raw.latestVersion || currentVersion,
     releaseTag: raw.releaseTag ?? "",
     updateAvailable: Boolean(raw.updateAvailable),
-    repo: raw.repo ?? "",
-    autoUpdateCheck: Boolean(raw.autoUpdateCheck),
-    autoUpdateDownload: Boolean(raw.autoUpdateDownload),
+    repo,
+    autoUpdateCheck: official && raw.autoUpdateCheck === true,
+    autoUpdateDownload: official && raw.autoUpdateDownload === true,
     state: raw.state ?? "idle",
     progress: typeof raw.progress === "number" ? Math.max(0, Math.min(100, raw.progress)) : 0,
     downloadedBytes: raw.downloadedBytes ?? 0,
@@ -901,16 +908,16 @@ function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "
     lastCheckedAt: raw.lastCheckedAt ?? "",
     downloadedPath: raw.downloadedPath ?? "",
     sha256Verified: Boolean(raw.sha256Verified),
-    canSelfReplace: Boolean(raw.canSelfReplace),
-    installMode: raw.installMode === "self_replace" ? "self_replace" : "pkg_installer",
+    canSelfReplace,
+    installMode: canSelfReplace && raw.installMode === "self_replace" ? "self_replace" : "pkg_installer",
     message: raw.message ?? "",
     error: raw.error ?? ""
   };
 }
 
-export async function fetchUpdaterStatus(fallbackVersion = "1.2.2"): Promise<UpdaterStatus | null> {
+export async function fetchUpdaterStatus(fallbackVersion = "1.2.3"): Promise<UpdaterStatus | null> {
   try {
-    const res = await fetch(`${resolveApiBase()}/updater/status`);
+    const res = await sessionFetch(`${resolveApiBase()}/updater/status`);
     if (!res.ok) return null;
     return normalizeUpdaterStatus(await res.json(), fallbackVersion);
   } catch {
@@ -918,9 +925,9 @@ export async function fetchUpdaterStatus(fallbackVersion = "1.2.2"): Promise<Upd
   }
 }
 
-export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.2.2"): Promise<UpdaterStatus> {
+export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.2.3"): Promise<UpdaterStatus> {
   const body = repo !== undefined && repo.trim() ? { repo: repo.trim() } : {};
-  const res = await fetch(`${resolveApiBase()}/updater/check`, {
+  const res = await sessionFetch(`${resolveApiBase()}/updater/check`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body)
@@ -932,8 +939,8 @@ export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.2.2"
   return normalizeUpdaterStatus(await res.json(), fallbackVersion);
 }
 
-export async function downloadGithubUpdate(fallbackVersion = "1.2.2"): Promise<UpdaterStatus> {
-  const res = await fetch(`${resolveApiBase()}/updater/download`, {
+export async function downloadGithubUpdate(fallbackVersion = "1.2.3"): Promise<UpdaterStatus> {
+  const res = await sessionFetch(`${resolveApiBase()}/updater/download`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({})
@@ -946,7 +953,7 @@ export async function downloadGithubUpdate(fallbackVersion = "1.2.2"): Promise<U
 }
 
 export async function installGithubUpdate(): Promise<UpdaterInstallResponse> {
-  const res = await fetch(`${resolveApiBase()}/updater/install`, {
+  const res = await sessionFetch(`${resolveApiBase()}/updater/install`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({})
@@ -1454,7 +1461,7 @@ export async function exportRecordsFile(
   }
 ): Promise<void> {
   if (backendOnline) {
-    const res = await fetch(`${resolveApiBase()}/export`, {
+    const res = await sessionFetch(`${resolveApiBase()}/export`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

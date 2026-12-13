@@ -9,6 +9,7 @@ from pathlib import Path
 import plistlib
 import re
 from shutil import copyfile
+import secrets
 import socket
 import subprocess
 import tempfile
@@ -22,7 +23,7 @@ from zipfile import ZipFile
 from ds_store import DSStore
 
 PROJECT = Path(__file__).resolve().parents[1]
-VERSION = os.environ.get("PROOFVAULT_VERSION") or "1.2.2"
+VERSION = os.environ.get("PROOFVAULT_VERSION") or "1.2.3"
 TRIAL = VERSION == "0.1"
 APP_ONLY = os.environ.get("PROOFVAULT_BUILD_APP_ONLY") == "1"
 DEFAULT_RELEASE = PROJECT / "release"
@@ -122,9 +123,12 @@ def verify_relocation(work):
     opener = build_opener(ProxyHandler({}))
     log = work / "relocated-engine.log"
 
+    environment["PROOFVAULT_UI_TICKET"] = secrets.token_hex(32)
+    session_headers = {}
+
     def request(path, payload=None, status=200):
         data = json.dumps(payload).encode() if payload is not None else None
-        message = Request(urljoin(base, path), data=data, headers={"Content-Type": "application/json"})
+        message = Request(urljoin(base, path), data=data, headers={"Content-Type": "application/json", **session_headers})
         with opener.open(message, timeout=2) as result:
             assert result.status == status, path
             return result.headers.get_content_type(), result.read()
@@ -156,6 +160,9 @@ def verify_relocation(work):
             assert health["dbProjectsCount"] == 0 and not health["llmConfigured"]
             print(f"Relocated engine /api/v1/health HTTP 200 in {time.monotonic() - started:.3f}s: {health}")
 
+            session_headers["X-ProofVault-Ticket"] = environment["PROOFVAULT_UI_TICKET"]
+            _, grant = request("/api/v1/session", {})
+            session_headers = {"X-ProofVault-Session": json.loads(grant)["token"]}
             content_type, page = request("/")
             assert content_type == "text/html" and page == (app / WEB / "index.html").read_bytes()
             assets = EntryAssets()

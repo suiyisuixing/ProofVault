@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 import sys
+from collections import defaultdict
 from contextlib import closing
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -22,7 +23,11 @@ from app.db.database import Database
 from app.db.repository import Repository
 from app.editorial import classified_record
 from app.filesystem import exclusive_file_lock, write_json_atomically
-from app.provenance_gate import SnapshotStore, assertion_text, normalize_text, parse_timestamp
+from app.metric_grounding import (
+    HYPOTHETICAL, MEASUREMENT, NEGATED, OTHER, RETRACTION, SENTENCES,
+    foreign_subject, measurements, named_in,
+)
+from app.provenance_gate import SnapshotStore, assertion_text, metric_can_infer_subject, normalize_text, parse_timestamp
 from app.schemas import IntelligenceRecord
 
 mcp = FastMCP("ProofVault Evidence")
@@ -93,9 +98,75 @@ def search_verified_items(keyword: str, source_filter: str = "all", limit: int =
     return results
 
 
+# Permit only complete, conventionally grouped integers. Keep signs, fractions,
+# punctuation and units literal, and always cite the original snapshot spelling.
+GROUPABLE = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d{4,})(?!\d|,\d)")
+
+
+def claim_pattern(claim: str) -> re.Pattern[str]:
+    parts = GROUPABLE.split(claim)
+    for i, part in enumerate(parts):
+        if i % 2 == 0:
+            parts[i] = re.escape(part)
+        else:
+            digits = part.replace(",", "")
+            first = len(digits) % 3 or 3
+            grouped = digits[:first] + "".join("," + digits[j:j + 3] for j in range(first, len(digits), 3))
+            parts[i] = f"(?:{digits}|{grouped})"
+    prefix = r"(?<![\d.,+−-])" if re.match(r"[+−-]?(?:\d|\.\d)", claim) else ""
+    suffix = r"(?!\d|[.,]\d|\s*[%％])" if claim[-1].isdigit() else ""
+    return re.compile(prefix + "".join(parts) + suffix)
+
+
+def claim_excerpt(item: IntelligenceRecord, index: int, capture: str, pattern: re.Pattern[str]) -> str:
+    original = assertion_text(capture)
+    text = normalize_text(original)
+    quote = normalize_text(item.sources[index].quote)
+    if not quote or quote not in text or not (hit := pattern.search(text)):
+        return ""
+    if not re.search(r"\d", hit[0]):
+        return text[max(0, hit.start() - 40):hit.end() + 40]
+
+    # Use the backend's per-occurrence results rather than looking up a value
+    # alone. A denial and a positive result can share a number in one sentence.
+    implicit = metric_can_infer_subject(item, index)
+    by_sentence = defaultdict(list)
+    for candidate in measurements(original, item.name, allow_implicit=implicit):
+        if pattern.search(candidate.quote):
+            by_sentence[candidate.line, candidate.quote].append(candidate)
+
+    for line_number, line in enumerate(original.splitlines(), 1):
+        for raw in SENTENCES.finditer(line):
+            sentence = normalize_text(raw[0])
+            if not pattern.search(sentence):
+                continue
+            spans = list(MEASUREMENT.finditer(sentence))
+            proofs = by_sentence[line_number, sentence]
+            if len(spans) != len(proofs):
+                continue
+            for match in pattern.finditer(sentence):
+                metrics = [
+                    (span.end("value" if span["value"] else "reverse_value"), proof)
+                    for span, proof in zip(spans, proofs)
+                    if span.start() < match.end() and span.end() > match.start()
+                ]
+                if metrics:
+                    if all(proof.attribution == "project" and match.end() >= value_end
+                           for value_end, proof in metrics):
+                        return sentence
+                    continue
+                # Stars and other repository counts are telemetry, not measurements.
+                before = sentence[:match.start()] + re.split(r"\d", match[0], maxsplit=1)[0]
+                if ((implicit or named_in(item.name, sentence))
+                        and not foreign_subject(before, item.name)
+                        and not any(rule.search(sentence) for rule in (OTHER, NEGATED, HYPOTHETICAL, RETRACTION))):
+                    return sentence[max(0, match.start() - 40):match.end() + 40]
+    return ""
+
+
 @mcp.tool(annotations=READ_ONLY, structured_output=True)
 def verify_snapshot_evidence(item_id: str, expected_claim: str) -> dict[str, Any]:
-    """Look for a literal claim in a sealed snapshot linked to the specific item."""
+    """Check a claim against sealed, item-linked snapshots and the project measurement rules."""
     result = dict(snapshot_exists=False, sha256_valid=False, claim_grounded=False, matched_excerpt="")
     root = get_data_dir()
     claim = normalize_text(expected_claim)
@@ -108,11 +179,13 @@ def verify_snapshot_evidence(item_id: str, expected_claim: str) -> dict[str, Any
     if not isinstance(baseline, dict):
         baseline = {}
     evidence = None
+    pattern = claim_pattern(claim)
     for record, in rows("WHERE id = ?", (item_id,)):
-        for source in json.loads(record)["sources"]:
-            relative = SnapshotStore.path_for(source["url"])
+        item = IntelligenceRecord.model_validate_json(record)
+        for index, source in enumerate(item.sources):
+            relative = SnapshotStore.path_for(source.url)
             path = root / relative
-            if source["snapshotPath"] != relative or path.resolve() != path or not path.is_file():
+            if source.snapshot_path != relative or path.resolve() != path or not path.is_file():
                 continue
             result["snapshot_exists"] = True
             try:
@@ -125,18 +198,10 @@ def verify_snapshot_evidence(item_id: str, expected_claim: str) -> dict[str, Any
                 return result
             if not isinstance(captures, list):
                 return result
-            pattern = r"(?<![\d.,+−-])" if re.match(r"[+−-]?(?:\d|\.\d)", claim) else ""
-            pattern += re.escape(claim)
-            if claim[-1].isdigit():
-                pattern += r"(?!\d|[.,]\d|[%％])"
-            quote = normalize_text(source["quote"])
             for capture in captures:
                 if not isinstance(capture, str):
                     continue
-                text = normalize_text(assertion_text(capture))
-                match = re.search(pattern, text)
-                if quote and quote in text and match:
-                    excerpt = text[max(0, match.start() - 40):match.end() + 40]
+                if excerpt := claim_excerpt(item, index, capture, pattern):
                     evidence = dict(result, sha256_valid=True, claim_grounded=True,
                                     matched_excerpt=excerpt, snapshot_id=path.stem, sha256=digest)
                     break

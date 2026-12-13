@@ -127,7 +127,8 @@ def fetch_wechat_article(fetcher: PublicFetcher, url: str, *, render: bool = Tru
     remaining = min(12, fetcher.deadline - monotonic())
     if not article and render and remaining >= 1 and should_render(document) and renderer_available():
         article = parse_wechat_article(
-            render_public_page(document.url, initial=document, timeout=remaining).document, rendered=True,
+            render_public_page(document.url, initial=document, timeout=remaining, fetcher=fetcher).document,
+            rendered=True,
         )
     if not article:
         raise FetchError("微信公众号原文缺少标题、公众号名称或正文", status_code=document.http_code)

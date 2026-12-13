@@ -6,7 +6,7 @@ from zipfile import ZipFile
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.connectors.cn_sources.official_awards import OfficialAwardEntry, OfficialDiscovery
 from app.connectors.cn_sources.cn_feeds_and_wechat import FeedEntry, FeedPoll

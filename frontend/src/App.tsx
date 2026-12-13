@@ -74,6 +74,27 @@ const FOLIO_NAV = {
 } as const;
 
 type FolioView = keyof typeof FOLIO_NAV;
+type InputMode = "single" | "batch";
+const SESSION_TAB = "pv_current_tab";
+
+// Only a reload of this tab may restore navigation. Never store the query, file or notes.
+function initialNavigation(): { layout: ViewLayout; folio: FolioView; input: InputMode; settings: SettingsModalTab | null } {
+  const home = { layout: START_LAYOUT, folio: "watchlist", input: "single", settings: null } as const;
+  if (typeof window === "undefined") return home;
+  const timing = window.performance?.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined;
+  const reload = timing ? timing.type === "reload" : window.performance?.navigation?.type === 1;
+  if (!reload) return { ...home, settings: initialSettingsTab(window.location.search) };
+  try {
+    const tab = window.sessionStorage.getItem(SESSION_TAB);
+    if (tab === "batch") return { ...home, layout: "diligence", input: "batch" };
+    if (tab === "archive" || tab === "watchlist" || tab === "research") return { ...home, layout: "folio", folio: tab };
+    if (tab === "audit") return { ...home, layout: tab };
+    const match = [...PRIMARY_NAV, ...DISCOVERY_NAV].find(item => item.id === tab);
+    return { ...home, layout: match?.id ?? START_LAYOUT };
+  } catch {
+    return home;
+  }
+}
 
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<ThemeId>(() => {
@@ -81,8 +102,9 @@ export const App: React.FC = () => {
     return saved && THEME_OPTIONS.some(t => t.id === saved) ? saved : "daylight-archival";
   });
 
-  // Start in discovery even when a previous build persisted another page.
-  const [layout, setLayout] = useState<ViewLayout>(START_LAYOUT);
+  const [initial] = useState(initialNavigation);
+  const [layout, setLayout] = useState<ViewLayout>(initial.layout);
+  const [inputMode, setInputMode] = useState<InputMode>(initial.input);
   const [dailySection, setDailySection] = useState<ContentSection>("all");
   const [readingDate, setReadingDate] = useState("");
   const readingPosition = useRef({ date: "", top: 0 });
@@ -92,7 +114,7 @@ export const App: React.FC = () => {
   const refreshSequence = useRef(0);
   const [dailyViewRegion, setDailyViewRegion] = useState<RegionScope>("all");
   const [watchTarget, setWatchTarget] = useState<string>();
-  const [folioView, setFolioView] = useState<FolioView>("watchlist");
+  const [folioView, setFolioView] = useState<FolioView>(initial.folio);
   const [diligenceTarget, setDiligenceTarget] = useState<{ id?: string; query?: string } | null>(null);
   const [earlyResearch, setEarlyResearch] = useState(false);
   const [showAllDisciplines, setShowAllDisciplines] = useState(false);
@@ -127,10 +149,9 @@ export const App: React.FC = () => {
   const [pendingConfirmSection, setPendingConfirmSection] = useState<ContentSection | null>(null);
 
   // Settings & GitHub Auto-Updater
-  const [modalTab, setModalTab] = useState<SettingsModalTab | null>(() =>
-    initialSettingsTab(typeof window === "undefined" ? "" : window.location.search));
+  const [modalTab, setModalTab] = useState<SettingsModalTab | null>(initial.settings);
   const [healthIsTrial, setHealthIsTrial] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.2.2");
+  const [appVersion, setAppVersion] = useState("1.2.3");
   const [buildId, setBuildId] = useState<string>();
   const [schedules, setSchedules] = useState<ScheduleRule[]>([]);
   const [settings, setSettings] = useState<SystemSettingsView>(() => createDefaultSettings());
@@ -144,6 +165,15 @@ export const App: React.FC = () => {
   useEffect(() => {
     saveViewPreference("pv_layout_v3", START_LAYOUT);
   }, []);
+
+  useEffect(() => {
+    const tab = layout === "folio" ? folioView : layout === "diligence" && inputMode === "batch" ? "batch" : layout;
+    try {
+      window.sessionStorage.setItem(SESSION_TAB, tab);
+    } catch {
+      // Navigation still works if per-tab storage is unavailable.
+    }
+  }, [layout, folioView, inputMode]);
 
   const refreshFromBackend = useCallback(async (): Promise<boolean> => {
     const sequence = ++refreshSequence.current;
@@ -425,7 +455,8 @@ export const App: React.FC = () => {
     setLayout("folio");
   };
 
-  const openDiligence = (target: { id?: string; query?: string }) => {
+  const openDiligence = (target: { id?: string; query?: string } | null, input: InputMode = "single") => {
+    setInputMode(input);
     setDiligenceTarget(target);
     setLayout("diligence");
   };
@@ -449,7 +480,7 @@ export const App: React.FC = () => {
             return (
               <button key={id} type="button" aria-current={selected ? "page" : undefined}
                 onClick={() => {
-                  if (id === "diligence" && layout !== "diligence") setDiligenceTarget(null);
+                  if (id === "diligence" && layout !== "diligence") return openDiligence(null);
                   if (id === "folio") { setWatchTarget(undefined); setFolioView("watchlist"); }
                   setLayout(id);
                 }}>
@@ -614,6 +645,7 @@ export const App: React.FC = () => {
 
       {layout === "diligence" ? (
         <WorkspaceView mode="diligence" backendOnline={backendOnline} booting={bootingEngine} seed={diligenceTarget}
+          inputMode={inputMode} onInputModeChange={setInputMode}
           onOpenDiligence={(id, query) => openDiligence({ id, query })} />
       ) : layout === "daily" ? (
         <DailyContentView
@@ -645,6 +677,8 @@ export const App: React.FC = () => {
           earlyResearch={earlyResearch}
           onEarlyResearchChange={setEarlyResearch}
           onDiligence={openDiligence}
+          onOpenExample={() => openDiligence(null)}
+          onImportList={() => openDiligence(null, "batch")}
         />
       ) : layout === "ledger" ? (
         <>

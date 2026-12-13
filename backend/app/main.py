@@ -1,4 +1,6 @@
 import os
+import secrets
+from time import monotonic
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -23,7 +25,7 @@ from app.research.service import ResearchService
 from app.routers import (
     archives, audit, collect, export, health, leaderboard, llm, obsidian, projects, research, schedules, search, settings, updater, workspace,
 )
-from app.routers.dependencies import DEV_ORIGIN, require_local_origin
+from app.routers.dependencies import DEV_ORIGIN, require_local_origin, require_write_session, valid_secret
 from app.scheduler.radar import DEFAULT_RULES, RadarScheduler
 from app.search.service import LiveSearch
 from app.updater.service import Updater
@@ -45,6 +47,7 @@ def create_app(
     app_bundle: str | Path | None = None,
     parent_pid: int | None = None,
     offline: bool = False,
+    ui_ticket: str | None = None,
 ) -> FastAPI:
     configured_bundle = app_bundle or os.environ.get("PROOFVAULT_APP_BUNDLE")
     bundle = Path(configured_bundle).expanduser() if configured_bundle else None
@@ -99,6 +102,20 @@ def create_app(
     application = FastAPI(title="ProofVault", version=version, lifespan=lifespan)
     application.state.build_id = current_build_id()
     application.state.offline = offline
+    application.state.write_token = secrets.token_hex(32)
+    ticket_deadline = monotonic() + 120
+    # The launcher hands the ticket to just its own window. The public launch ID
+    # is for readiness checks and is never an authorization credential.
+    @application.post(API_PREFIX + "/session", dependencies=[Depends(require_local_origin)], include_in_schema=False)
+    async def start_session(request: Request):
+        nonlocal ui_ticket
+        if (not ui_ticket or len(ui_ticket) != 64 or monotonic() > ticket_deadline
+                or not valid_secret(request, "X-ProofVault-Ticket", ui_ticket)):
+            return JSONResponse({"detail": "启动凭证无效或已过期"}, status_code=403)
+        # No suspension point between validation and consumption in this single-worker app.
+        ui_ticket = None
+        return JSONResponse({"token": application.state.write_token}, headers={"Cache-Control": "no-store"})
+
     application.add_middleware(
         CORSMiddleware, allow_origin_regex=DEV_ORIGIN.pattern, allow_methods=["*"], allow_headers=["*"]
     )
@@ -112,7 +129,7 @@ def create_app(
             {key: item[key] for key in ("loc", "msg", "type")} for item in error.errors()
         ]})
 
-    api = APIRouter(prefix=API_PREFIX, dependencies=[Depends(require_local_origin)])
+    api = APIRouter(prefix=API_PREFIX, dependencies=[Depends(require_local_origin), Depends(require_write_session)])
     for router in (health.router, projects.router, settings.router, schedules.router, collect.router,
                    export.router, archives.router, audit.router, leaderboard.router, updater.router, research.router,
                    llm.router, obsidian.router, search.router, workspace.router):

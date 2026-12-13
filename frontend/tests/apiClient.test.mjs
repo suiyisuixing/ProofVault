@@ -811,7 +811,8 @@ test("list result folds other disciplines and places input anchors in the audit 
   assert.match(html, /回归样本软件.*奖项 · 旧版待复核.*证据 · 1 份本地快照/s);
   assert.match(html, /核验名单原件/);
   assert.match(html, /<select aria-label="回归样本软件 跟进状态">.*value="review" selected="">待深看/s);
-  assert.doesNotMatch(html, /回归样本土壤材料|工作表 名单 · 第 12 行|[a-f0-9]{64}/);
+  assert.match(html, /名单 工作表 · 第 12 行/);
+  assert.doesNotMatch(html, /回归样本土壤材料|sheet=名单|[a-f0-9]{64}/);
 });
 
 test("executive list KPIs use deterministic vitality and confirmed observed change windows", async () => {
@@ -866,4 +867,42 @@ test("rechecking a historical batch starts a new operation, transport retries re
   await retryBatchDiligence("failed-parent", input, calls[0].operationId);
   assert.deepEqual(calls[2], calls[0]);
   assert.deepEqual(input, { mode: "failed" });
+});
+
+test("forked update sources only offer manual downloads even with old auto-update preferences", async () => {
+  const { SettingsAndManualModal } = await vite.ssrLoadModule("/src/components/SettingsAndManualModal.tsx");
+  const { createDefaultSettings, createDefaultUpdaterStatus } = await vite.ssrLoadModule("/src/services/apiClient.ts");
+  const settings = { ...createDefaultSettings(), githubUpdateRepo: "octo/ProofVault", autoUpdateCheck: true, autoUpdateDownload: true };
+  const updaterStatus = {
+    ...createDefaultUpdaterStatus(settings), state: "downloaded", sha256Verified: true,
+    canSelfReplace: true, downloadedPath: "manual-update.pkg"
+  };
+  const html = renderToStaticMarkup(createElement(SettingsAndManualModal, {
+    openTab: "updater", backendOnline: true, schedules: [], settings, updaterStatus
+  }));
+  assert.match(html, /非官方仓库仅支持手动检查和下载/);
+  assert.match(html, /仅手动下载/);
+  assert.match(html, /manual-update\.pkg/);
+  assert.doesNotMatch(html, /立即安装并重启|一键拉取并更新/);
+  assert.equal(html.match(/role="switch"[^>]*disabled=""[^>]*aria-checked="false"/g)?.length, 2);
+});
+
+test("updater status limits legacy desktop capabilities to the exact official repo", async t => {
+  const { createDefaultSettings, createDefaultUpdaterStatus, fetchUpdaterStatus, DEFAULT_GITHUB_UPDATE_REPO } =
+    await vite.ssrLoadModule("/src/services/apiClient.ts");
+  stubGlobal(t, "window", { __PROOFVAULT_API_BASE__: base, location: { search: "?desktop=1" } });
+  const prefs = { ...createDefaultSettings(), autoUpdateCheck: true, autoUpdateDownload: true };
+  const legacy = createDefaultUpdaterStatus(prefs);
+  assert.equal(legacy.canSelfReplace, true);
+  const repo = DEFAULT_GITHUB_UPDATE_REPO + "-fork";
+  const fallback = createDefaultUpdaterStatus({ ...prefs, githubUpdateRepo: repo });
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json({ ...legacy, repo }));
+  for (const status of [fallback, await fetchUpdaterStatus()]) {
+    assert.equal(status.canSelfReplace, false);
+    assert.equal(status.autoUpdateCheck, false);
+    assert.equal(status.autoUpdateDownload, false);
+    assert.notEqual(status.installMode, "self_replace");
+  }
+  request.mock.mockImplementation(async () => Response.json({ ...legacy, repo: DEFAULT_GITHUB_UPDATE_REPO.toUpperCase() }));
+  assert.equal((await fetchUpdaterStatus()).canSelfReplace, true);
 });

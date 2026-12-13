@@ -86,7 +86,7 @@ export function anchorLabel(value: string): string {
   const table = parts.get("table");
   return [
     page && /^(?:[1-9][0-9]*)$/.test(page) && "第 " + page + " 页",
-    sheet && "工作表 " + sheet,
+    sheet && sheet + " 工作表",
     table && /^(?:[1-9][0-9]*)$/.test(table) && "表 " + table,
     row && /^(?:[1-9][0-9]*)$/.test(row) && "第 " + row + " 行"
   ].filter(Boolean).join(" · ") || value;

@@ -1,10 +1,12 @@
 """Bounded readers for public result lists and their source coordinates."""
 from collections import defaultdict
 from collections.abc import Iterator
+from copy import copy
 from dataclasses import dataclass
 from io import BytesIO
 from urllib.parse import urlencode
-from zipfile import BadZipFile, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile, ZipInfo
+from zlib import error as DecompressionError
 
 from bs4 import BeautifulSoup
 from pypdf import PdfReader
@@ -16,7 +18,12 @@ MAX_PDF_PAGES = 120
 MAX_OFFICE_ROWS = 5_000
 MAX_COLUMNS = 64
 MAX_PACKAGE_BYTES = 64 * 1024 * 1024
+OFFICE_CHUNK_BYTES = 64 * 1024
+XML_DECLARATIONS = (b"<!DOCTYPE", b"<!ENTITY")
+XML_OVERLAP = max(map(len, XML_DECLARATIONS)) - 1
 MAX_PDF_OBJECTS = 12_000
+
+
 @dataclass(frozen=True)
 class TableLine:
     anchor: str
@@ -28,18 +35,46 @@ def clean_cells(parts) -> tuple[str, ...]:
     return tuple(normalize_text(str(value)) if value is not None else "" for value in parts)
 
 
+def _validate_office_member(package: ZipFile, member: ZipInfo, remaining: int) -> int:
+    # OOXML uses stored or deflated entries. Other codecs can expand without a read limit.
+    if member.compress_type not in (ZIP_STORED, ZIP_DEFLATED) or member.flag_bits & 1:
+        raise FetchError("获奖附件使用不支持的压缩或加密方式")
+    # ZipExtFile normally truncates output to the directory's file_size. Allow
+    # a probe past that declaration without changing the parser's metadata.
+    probe = copy(member)
+    probe.file_size = remaining + 1
+    is_xml = member.filename.lower().endswith((".xml", ".rels"))
+    tail = b""
+    count = 0
+    with package.open(probe) as stream:
+        while chunk := stream.read(min(OFFICE_CHUNK_BYTES, remaining + 1)):
+            count += len(chunk)
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise FetchError("获奖附件的展开体积超过限制")
+            if count > member.file_size:
+                raise FetchError("获奖附件的实际展开体积与声明不符")
+            if is_xml:
+                window = tail + chunk.replace(b"\x00", b"").upper()
+                if any(token in window for token in XML_DECLARATIONS):
+                    raise FetchError("获奖附件包含禁止的 XML 类型声明")
+                tail = window[-XML_OVERLAP:]
+    if count != member.file_size:
+        raise FetchError("获奖附件的实际展开体积与声明不符")
+    return remaining
+
+
 def validate_office_package(data: bytes) -> None:
-    # Check the declared decompressed budget before either parser loads XML.
-    with ZipFile(BytesIO(data)) as package:
-        files = package.infolist()
-        if len(files) > 2_048 or sum(file.file_size for file in files) > MAX_PACKAGE_BYTES:
-            raise FetchError("获奖附件的展开体积超过限制")
-        for file in files:
-            if not file.filename.lower().endswith((".xml", ".rels")):
-                continue
-            xml = package.read(file).replace(b"\x00", b"").upper()
-            if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:
-                raise FetchError("获奖附件包含禁止的 XML 类型声明")
+    try:
+        with ZipFile(BytesIO(data)) as package:
+            files = package.infolist()
+            if len(files) > 2_048 or sum(file.file_size for file in files) > MAX_PACKAGE_BYTES:
+                raise FetchError("获奖附件的展开体积超过限制")
+            remaining = MAX_PACKAGE_BYTES
+            for member in files:
+                remaining = _validate_office_member(package, member, remaining)
+    except (BadZipFile, EOFError, DecompressionError, NotImplementedError) as exc:
+        raise FetchError("获奖附件压缩包损坏或格式不受支持") from exc
 
 
 def excel_lines(document: FetchedDocument) -> Iterator[TableLine]:

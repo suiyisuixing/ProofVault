@@ -98,7 +98,8 @@ def test_eligible_shell_uses_renderer_and_returns_exact_rendered_body(monkeypatc
     monkeypatch.setattr(source, "renderer_available", lambda: True)
     shell = b"<html><body><script src='/article.js'></script><article id='js_content'></article></body></html>"
 
-    def render(url, *, initial, timeout):
+    def render(url, *, initial, timeout, fetcher):
+        assert fetcher is network
         assert url == SHORT_URL and initial.body == shell
         assert 1 <= timeout <= 12
         return source_document
@@ -109,7 +110,8 @@ def test_eligible_shell_uses_renderer_and_returns_exact_rendered_body(monkeypatc
     with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(
         200, headers=HTML_HEADERS, content=shell,
     ))) as client:
-        article = source.fetch_wechat_article(PublicFetcher(client, 2), SHORT_URL)
+        network = PublicFetcher(client, 2)
+        article = source.fetch_wechat_article(network, SHORT_URL)
     assert article.rendered and article.document.body == ARTICLE
 
 

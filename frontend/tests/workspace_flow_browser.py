@@ -28,6 +28,7 @@ from time import monotonic, sleep
 import httpx
 import uvicorn
 from app.main import create_app
+sys.path.insert(0, "tests")
 sys.path.insert(0, "tests/phase16")
 from batch_fixtures import BlackboxReplay
 
@@ -58,6 +59,7 @@ def external(request):
     return replay(request)
 
 engine = create_app(
+    ui_ticket="a" * 64,
     offline=True,
     enable_scheduler=False,
     web_dir=sys.argv[1],
@@ -106,7 +108,22 @@ def browser_flow(base: str, data: Path, evidence: Path | None, executable: Path 
             expect(page.get_by_role("button", name="单项目尽调")).to_have_attribute("aria-pressed", "true")
             expect(page.get_by_role("button", name="获奖名单批量尽调")).to_be_visible()
 
-        page.goto(base)
+        page.goto(base + "/#pv-ticket=" + "a" * 64)
+        page.wait_for_function("!location.hash && !!sessionStorage.getItem('pv_write_session')")
+        expect(nav.locator("button[aria-current='page']")).to_have_text("线索发现流")
+        expect(page.get_by_role("button", name="采集今日线索")).to_be_disabled()  # offline
+        page.get_by_role("button", name="查看 Project Blackbox 真实范例").click()
+        expect(page.get_by_role("heading", name="Project Blackbox", exact=True)).to_be_visible()
+        page.reload()
+        expect(nav.locator("button[aria-current='page']")).to_have_text("项目与名单尽调")
+        expect(page.get_by_role("button", name="单项目尽调")).to_have_attribute("aria-pressed", "true")
+        nav.get_by_role("button", name="线索发现流", exact=True).click()
+        page.get_by_role("button", name="导入获奖名单", exact=True).click()
+        expect(page.get_by_role("textbox", name="粘贴获奖名单")).to_be_visible()
+        page.reload()
+        expect(page.get_by_role("button", name="获奖名单批量尽调")).to_have_attribute("aria-pressed", "true")
+        expect(page.get_by_role("textbox", name="粘贴获奖名单")).to_be_visible()
+        nav.get_by_role("button", name="线索发现流", exact=True).click()
         open_diligence_from_discovery()
         query = page.get_by_role("searchbox", name="项目名称或公开链接")
         start = page.get_by_role("button", name="开始尽调", exact=True)
@@ -204,11 +221,17 @@ def browser_flow(base: str, data: Path, evidence: Path | None, executable: Path 
         expect(pause).to_be_visible()
         page.get_by_role("button", name="移出盯盘池", exact=True).click()
         expect(page.get_by_text(re.compile(r"盯盘池暂无项目"))).to_be_visible()
-        # Both the previous default and a saved watchlist must reopen the daily feed.
+        page.reload()
+        expect(nav.locator("button[aria-current='page']")).to_have_text("盯盘与异动")
+        expect(page.get_by_role("heading", name="盯盘与异动台", exact=True)).to_be_visible()
+        # A fresh navigation ignores both the prior session tab and legacy preferences.
         for previous in ("diligence", "folio"):
             page.evaluate("value => localStorage.setItem('pv_layout_v3', value)", previous)
-            page.reload()
+            page.goto(base)
             open_diligence_from_discovery()
+        page.evaluate("sessionStorage.setItem('pv_current_tab', 'unknown')")
+        page.reload()
+        open_diligence_from_discovery()
         assert not errors, errors
         browser.close()
 

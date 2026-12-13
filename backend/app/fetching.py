@@ -14,7 +14,7 @@ from urllib.parse import SplitResult, urljoin
 import httpx
 
 from app.config import Settings
-from app.provenance_gate import ProvenanceError, iso_utc, validate_source_url
+from app.provenance_gate import HOST_LABEL, LOCAL_SUFFIXES, ProvenanceError, iso_utc, validate_source_url
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_OFFICIAL_ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -26,7 +26,9 @@ BINARY_ATTACHMENT_TYPES = {
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 USER_AGENT = "ProofVault/1.0 (public evidence archive)"
 FAKE_IP_BLOCK = ipaddress.ip_network("198.18.0.0/15")
-NON_PUBLIC_SUFFIXES = (".localdomain", ".internal", ".intranet", ".lan", ".home", ".corp", ".onion")
+NON_PUBLIC_SUFFIXES = LOCAL_SUFFIXES + (
+    ".localdomain", ".internal", ".intranet", ".lan", ".home", ".home.arpa", ".corp", ".onion",
+)
 # Response policy needed when a public browser request is fulfilled through the pinned fetcher.
 RENDER_POLICY_HEADERS = {
     "access-control-allow-credentials", "access-control-allow-origin", "access-control-expose-headers",
@@ -47,25 +49,41 @@ def is_public_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) ->
     return address.is_global and not address.is_multicast and not address.is_reserved
 
 
-def validate_fetch_target(url: str) -> SplitResult:
-    parts = validate_source_url(url)
-    host = parts.hostname.rstrip(".").lower()
-    if host.endswith(NON_PUBLIC_SUFFIXES):
-        raise FetchError("来源必须指向公网域名")
+def _validate_fetch_host(host: str) -> None:
     try:
-        literal = ipaddress.ip_address(host)
+        literal = ipaddress.ip_address(host.removesuffix("."))
     except ValueError:
         try:
-            # Some HTTP stacks accept non-canonical numeric IPv4 forms.
-            literal = ipaddress.IPv4Address(socket.inet_aton(host))
+            host = host.encode("idna").decode("ascii").lower().removesuffix(".")
+        except UnicodeError:
+            raise FetchError("来源域名无效") from None
+        labels = host.split(".")
+        if (len(labels) < 2 or labels[-1].isdigit() or host.endswith(NON_PUBLIC_SUFFIXES)
+                or not all(HOST_LABEL.fullmatch(label) for label in labels)):
+            raise FetchError("来源必须指向公网域名")
+        # Reject non-canonical numeric addresses accepted by some network stacks.
+        try:
+            socket.inet_aton(host)
         except OSError:
-            return parts
+            return
+        raise FetchError("来源须使用规范的 IP 地址")
     if not is_public_address(literal):
         raise FetchError("来源必须指向公网地址")
+
+
+def validate_fetch_target(url: str) -> SplitResult:
+    try:
+        parts = validate_source_url(url)
+    except ProvenanceError as error:
+        raise FetchError(str(error)) from None
+    _validate_fetch_host(parts.hostname)
     return parts
 
 
 def check_proxy_dns(host: str, port: int) -> None:
+    # This helper is also called directly by the updater. Check names before
+    # allowing a proxy to resolve a public domain unavailable to local DNS.
+    _validate_fetch_host(host)
     try:
         answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
@@ -132,12 +150,14 @@ FetchObserver: TypeAlias = Callable[[str, FetchedDocument | None, FetchError | N
 
 class PublicFetcher:
     def __init__(
-        self, client: httpx.Client, timeout: float, *, check_proxy_targets: bool = False,
+        self, client: httpx.Client, timeout: float, *, check_proxy_targets: bool | None = None,
+        outbound_proxy: str = "",
         deadline: float = float("inf"), observer: FetchObserver | None = None,
     ):
         self.client = client
         self.timeout = timeout
-        self.check_proxy_targets = check_proxy_targets
+        self.outbound_proxy = outbound_proxy
+        self.check_proxy_targets = bool(outbound_proxy) if check_proxy_targets is None else check_proxy_targets
         self.deadline = deadline
         self.observer = observer
         self.connect_timeout = timeout
@@ -309,4 +329,7 @@ def open_fetcher(settings: Settings, transport: httpx.BaseTransport | None = Non
     with httpx.Client(
         transport=transport, proxy=proxy or None, follow_redirects=False, trust_env=False
     ) as client:
-        yield PublicFetcher(client, settings.request_timeout_sec, check_proxy_targets=bool(proxy))
+        # An injected transport replaces this HTTP client only. A renderer
+        # process creates its own client and still needs the configured proxy.
+        yield PublicFetcher(client, settings.request_timeout_sec, check_proxy_targets=bool(proxy),
+                            outbound_proxy=settings.outbound_proxy)

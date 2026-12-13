@@ -7,7 +7,7 @@ from time import monotonic, sleep
 import httpx
 import pytest
 from bs4 import BeautifulSoup
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 from openpyxl import Workbook
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject

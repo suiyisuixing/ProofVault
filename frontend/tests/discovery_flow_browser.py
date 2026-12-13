@@ -32,6 +32,7 @@ import uvicorn
 from fastapi.testclient import TestClient
 from app.main import create_app
 
+sys.path.insert(0, "tests")
 sys.path.insert(0, "tests/phase05")
 from test_archives_audit import MAIN, SECOND, html, local
 
@@ -52,6 +53,7 @@ options = dict(offline=True, enable_scheduler=False, outbound_transport=httpx.Mo
                schedule_clock=lambda: now)
 api = "/api/v1"
 with TestClient(create_app(**options), base_url="http://127.0.0.1") as seed:
+    seed.headers["X-ProofVault-Session"] = seed.app.state.write_token
     # The last run of the mixed day is hidden by the software filter.
     for stamp, url in [(earlier + "T12:00:00", SECOND), (earlier + "T12:07:00", crafts),
                        (latest + "T12:00:00", MAIN)]:
@@ -81,7 +83,7 @@ with TestClient(create_app(**options), base_url="http://127.0.0.1") as seed:
         print("Discovery fixtures passed: two dates, mixed disciplines, filtered Markdown, project GET and PATCH.")
 
 if dist:
-    uvicorn.run(create_app(web_dir=dist, **options), host="127.0.0.1", port=int(port), access_log=False)
+    uvicorn.run(create_app(web_dir=dist, ui_ticket="a" * 64, **options), host="127.0.0.1", port=int(port), access_log=False)
 """
 
 
@@ -112,7 +114,8 @@ def browser_flow(base: str, evidence: Path | None, executable: Path | None, args
         project = api + "/workspace/projects/" + tech["id"]
         entry = page.request.get(project).json()
         assert entry["title"] == TOOL and not entry["watching"]
-        page.goto(base)
+        page.goto(base + "/#pv-ticket=" + "a" * 64)
+        page.wait_for_function("!location.hash && !!sessionStorage.getItem('pv_write_session')")
         nav = page.get_by_role("navigation", name="主导航", exact=True)
         expect(nav.get_by_role("button")).to_have_text(["线索发现流", "项目与名单尽调", "盯盘与异动"])
         discovery = page.get_by_role("navigation", name="线索发现视图", exact=True)

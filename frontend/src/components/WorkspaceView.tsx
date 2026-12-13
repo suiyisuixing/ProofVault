@@ -237,6 +237,8 @@ interface Props {
   mode: Mode;
   backendOnline: boolean;
   booting?: boolean;
+  inputMode?: "single" | "batch";
+  onInputModeChange?: (value: "single" | "batch") => void;
   seed: { id?: string; query?: string } | null;
   onOpenDiligence: (id: string, query: string) => void;
 }
@@ -264,8 +266,7 @@ export function WorkspaceView(props: Props) {
   return <WorkspaceContent key={JSON.stringify([mode, seed?.id, seed?.query])} {...props} />;
 }
 
-function WorkspaceContent({ mode, backendOnline, booting, seed, onOpenDiligence }: Props) {
-  const [inputMode, setInputMode] = useState<"single" | "batch">("single");
+function WorkspaceContent({ mode, backendOnline, booting, seed, onOpenDiligence, inputMode = "single", onInputModeChange }: Props) {
   const [examples, setExamples] = useState<DiligenceReport[]>([]);
   const [query, setQuery] = useState(seed?.query ?? "");
   const [entry, setEntry] = useState<WorkspaceEntry | null>(null);
@@ -282,10 +283,6 @@ function WorkspaceContent({ mode, backendOnline, booting, seed, onOpenDiligence 
   const [refreshErrors, setRefreshErrors] = useState<{ id: string; detail: string }[]>([]);
   const visibleWatchlist = orderWatchlist(watchlist).filter(item => projectMatchesWatchFilter(item, watchFilter));
   const picked = mode === "watchlist" ? visibleWatchlist.find(item => item.id === selectedId) ?? visibleWatchlist[0] : entry;
-
-  useEffect(() => {
-    if (mode === "diligence" && seed) setInputMode("single");
-  }, [mode, seed]);
 
   useEffect(() => {
     if (!backendOnline || mode !== "diligence" || seed) return;
@@ -430,7 +427,7 @@ function WorkspaceContent({ mode, backendOnline, booting, seed, onOpenDiligence 
           ] as const).map(([value, label]) => (
             <button key={value} type="button" aria-pressed={inputMode === value}
               className="executive-segment-button"
-              onClick={() => setInputMode(value)}>{label}</button>
+              onClick={() => onInputModeChange?.(value)}>{label}</button>
           ))}
         </div>}
         {mode === "diligence" && inputMode === "batch" &&

@@ -19,14 +19,22 @@ from app.schemas import SettingsPatch
 from app.updater.github import CHECKSUM_NAME, MAX_ASSET_BYTES, Github, Release, ReleaseAsset, chunks
 from app.updater.install import NativeInstaller
 from app.updater.models import InstallResult, UpdateError, UpdaterStatus
+from app.updater.repo import DEFAULT_GITHUB_UPDATE_REPO
 from app.version import ReleaseChannel, parse_version
 
 CHECK_INTERVAL = timedelta(hours=6)
 BUSY = {"checking", "downloading", "installing"}
+MANUAL_ONLY = "非官方仓库仅支持手动检查和下载。请独立核实发布者身份和安装包来源。"
+
+
+def official_repo(repo: str) -> bool:
+    # Settings and CheckUpdate already normalize URLs to owner/repository.
+    return repo.casefold() == DEFAULT_GITHUB_UPDATE_REPO.casefold()
 
 
 @dataclass(frozen=True)
 class DownloadPlan:
+    repo: str
     tag: str
     version: str
     asset: ReleaseAsset
@@ -80,6 +88,8 @@ class Updater:
 
     def idle(self, repo: str) -> UpdaterStatus:
         message = "可检查 GitHub 最新版本" if repo else "请在设置中填写 GitHub 仓库后检查更新"
+        if repo and not official_repo(repo):
+            message = MANUAL_ONLY
         if self.release_channel == "trial":
             message = f"本地试用版 {self.version}，公开版本更新已暂停，版本调整由你确认。"
         return UpdaterStatus(
@@ -97,9 +107,10 @@ class Updater:
             self.plan = None
             self.digest = ""
         self.status.repo = config.github_update_repo
-        self.status.auto_update_check = config.auto_update_check
-        self.status.auto_update_download = config.auto_update_download
-        self.status.can_self_replace = self.release_channel != "trial" and self.native.can_replace
+        official = official_repo(config.github_update_repo)
+        self.status.auto_update_check = official and config.auto_update_check
+        self.status.auto_update_download = official and config.auto_update_download
+        self.status.can_self_replace = official and self.release_channel != "trial" and self.native.can_replace
         self.status.install_mode = (
             "self_replace" if self.status.can_self_replace and self.status.asset_kind == "dmg" else "pkg_installer"
         )
@@ -120,7 +131,7 @@ class Updater:
             return False
         with self.lock:
             config = self.configure()
-            repo = config.github_update_repo.casefold() if config.auto_update_check else ""
+            repo = config.github_update_repo.casefold() if self.status.auto_update_check else ""
             if repo != self.schedule_repo:
                 self.schedule_repo = repo
                 self.next_check = None
@@ -152,11 +163,11 @@ class Updater:
                 if automatic:
                     return self.status.model_copy()
                 raise UpdateError("请先配置 GitHub 更新仓库（格式：owner/repo）", 422)
-            if (automatic and not config.auto_update_check) or self.status.state in BUSY:
+            if (automatic and not self.status.auto_update_check) or self.status.state in BUSY:
                 return self.status.model_copy()
             generation = self.generation
             self.next_check = self.clock().astimezone(UTC) + CHECK_INTERVAL
-            self.schedule_repo = config.github_update_repo.casefold() if config.auto_update_check else ""
+            self.schedule_repo = config.github_update_repo.casefold() if self.status.auto_update_check else ""
             self.plan, self.digest = None, ""
             self.status = self.idle(config.github_update_repo)
             self.status.state = "checking"
@@ -164,7 +175,8 @@ class Updater:
         github = Github(config, self.transport)
         try:
             release = github.latest(config.github_update_repo)
-            plan = self.select_assets(release) if release.key > parse_version(self.version)[1] else None
+            newer = release.key > parse_version(self.version)[1]
+            plan = self.select_assets(release, config.github_update_repo) if newer else None
             verified, digest = False, ""
             if plan:
                 path = self.cache_path(plan)
@@ -187,7 +199,7 @@ class Updater:
             self.status.release_notes = public.text(release.notes)
             self.status.published_at = public.text(release.published_at)
             self.status.last_checked_at = local_stamp(self.clock())
-            self.status.update_available = release.key > parse_version(self.version)[1]
+            self.status.update_available = newer
             if not self.status.update_available:
                 self.status.state = "up_to_date"
                 self.status.message = "当前已是最新版本"
@@ -200,23 +212,27 @@ class Updater:
                 self.status.asset_kind = Path(plan.asset.name).suffix[1:]
                 self.status.total_bytes = plan.asset.size
                 self.status.state = "available"
-                self.status.message = "发现可下载的新版本"
+                self.status.message = "发现可下载的新版本" if official_repo(plan.repo) else MANUAL_ONLY
                 if verified:
                     self.downloaded(path)
                 elif self.status.auto_update_check and self.status.auto_update_download:
-                    self.start_download(plan, self.settings.read(), generation)
+                    self.start_download(plan, config, generation)
             self.configure()
             return self.status.model_copy()
 
-    def select_assets(self, release: Release) -> DownloadPlan | None:
+    def select_assets(self, release: Release, repo: str) -> DownloadPlan | None:
         manifest = release.assets.get(CHECKSUM_NAME)
         dmg = release.assets.get(f"ProofVault-{release.version}-macOS-arm64.dmg")
         pkg = release.assets.get(f"ProofVault-{release.version}-Installer.pkg")
-        asset = ((dmg or pkg) if self.native.can_replace else (pkg or dmg))
-        return DownloadPlan(release.tag, release.version, asset, manifest) if asset and manifest else None
+        asset = (dmg or pkg) if official_repo(repo) and self.native.can_replace else (pkg or dmg)
+        return DownloadPlan(repo, release.tag, release.version, asset, manifest) if asset and manifest else None
 
     def cache_path(self, plan: DownloadPlan) -> Path:
         root = secure_directory(self.settings.path.parent / "updates")
+        # Keep the official cache path stable across upgrades. Forks cannot share it.
+        if not official_repo(plan.repo):
+            namespace = hashlib.sha256(plan.repo.casefold().encode()).hexdigest()
+            root = secure_directory(root / f"manual-{namespace}")
         directory = secure_directory(root / plan.tag)
         return directory / plan.asset.name
 
@@ -313,7 +329,10 @@ class Updater:
         self.status.downloaded_bytes = self.status.total_bytes = size
         self.status.downloaded_path = str(path)
         self.status.sha256_verified = True
-        self.status.message = "安装包已通过 SHA-256 校验"
+        self.status.message = (
+            "安装包已通过 SHA-256 校验" if official_repo(self.status.repo)
+            else f"文件与该仓库的 SHA-256 清单一致。{MANUAL_ONLY}"
+        )
         self.status.error = ""
 
     def fail(self, generation: int, message: str, *, checked: bool = False) -> None:
@@ -329,7 +348,9 @@ class Updater:
     def install(self) -> InstallResult:
         with self.lock:
             self.require_public_updates()
-            self.configure()
+            config = self.configure()
+            if not official_repo(config.github_update_repo) or (self.plan and not official_repo(self.plan.repo)):
+                raise UpdateError(MANUAL_ONLY)
             if self.status.state != "downloaded" or not self.status.sha256_verified or not self.digest or not self.plan:
                 raise UpdateError("请先下载并校验安装包")
             plan, generation, expected = self.plan, self.generation, self.digest
@@ -337,9 +358,14 @@ class Updater:
             self.status.state = "installing"
             self.status.message = "正在复核并准备安装"
         try:
-            if not matches_checksum(path, expected, plan.asset.size):
-                raise UpdateError("安装包 SHA-256 二次复核失败，请重新下载")
-            outcome, worker = self.native.install(path, plan.version)
+            with exclusive_file_lock(path.parent / f".{path.name}.lock"):
+                if not matches_checksum(path, expected, plan.asset.size):
+                    raise UpdateError("安装包 SHA-256 二次复核失败，请重新下载")
+                # The checksum may take time. Re-read settings and serialize launch with changes.
+                with self.lock, exclusive_file_lock(self.settings.lock_path):
+                    if not self.valid_operation(generation) or self.plan is not plan or not official_repo(self.status.repo):
+                        raise UpdateError("更新来源已变化，请重新检查")
+                    outcome, worker = self.native.install(path, plan.version)
         except (UpdateError, OSError) as error:
             message = str(error) if isinstance(error, UpdateError) else "无法准备 macOS 安装"
             self.fail(generation, message)

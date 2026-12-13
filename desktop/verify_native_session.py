@@ -99,6 +99,8 @@ def evidence(log, assets, preferences):
     required = {API + key for key in ("projects", "schedules", "settings", "updater/status", "archives/daily")}
     if "/?desktop=1" not in requests:
         return "WKWebView 桌面入口"
+    if not re.search(r'"POST /api/v1/session HTTP/1\.[01]" 200\b', log):
+        return "本轮桌面写入会话"
     entry = requests.index("/?desktop=1")
     if API + "health" not in requests[:entry]:
         return "宿主启动时的 health"

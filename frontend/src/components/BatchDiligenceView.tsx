@@ -4,6 +4,7 @@ import { exportDiligenceBrief, fetchBatchDiligence, fetchBatchHistory, fetchWatc
   patchWorkspaceTracking, retryBatchDiligence, runBatchDiligence } from "../services/apiClient";
 import type { BatchDiligence, BatchHistoryItem, BatchRetry, TrackingState, WorkspaceEntry } from "../types/workspace";
 import { trackingLabels } from "../workspaceReading";
+import { anchorLabel } from "../researchReading";
 import { AuditEvidenceDrawer, auditDecision, claimLabels, type AuditDrawerRequest, type AuditEvidence } from "./AuditEvidenceDrawer";
 import { businessLink, businessText, EvidenceBadge, evidenceCount, VitalityBadge } from "./ExecutiveEvidence";
 import {
@@ -342,7 +343,7 @@ export function BatchResults({ batch, backendOnline = true, busy = false, onRetr
                 <td className={tableCell}>
                   <p>{businessText(row.award) || "未填奖项"}</p>
                   <p className="mt-1 text-xs text-[var(--pv-text-secondary)]">{trackLabels[row.softwareTrack] ?? trackLabels.unknown}</p>
-                  <p className="mt-1 text-xs text-[var(--pv-text-secondary)]">{row.anchor}</p>
+                  {row.anchor && <p className="mt-1 break-words text-xs text-[var(--pv-text-secondary)]">{anchorLabel(row.anchor)}</p>}
                 </td>
                 <td className={tableCell}>
                   <RowDecision row={row} />

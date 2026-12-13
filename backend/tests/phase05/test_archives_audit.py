@@ -8,7 +8,7 @@ from zipfile import ZipFile
 from zoneinfo import ZoneInfo
 
 import httpx
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.connectors.cn_sources.free_search import SEARCH_PACER
 from app.main import create_app

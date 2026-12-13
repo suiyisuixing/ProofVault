@@ -21,6 +21,7 @@ import {
 import {
   canNativePickDirectory,
   checkGithubUpdate,
+  DEFAULT_GITHUB_UPDATE_REPO,
   describeActiveEngineHost,
   downloadGithubUpdate,
   fetchUpdaterStatus,
@@ -82,7 +83,7 @@ function formatBytes(bytes: number): string {
 
 function normalizeRepoPreview(input: string): string {
   const trimmed = input.trim().replace(/\/+$/, "").replace(/\.git$/i, "");
-  const match = trimmed.match(/^https?:\/\/github\.com\/([^/\s]+\/[^/\s?#]+)$/i);
+  const match = trimmed.match(/^https:\/\/github\.com\/([^/\s]+\/[^/\s?#]+)$/i);
   return match ? match[1] : trimmed;
 }
 
@@ -199,6 +200,9 @@ export const SettingsAndManualModal: React.FC<Props> = ({
 
   // Tab 5: GitHub Auto-Updater
   const [repoInput, setRepoInput] = useState(settings.githubUpdateRepo);
+  const targetRepo = normalizeRepoPreview(repoInput);
+  const officialUpdate = targetRepo.toLowerCase() === DEFAULT_GITHUB_UPDATE_REPO.toLowerCase();
+  const matchesRepo = targetRepo.toLowerCase() === updaterStatus.repo.toLowerCase();
   const [autoCheck, setAutoCheck] = useState(settings.autoUpdateCheck);
   const [autoDownload, setAutoDownload] = useState(settings.autoUpdateDownload);
   const [boardAutoMin, setBoardAutoMin] = useState<AutoRefreshMinutes>(settings.githubLeaderboardAutoMinutes);
@@ -268,6 +272,11 @@ export const SettingsAndManualModal: React.FC<Props> = ({
     setAutoDownload(settings.autoUpdateDownload);
     setBoardAutoMin(settings.githubLeaderboardAutoMinutes);
   }, [openTab, settings]);
+
+  // A key typed before an endpoint edit must not follow it to a different service.
+  useEffect(() => setDsKey(""), [dsBaseUrl]);
+  useEffect(() => setGgKey(""), [ggBaseUrl]);
+  useEffect(() => setLocalKey(""), [localBaseUrl]);
 
   useEffect(() => {
     if (!openTab || !backendOnline || isTrial) return;
@@ -378,7 +387,6 @@ export const SettingsAndManualModal: React.FC<Props> = ({
   };
 
   const handleCheckLatest = async () => {
-    const targetRepo = normalizeRepoPreview(repoInput);
     if (!targetRepo) {
       setUpdaterError("请先输入 GitHub 发布仓库（例如 suiyisuixing/ProofVault）");
       return;
@@ -393,8 +401,8 @@ export const SettingsAndManualModal: React.FC<Props> = ({
     try {
       await onSaveSettings({
         githubUpdateRepo: targetRepo,
-        autoUpdateCheck: autoCheck,
-        autoUpdateDownload: autoDownload
+        autoUpdateCheck: officialUpdate && autoCheck,
+        autoUpdateDownload: officialUpdate && autoDownload
       });
       setRepoInput(targetRepo);
       const checked = await checkGithubUpdate(targetRepo, appVersion);
@@ -404,7 +412,9 @@ export const SettingsAndManualModal: React.FC<Props> = ({
         setUpdaterError(checked.error);
         setUpdaterFeedback("");
       } else if (checked.updateAvailable) {
-        setUpdaterFeedback(`发现新版本 v${checked.latestVersion}，点击右侧「一键拉取并更新」即可升级。`);
+        setUpdaterFeedback(officialUpdate
+          ? `发现新版本 v${checked.latestVersion}，点击右侧「一键拉取并更新」即可升级。`
+          : `该仓库发布了 v${checked.latestVersion}。你可以手动下载文件并核实来源。`);
       } else {
         setUpdaterFeedback(`当前版本 v${checked.currentVersion} 已是最新正式版。`);
       }
@@ -418,7 +428,6 @@ export const SettingsAndManualModal: React.FC<Props> = ({
   };
 
   const handleOneClickPullAndUpdate = async () => {
-    const targetRepo = normalizeRepoPreview(repoInput);
     if (!targetRepo || !backendOnline) {
       setUpdaterError(!targetRepo ? "请先填写 GitHub 发布仓库" : "本地引擎未连接");
       return;
@@ -428,11 +437,14 @@ export const SettingsAndManualModal: React.FC<Props> = ({
     try {
       let current = updaterStatus;
       if (targetRepo !== settings.githubUpdateRepo) {
-        await onSaveSettings({ githubUpdateRepo: targetRepo, autoUpdateCheck: autoCheck, autoUpdateDownload: autoDownload });
+        await onSaveSettings({
+          githubUpdateRepo: targetRepo, autoUpdateCheck: officialUpdate && autoCheck,
+          autoUpdateDownload: officialUpdate && autoDownload
+        });
         setRepoInput(targetRepo);
       }
       if (current.state !== "downloaded" || current.repo !== targetRepo) {
-        setUpdaterFeedback("第 1/3 步：正在检查最新 Release 元数据…");
+        setUpdaterFeedback("正在检查最新发布记录…");
         current = await checkGithubUpdate(targetRepo, appVersion);
         if (!mountedRef.current) return;
         onUpdaterStatusChange(current);
@@ -443,7 +455,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
         }
       }
       if (current.state !== "downloaded" || !current.sha256Verified) {
-        setUpdaterFeedback("第 2/3 步：正在流式拉取安装包并核验 SHA-256…");
+        setUpdaterFeedback("正在下载安装包并核验 SHA-256…");
         current = await downloadGithubUpdate(appVersion);
         if (!mountedRef.current) return;
         onUpdaterStatusChange(current);
@@ -462,7 +474,14 @@ export const SettingsAndManualModal: React.FC<Props> = ({
           throw new Error(current.error || "安装包 SHA-256 核验未通过");
         }
       }
-      setUpdaterFeedback("第 3/3 步：签名核验通过，正在应用更新…");
+      if (current.repo.toLowerCase() !== targetRepo.toLowerCase()) {
+        throw new Error("更新来源已变化，请重新检查。");
+      }
+      if (!officialUpdate) {
+        setUpdaterFeedback("已手动下载。文件哈希与该仓库提供的清单一致，请独立核实来源。");
+        return;
+      }
+      setUpdaterFeedback("正在复核安装包并准备更新…");
       const installRes = await installGithubUpdate();
       if (!mountedRef.current) return;
       setUpdaterFeedback(installRes.message);
@@ -479,7 +498,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
   };
 
   const stateBadge = (() => {
-    switch (updaterStatus.state) {
+    switch (matchesRepo ? updaterStatus.state : "idle") {
       case "up_to_date":
         return { label: "已是最新", cls: "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] border-[var(--pv-verified-fg)]" };
       case "available":
@@ -487,7 +506,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
       case "downloading":
         return { label: `拉取中 ${updaterStatus.progress}%`, cls: "bg-[var(--pv-primary-soft)] text-[var(--pv-primary-soft-fg)] border-[var(--pv-primary)]" };
       case "downloaded":
-        return { label: "安装包已核验就绪", cls: "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] border-[var(--pv-verified-fg)]" };
+        return { label: officialUpdate ? "安装包已核验就绪" : "文件已下载", cls: "bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] border-[var(--pv-verified-fg)]" };
       case "error":
         return { label: "更新检查异常", cls: "bg-[var(--pv-surface)] text-[var(--pv-danger-fg)] border-[var(--pv-danger-fg)]" };
       default:
@@ -1001,7 +1020,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                       type="password"
                       value={dsKey}
                       onChange={e => setDsKey(e.target.value)}
-                      placeholder="sk-...（留空保持原密钥）"
+                      placeholder="请先确认接口地址，再输入密钥"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
                     />
                   </label>
@@ -1091,7 +1110,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                       type="password"
                       value={ggKey}
                       onChange={e => setGgKey(e.target.value)}
-                      placeholder="AIza...（留空保持原密钥）"
+                      placeholder="请先确认接口地址，再输入密钥"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
                     />
                   </label>
@@ -1241,6 +1260,9 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                 </label>
               </div>
 
+              <p className="text-[var(--pv-text-secondary)]">
+                模型接口的协议、主机或端口变更后，留空保存会清除该接口的旧密钥。仅修改路径时，留空会保留原密钥。
+              </p>
               <div className="flex items-center justify-between pt-1">
                 <span className="text-[var(--pv-text-muted)]">
                   {modelsSavedMsg ? (
@@ -1627,11 +1649,11 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1.5">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-sm font-bold text-[var(--pv-text)]">软件版本与 GitHub 一键更新</h3>
+                      <h3 className="text-sm font-bold text-[var(--pv-text)]">软件版本与 GitHub 更新</h3>
                       <span className={`px-2 py-0.5 rounded border mono tabular ${stateBadge.cls}`}>
                         {stateBadge.label}
                       </span>
-                      {updaterStatus.sha256Verified ? (
+                      {matchesRepo && updaterStatus.sha256Verified ? (
                         <span className="px-2 py-0.5 rounded bg-[var(--pv-verified-bg)] text-[var(--pv-verified-fg)] font-semibold inline-flex items-center gap-1">
                           <IconShield className="w-3.5 h-3.5" />
                           SHA-256 已核验
@@ -1640,8 +1662,8 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                     </div>
                     <div className="text-[var(--pv-text-secondary)] mono tabular flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span>当前版本：v{updaterStatus.currentVersion || appVersion}</span>
-                      <span>最新发版：{updaterStatus.releaseTag || `v${updaterStatus.latestVersion || appVersion}`}</span>
-                      <span>最近检查：{updaterStatus.lastCheckedAt || "尚未检查"}</span>
+                      <span>最新发版：{matchesRepo ? updaterStatus.releaseTag || `v${updaterStatus.latestVersion || appVersion}` : "待检查"}</span>
+                      <span>最近检查：{(matchesRepo && updaterStatus.lastCheckedAt) || "尚未检查"}</span>
                     </div>
                   </div>
 
@@ -1661,7 +1683,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                       onClick={handleOneClickPullAndUpdate}
                       className="px-4 py-2 rounded-xl bg-[var(--pv-primary)] text-[var(--pv-primary-fg)] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
                     >
-                      {updaterStatus.state === "downloaded" && updaterStatus.sha256Verified ? (
+                      {officialUpdate && matchesRepo && updaterStatus.state === "downloaded" && updaterStatus.sha256Verified ? (
                         <>
                           <IconCheck />
                           <span>立即安装并重启</span>
@@ -1672,7 +1694,7 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                           <span>
                             {updaterStatus.state === "downloading"
                               ? `正在拉取 (${updaterStatus.progress}%)…`
-                              : "一键拉取并更新"}
+                              : officialUpdate ? "一键拉取并更新" : "仅手动下载"}
                           </span>
                         </>
                       )}
@@ -1680,7 +1702,13 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   </div>
                 </div>
 
-                {updaterStatus.state === "downloading" || updaterStatus.state === "downloaded" ? (
+                {targetRepo && !officialUpdate && (
+                  <p role="alert" className="text-sm text-[var(--pv-danger-fg)]">
+                    非官方仓库仅支持手动检查和下载。SHA-256 只能核对文件与该仓库的清单是否一致，请独立核实发布者身份。
+                    官方仓库为 {DEFAULT_GITHUB_UPDATE_REPO}。
+                  </p>
+                )}
+                {matchesRepo && (updaterStatus.state === "downloading" || updaterStatus.state === "downloaded") ? (
                   <div className="p-3 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] space-y-1.5">
                     <div className="flex items-center justify-between mono tabular">
                       <span>{updaterStatus.assetName || "ProofVault 安装包"}</span>
@@ -1689,6 +1717,9 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                         {updaterStatus.progress}%
                       </span>
                     </div>
+                    {!officialUpdate && updaterStatus.downloadedPath && (
+                      <p className="break-all select-text">下载位置 {updaterStatus.downloadedPath}</p>
+                    )}
                     <div className="h-2 rounded-full bg-[var(--pv-surface-subtle)] overflow-hidden">
                       <div
                         className="h-full bg-[var(--pv-primary)] transition-all"
@@ -1698,12 +1729,12 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   </div>
                 ) : null}
 
-                {updaterFeedback || updaterStatus.message ? (
+                {updaterFeedback || (matchesRepo && officialUpdate && updaterStatus.message) ? (
                   <div className="p-2.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] text-[var(--pv-text-secondary)]">
                     {updaterFeedback || updaterStatus.message}
                   </div>
                 ) : null}
-                {updaterError || updaterStatus.error ? (
+                {updaterError || (matchesRepo && updaterStatus.error) ? (
                   <div className="p-2.5 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-danger-fg)] text-[var(--pv-danger-fg)] font-medium">
                     {updaterError || updaterStatus.error}
                   </div>
@@ -1717,7 +1748,12 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                     <input
                       type="text"
                       value={repoInput}
-                      onChange={e => setRepoInput(e.target.value)}
+                      disabled={updaterBusy || updaterStatus.state === "downloading"}
+                      onChange={e => {
+                        setRepoInput(e.target.value);
+                        setUpdaterFeedback("");
+                        setUpdaterError("");
+                      }}
                       placeholder="例如 suiyisuixing/ProofVault"
                       className="w-full px-3 py-2 rounded-lg bg-[var(--pv-surface)] border border-[var(--pv-border)] mono text-[var(--pv-text)]"
                     />
@@ -1728,8 +1764,8 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                       const normalized = normalizeRepoPreview(repoInput);
                       await onSaveSettings({
                         githubUpdateRepo: normalized,
-                        autoUpdateCheck: autoCheck,
-                        autoUpdateDownload: autoDownload,
+                        autoUpdateCheck: officialUpdate && autoCheck,
+                        autoUpdateDownload: officialUpdate && autoDownload,
                         githubLeaderboardAutoMinutes: boardAutoMin
                       });
                       setRepoInput(normalized);
@@ -1749,15 +1785,16 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   <button
                     type="button"
                     role="switch"
-                    aria-checked={autoCheck}
+                    disabled={!officialUpdate || updaterBusy}
+                    aria-checked={officialUpdate && autoCheck}
                     onClick={() => handleToggleAutoCheck(!autoCheck)}
                     className={`px-3.5 py-1.5 rounded-lg border font-semibold ${
-                      autoCheck
+                      officialUpdate && autoCheck
                         ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
                         : "bg-[var(--pv-surface-subtle)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
                     }`}
                   >
-                    {autoCheck ? "已开启" : "已关闭"}
+                    {officialUpdate && autoCheck ? "已开启" : "已关闭"}
                   </button>
                 </div>
 
@@ -1769,15 +1806,16 @@ export const SettingsAndManualModal: React.FC<Props> = ({
                   <button
                     type="button"
                     role="switch"
-                    aria-checked={autoDownload}
+                    disabled={!officialUpdate || updaterBusy}
+                    aria-checked={officialUpdate && autoDownload}
                     onClick={() => handleToggleAutoDownload(!autoDownload)}
                     className={`px-3.5 py-1.5 rounded-lg border font-semibold ${
-                      autoDownload
+                      officialUpdate && autoDownload
                         ? "bg-[var(--pv-verified-bg)] border-[var(--pv-verified-fg)] text-[var(--pv-verified-fg)]"
                         : "bg-[var(--pv-surface-subtle)] border-[var(--pv-border)] text-[var(--pv-text-muted)]"
                     }`}
                   >
-                    {autoDownload ? "已开启" : "已关闭"}
+                    {officialUpdate && autoDownload ? "已开启" : "已关闭"}
                   </button>
                 </div>
               </div>

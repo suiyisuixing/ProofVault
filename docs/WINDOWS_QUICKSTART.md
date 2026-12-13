@@ -6,7 +6,7 @@ ProofVault 在 Windows 10/11 上以本机浏览器界面运行。后端监听 `1
 
 1. 安装 [Python 3.11–3.13](https://www.python.org/downloads/windows/) 和 [Node.js](https://nodejs.org/en/download/)。Node.js 20–26 可兼容，当前新装建议使用仍获安全维护的 LTS 版本。Python 安装程序可保留 `py.exe` 启动器。Node.js 安装应包含 npm。
 2. 克隆仓库或解压源码，进入能访问 `backend/`、`frontend/` 和 `scripts/` 的仓库根目录，打开 Windows PowerShell。
-3. 运行下面的命令。脚本复用有效的原生 Python 环境，首次运行会创建 `backend/.venv`，安装依赖、编译前端并启动本机服务。浏览器会打开「设置」的模型与 API 页面。
+3. 运行下面的命令。脚本复用有效的原生 Python 环境，首次运行会创建 `backend/.venv`，安装依赖、编译前端并启动本机服务。浏览器会自动打开「设置与信源状态」中的「AI 模型与本地部署」。
 
 ```powershell
 .\scripts\windows\setup_and_run.ps1
@@ -18,7 +18,9 @@ ProofVault 在 Windows 10/11 上以本机浏览器界面运行。后端监听 `1
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\windows\setup_and_run.ps1
 ```
 
-程序的默认入口是 [本机 ProofVault](http://127.0.0.1:18765/?settings=api)。在自己的浏览器窗口填写模型地址、模型名和 API Key，然后保存。界面会对已保存的 Key 脱敏显示。停止服务时在启动窗口按 `Ctrl+C`。
+请在启动脚本自动打开的标签页操作。该页面使用一次性启动凭据，手动输入固定地址无法获得写入权限。请勿复制或分享启动链接。
+
+需要使用模型时，在该标签页填写模型地址、模型名和 API Key，然后保存。界面只显示脱敏后的 Key。若改变模型接口的协议、主机或端口，请为新地址重新填写对应密钥。停止服务时在启动窗口按 `Ctrl+C`。
 
 ## 可选设置
 
@@ -27,17 +29,19 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\windows\
 | 默认端口已被占用 | `.\scripts\windows\setup_and_run.ps1 -Port 18766` |
 | 选择某个已安装的 Python | `.\scripts\windows\setup_and_run.ps1 -Python "C:\Path With Spaces\python.exe"` |
 | 安装 Crawl4AI 和 Chromium | `.\scripts\windows\setup_and_run.ps1 -InstallRenderer` |
-| 只在终端显示地址 | `.\scripts\windows\setup_and_run.ps1 -NoBrowser` |
+| 只读模式，不自动打开浏览器 | `.\scripts\windows\setup_and_run.ps1 -NoBrowser` |
 
 首次运行默认将数据放入 `%LOCALAPPDATA%\ProofVault`。已有旧版 `%USERPROFILE%\.proofvault` 时兼容读取该目录。`PROOFVAULT_DATA_DIR` 可指定当前 PowerShell 进程使用的其他本机数据目录。迁移前请关闭服务并备份原有资料。Windows 文件访问依赖用户配置目录的访问控制列表，资料和 API Key 不应放入公开共享目录，也不应提交到 Git。
 
 ## 中文竞赛尽调与可选信源
 
-在「一键项目尽调台」输入中文作品全名。匹配到包含作品名和奖级的官方证据后，卡片会显示「正式获奖」或「拟授奖公示」。在「原文与本地快照」可以查看 PDF 页码、表格工作表或 Word 表号和行号，并保存带 SHA-256 的原始文件供离线核对。「候选待核实关联」中的代码仓和演示需要进一步核对团队、学校或官方互链。
+关闭设置后，首页是「线索发现流」的「每日内容」。首次使用可选择「采集今日线索」，也可直接打开 Project Blackbox 真实范例或导入获奖名单。刷新当前浏览器标签页时保留所在视图。新开页面从线索发现流开始。刷新前请先保存笔记。
+
+在「项目与名单尽调」的「单项目尽调」中输入中文作品全名。匹配到包含作品名和奖级的官方证据后，卡片会显示「正式获奖」或「拟授奖公示」。点击「证据」可以查看 PDF 页码、表格工作表或 Word 表号和行号，并保存带 SHA-256 的原始文件供离线核对。「候选待核实关联」中的代码仓和演示需要进一步核对团队、学校或官方互链。
 
 普通赛事页面、公开接口和 PDF、Excel、Word 名单默认走轻量抓取，名单解析依赖随核心后端安装。遇到符合条件的公开动态页面才会使用 Crawl4AI。缺少 Crawl4AI 或 Chromium 时，可在「投研研究」查看该来源的离线状态并继续使用其他来源。
 
-公开订阅源免登录。在「设置 → 内容偏好」可编辑 RSS、Atom 或 JSON Feed，也可在尽调台粘贴公开的公众号文章链接。浏览器验证页和限流会被跳过，已存的哈希快照仍可离线读取。 [中文信源与可选本地兼容接口](CHINESE_SOURCES.md)
+公开订阅源免登录。在「设置与信源状态」的「每日内容与范围语言」中可编辑 RSS、Atom 或 JSON Feed，也可在尽调台粘贴公开的公众号文章链接。浏览器验证页和限流会被跳过，已存的哈希快照仍可离线读取。 [中文信源与可选本地兼容接口](CHINESE_SOURCES.md)
 
 关闭浏览器窗口后，只要 PowerShell 中的 ProofVault 服务仍在运行，定时采集和盯盘就会继续。退出服务或关机后，下次启动会补跑已启用规则错过的最近一期，并复测到期的盯盘项目。运行中的任务与启动补跑共用任务记录，补跑失败会保留已有观测。
 

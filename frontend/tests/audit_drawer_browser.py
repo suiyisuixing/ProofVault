@@ -28,7 +28,7 @@ from app.main import create_app
 def deny_external(request):
     raise AssertionError("Audit browser test attempted an external engine request")
 
-app = create_app(offline=True, enable_scheduler=False, web_dir=sys.argv[1],
+app = create_app(ui_ticket="a" * 64, offline=True, enable_scheduler=False, web_dir=sys.argv[1],
                  outbound_transport=httpx.MockTransport(deny_external))
 uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[2]), access_log=False)
 """
@@ -47,7 +47,8 @@ def browser_checks(base: str) -> None:
         page = context.new_page()
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.goto(base)
+        page.goto(base + "/#pv-ticket=" + "a" * 64)
+        page.wait_for_function("!location.hash && !!sessionStorage.getItem('pv_write_session')")
         nav = page.get_by_role("navigation", name="主导航", exact=True)
         expect(nav.locator("button[aria-current='page']")).to_have_text("线索发现流")
         nav.get_by_role("button", name="项目与名单尽调", exact=True).click()

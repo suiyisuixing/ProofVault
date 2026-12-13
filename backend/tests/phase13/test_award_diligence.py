@@ -1,7 +1,7 @@
 from hashlib import sha256
 
 import httpx
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.analytics.snapshot_diff import Observation, compare
 from app.main import create_app

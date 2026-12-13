@@ -30,7 +30,7 @@ const wrong = {
 function renderedRows(rows) {
   const html = renderToStaticMarkup(createElement(BatchResults, {
     batch: { id: "fixture", inputSha256: "a".repeat(64), capturedAt: "2026-12-11T04:00:00Z",
-      rows: rows.map((row, index) => ({ ...row, anchor: "row=" + (index + 1) })),
+      rows: rows.map((row, index) => ({ anchor: "row=" + (index + 1), ...row })),
       totals: { total: rows.length, software: rows.length, verifiedRepositories: 1, unresolved: 0 } },
   }));
   const body = html.match(/<tbody[^>]*>(.*?)<\/tbody>/s)[1];
@@ -94,4 +94,18 @@ test("a stale project ID cannot enable follow-up, bulk enrollment or watch chang
     assert.equal(batchFilterMatches(row, "major", keys), false);
   }
   assert.equal(batchFilterMatches({ ...project, softwareTrack: "other" }, "major", keys), false);
+});
+
+test("batch table decodes worksheet names and shows readable source positions", () => {
+  for (const [anchor, expected] of [
+    ["sheet=%E8%8E%B7%E5%A5%96&row=2", "获奖 工作表 · 第 2 行"],
+    ["sheet=A%2BB+%26+C&row=10", "A+B &amp; C 工作表 · 第 10 行"],
+    ["row=2", "第 2 行"],
+    ["page=4&row=8", "第 4 页 · 第 8 行"],
+    ["table=1&row=5", "表 1 · 第 5 行"],
+  ]) {
+    const [html] = renderedRows([{ ...project, anchor }]);
+    assert.ok(html.includes(expected));
+    assert.doesNotMatch(html, /sheet=|page=|table=|row=|%E8%/);
+  }
 });

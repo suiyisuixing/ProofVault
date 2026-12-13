@@ -315,7 +315,7 @@ def find_award(report: DiligenceReport, reader: EvidenceReader, *, render_enable
         if time_left < 2 or not renderer_available():
             return document
         try:
-            result = render_public_page(document.url, initial=document, timeout=min(time_left, 12))
+            result = render_public_page(document.url, initial=document, fetcher=reader.fetcher)
         except FetchError:
             return document
         reader.record(result.document, "动态赛事原文", "rendered")

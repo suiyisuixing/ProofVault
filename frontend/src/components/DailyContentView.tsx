@@ -63,6 +63,8 @@ interface Props {
   earlyResearch: boolean;
   onEarlyResearchChange: (enabled: boolean) => void;
   onDiligence: (target: { id?: string; query?: string }) => void;
+  onOpenExample: () => void;
+  onImportList: () => void;
 }
 
 export const DailyContentView: React.FC<Props> = ({
@@ -89,7 +91,9 @@ export const DailyContentView: React.FC<Props> = ({
   refreshTrigger,
   earlyResearch,
   onEarlyResearchChange,
-  onDiligence
+  onDiligence,
+  onOpenExample,
+  onImportList
 }) => {
   const [quickQuery, setQuickQuery] = useState("");
   const [showDateRail, setShowDateRail] = useState<boolean>(true);
@@ -275,6 +279,7 @@ export const DailyContentView: React.FC<Props> = ({
   const isLatest = activeDate === archives[0]?.date;
   const waiting = booting || loading || (backendOnline && activeDate && !current && !readError);
   const hasHistory = archives.length > 0;
+  const firstVisit = !hasHistory && backendOnline && !waiting && !readError;
   const hidden = (current?.articles?.length ?? 0) - articleCards.length;
   const unsectioned = articleCards.filter(card => !card.section).length;
   const dayEvidence = articleCards.flatMap(card => card.links.map(link => ({
@@ -469,7 +474,7 @@ export const DailyContentView: React.FC<Props> = ({
             </form>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+          {!firstVisit && <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
             <div role="group" aria-label="每日内容分类" className="flex flex-wrap gap-1.5">
               {DAILY_SECTIONS.map(section => (
                 <button
@@ -505,9 +510,9 @@ export const DailyContentView: React.FC<Props> = ({
                 </button>
               ))}
             </div>
-          </div>
+          </div>}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          {!firstVisit && <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -542,7 +547,7 @@ export const DailyContentView: React.FC<Props> = ({
                 {collecting ? "采集中…" : updateButtonLabel}
               </button>
             </div>
-          </div>
+          </div>}
 
           {!booting && (!backendOnline || readError || actionError || localOnly || settingsReady === false ||
             (!settings.enabledSections.length && sectionFilter === "all")) && (
@@ -560,7 +565,42 @@ export const DailyContentView: React.FC<Props> = ({
               {actionError && !readError && <button type="button" onClick={() => setActionError("")}>关闭提示</button>}
             </div>
           )}
-          {articleCards.length === 0 ? (
+          {firstVisit ? (
+            <section aria-labelledby="daily-start" className="executive-card space-y-5">
+              <div className="space-y-2">
+                <h3 id="daily-start" className="text-lg font-semibold">开始今天的线索发现</h3>
+                <p className="text-sm text-[var(--pv-text-secondary)]">
+                  {localOnly ? "联网后可采集新线索。现在可以先阅读本地范例，了解如何核对公开证据。" :
+                    "按当前偏好采集公开资料。结果会按日期保存，方便你随时回看原文和快照。"}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="button" className="executive-button is-primary"
+                  disabled={!canCollect || settings.enabledSections.length === 0}
+                  onClick={() => { resetFilters(); onRequestSectionUpdate("all"); }}>
+                  <IconRefresh /> {collecting ? "采集中…" : "采集今日线索"}
+                </button>
+                <button type="button" onClick={onOpenGenerationSettings}
+                  className="inline-flex items-center gap-1 text-sm font-medium text-[var(--pv-link)] hover:underline">
+                  <IconGlobe /> 采集设置 · {scopeLabel} · {langLabel}
+                </button>
+              </div>
+              <div className="grid gap-5 border-t border-[var(--pv-border)] pt-5 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <button type="button" className="executive-button" onClick={onOpenExample}>
+                    <IconBook /> 查看 Project Blackbox 真实范例
+                  </button>
+                  <p className="text-sm text-[var(--pv-text-secondary)]">从历史快照核对获奖记录、仓库归属和赛后提交。</p>
+                </div>
+                <div className="space-y-2">
+                  <button type="button" className="executive-button" onClick={onImportList}>
+                    <IconAward /> 导入获奖名单
+                  </button>
+                  <p className="text-sm text-[var(--pv-text-secondary)]">粘贴名单，或导入 Excel、CSV 和带文本的 PDF 批量核验。</p>
+                </div>
+              </div>
+            </section>
+          ) : articleCards.length === 0 ? (
             <div className="executive-card p-6 sm:p-8 space-y-2">
               <h3 className="font-semibold text-lg">{waiting ? "正在读取当日内容…" :
                 readError ? "归档暂时不可用" : !backendOnline ? "等待引擎连接" :

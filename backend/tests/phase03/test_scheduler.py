@@ -6,7 +6,7 @@ from time import monotonic, sleep
 from zoneinfo import ZoneInfo
 
 import httpx
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.main import create_app
 from app.analytics.snapshot_diff import Observation

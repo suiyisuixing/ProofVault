@@ -2,12 +2,17 @@ import errno
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from time import monotonic, sleep
 
 import pytest
 
+from app import filesystem
+from app.config import SettingsStore
 from app.filesystem import exclusive_file_lock, lock_windows, open_regular_file, write_bytes_atomically
+from app.schemas import SettingsPatch
 from app.version import current_release
 
 BACKEND = Path(__file__).resolve().parents[2]
@@ -91,3 +96,71 @@ def test_standalone_trial_release(monkeypatch):
     monkeypatch.setenv("PROOFVAULT_RELEASE_CHANNEL", "trial")
     monkeypatch.setenv("PROOFVAULT_VERSION", "0.1")
     assert current_release() == ("0.1", "trial")
+
+
+def test_windows_transient_replace_preserves_original_until_success(tmp_path, monkeypatch):
+    target = tmp_path / "existing"
+    target.write_bytes(b"old")
+    original = Path.replace
+    delays = []
+    attempts = []
+
+    def occupied(source, destination):
+        attempts.append(source)
+        assert destination.read_bytes() == b"old"
+        if len(attempts) < 3:
+            error = PermissionError("temporarily occupied")
+            error.winerror = 32 if len(attempts) == 1 else 5
+            raise error
+        return original(source, destination)
+
+    monkeypatch.setattr(filesystem, "_REPLACE_RETRY_DELAYS", (0.01, 0.02))
+    monkeypatch.setattr(filesystem, "sleep", delays.append)
+    monkeypatch.setattr(Path, "replace", occupied)
+    write_bytes_atomically(target, b"new")
+    assert target.read_bytes() == b"new"
+    assert len(attempts) == 3 and len(set(attempts)) == 1
+    assert delays == [0.01, 0.02]
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("code, expected", [(32, [0.01, 0.02, 0.04, 0.08, 0.16]), (1314, [])])
+def test_windows_replace_retries_are_bounded_and_specific(tmp_path, monkeypatch, code, expected):
+    target = tmp_path / "existing"
+    target.write_bytes(b"old")
+    delays = []
+
+    def blocked(*args):
+        error = PermissionError("blocked")
+        error.winerror = code
+        raise error
+
+    monkeypatch.setattr(filesystem, "_REPLACE_RETRY_DELAYS", (0.01, 0.02, 0.04, 0.08, 0.16))
+    monkeypatch.setattr(filesystem, "sleep", delays.append)
+    monkeypatch.setattr(Path, "replace", blocked)
+    with pytest.raises(PermissionError):
+        write_bytes_atomically(target, b"new")
+    assert delays == expected
+    assert target.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_concurrent_settings_reads_observe_only_complete_replacements(data_dir):
+    store = SettingsStore(data_dir)
+    store.update(SettingsPatch(llm_model="0"))
+    start = Barrier(5, timeout=10)
+
+    def task(index):
+        start.wait()
+        for seq in range(20):
+            if index < 2:
+                value = str(1 + index * 20 + seq)
+                store.update(SettingsPatch(llm_model=value, google_model=value))
+            current = store.read()
+            assert current.llm_model == current.deepseek_model
+            if current.llm_model != "0":
+                assert current.llm_model == current.google_model
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        list(pool.map(task, range(5)))
+    assert store.read().llm_model in {"20", "40"}

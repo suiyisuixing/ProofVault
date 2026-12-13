@@ -78,6 +78,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
     private let loadingLabel = NSTextField(labelWithString: "正在启动 ProofVault 本地核验引擎…")
     private let spinner = NSProgressIndicator()
     private var webView: WKWebView?
+    private let uiTicket = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
     private var engine: Process?
     private var port: UInt16?
     private var launchTask: Task<Void, Never>?
@@ -248,6 +249,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         environment.removeValue(forKey: "PROOFVAULT_VERSION")
         environment["PROOFVAULT_DATA_DIR"] = dataDirectory.path
         environment["PROOFVAULT_LAUNCH_ID"] = launchID
+        environment["PROOFVAULT_UI_TICKET"] = uiTicket
         if environment["PROOFVAULT_CRAWL4AI_PYTHON"] == nil,
            let renderer = Bundle.main.object(forInfoDictionaryKey: "ProofVaultCrawl4AIPython") as? String,
            files.isExecutableFile(atPath: renderer) {
@@ -271,7 +273,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
 
     private func waitForHealth(port: UInt16, launchID: String, child: Process) async throws {
         let url = URL(string: "http://\(loopbackHost):\(port)/api/v1/health")!
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.2"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.3"
         let buildID = Bundle.main.object(forInfoDictionaryKey: "ProofVaultBuildID") as? String
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 0.5
@@ -353,6 +355,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
                 window.__PROOFVAULT_MACOS__ = true;
                 window.__PROOFVAULT_API_BASE__ = "\(origin)/api/v1";
                 if (!sessionStorage.getItem("pv_view_bootstrapped")) {
+                    window.__PROOFVAULT_TICKET__ = "\(uiTicket)";
                     for (const [key, value] of Object.entries(\(saved))) localStorage.setItem(key, value);
                     const legacy = Object.fromEntries(\(preferenceKeysJS).map(k => [k, localStorage.getItem(k)]).filter(([,v]) => v !== null));
                     window.webkit.messageHandlers.saveViewPreference.postMessage(legacy);

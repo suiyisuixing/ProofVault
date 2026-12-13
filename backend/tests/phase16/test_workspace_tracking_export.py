@@ -2,7 +2,7 @@ import asyncio
 from datetime import datetime, timedelta
 
 import httpx
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.main import create_app
 from app.provenance_gate import iso_utc

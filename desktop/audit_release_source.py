@@ -47,6 +47,9 @@ TEST_FIXTURES = {
         "a3c47616cd3e9c74d9ebf0b81727d8fd1eebaaa683b583bc6b6d2fc2fc3dad81",
         "cdb3b8ee4c0d3c1863f2c33130a0d977474a7e9709acd6eca7320cb040f5b5f2",
     },
+    "backend/tests/phase11/test_renderer_network.py": {
+        "8765a746d37e0acc24b8300f69a5740efca5ac8afad33453a0e5bb4b57ed965a",
+    },
     "backend/tests/test_api_contract.py": {
         "398ebdfafa02adb4417c1262d0f9b622f4eccea784b1fe8cd25aa9b0f417b772",
         "6ddafd127f38959b2ea42c669bfbc909b77ec293769095c1e38cef1aeeb7b175",

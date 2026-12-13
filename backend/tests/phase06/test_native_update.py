@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.updater import install as native
 from app.updater.install import BUNDLE_ID, HELPER, NativeInstaller

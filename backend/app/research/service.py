@@ -3,6 +3,7 @@ import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from threading import Lock
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -117,11 +118,11 @@ class ResearchService:
             award_repositories=states.get("award_repositories", SourceState(status="pending", detail="更新投研时反查仓库披露")),
         ))
 
-    def render(self, document: FetchedDocument) -> FetchedDocument:
+    def render(self, fetcher: PublicFetcher, document: FetchedDocument) -> FetchedDocument:
         if not should_render(document):
             return document
         try:
-            result = render_public_page(document.url, initial=document)
+            result = render_public_page(document.url, initial=document, fetcher=fetcher)
         except FetchError:
             self.store.status("crawl4ai", SourceState(status="degraded", detail="动态页面渲染失败，继续处理其他来源"))
             raise
@@ -168,9 +169,10 @@ class ResearchService:
     def collect_official(self, fetcher: PublicFetcher, recorder: RunRecorder, limit: int) -> list[tuple[str, bool]]:
         configured = os.environ.get("PROOFVAULT_OFFICIAL_AWARDS_URLS", "")
         sources = tuple(value.strip() for value in configured.split(",") if value.strip()) or None
+        network = fetcher.fast_requests(connect=4, read=8).limited(18)
         discovered = discover_official_awards(
-            fetcher.fast_requests(connect=4, read=8).limited(18), limit + min(8, limit),
-            source_urls=sources, render=self.render if renderer_available() else None,
+            network, limit + min(8, limit),
+            source_urls=sources, render=partial(self.render, network) if renderer_available() else None,
         )
         finalized = []
         prepared = 0
@@ -339,7 +341,7 @@ class ResearchService:
                 doc = generic_articles.get(candidate.url)
                 source = doc
                 if renderer_available() and should_render(doc):
-                    doc = self.render(doc)
+                    doc = self.render(generic_articles, doc)
                 page = extract_page(doc)
                 item = FeedEntry(doc.url, page.title, page.description or page.text, "", source)
                 self.ingest_feed(network, item, article=doc, is_subscription=False)
@@ -390,7 +392,7 @@ class ResearchService:
                     raise FetchError("微信公众号地址格式不受支持")
                 document = article or fetcher.scoped(lambda url: not is_wechat_domain(url)).get(entry.url)
                 if article is None and renderer_available() and should_render(document):
-                    document = self.render(document)
+                    document = self.render(fetcher, document)
                 page = extract_page(document)
                 title, summary = page.title, page.description or page.text or summary
             kind = "rendered" if (wechat_article and wechat_article.rendered) or "Crawl4AI" in document.reason else "notice"
@@ -435,7 +437,7 @@ class ResearchService:
         with ThreadPoolExecutor(max_workers=2) as pool:
             venues = pool.submit(
                 discover_open_competition_solutions, fetcher, limit=6,
-                render=self.render if renderer_available() else None,
+                render=partial(self.render, fetcher) if renderer_available() else None,
             )
             search = pool.submit(
                 discover_award_repositories, fetcher, limit=6, github_token=settings.github_token.get_secret_value(),

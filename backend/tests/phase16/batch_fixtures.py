@@ -11,7 +11,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
 import httpx
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.main import create_app
 from app.analytics.diligence_models import DiligenceReport, TeamEvidence

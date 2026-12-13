@@ -22,12 +22,14 @@ import httpx
 import uvicorn
 from app.main import create_app
 
+sys.path.insert(0, 'tests')
 sys.path.insert(0, 'tests/phase16')
 from batch_fixtures import BlackboxReplay
 
 
 replay = BlackboxReplay()
 app = create_app(
+    ui_ticket="a" * 64,
     offline=True, enable_scheduler=False, web_dir=sys.argv[1],
     outbound_transport=httpx.MockTransport(replay),
     schedule_clock=lambda: replay.observed_at,
@@ -68,7 +70,8 @@ def checks(base: str, folder: Path) -> None:
         page = context.new_page()
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.goto(base)
+        page.goto(base + "/#pv-ticket=" + "a" * 64)
+        page.wait_for_function("!location.hash && !!sessionStorage.getItem('pv_write_session')")
         nav = page.get_by_role("navigation", name="主导航", exact=True)
         expect(nav.locator("button[aria-current='page']")).to_have_text("线索发现流")
         nav.get_by_role("button", name="项目与名单尽调", exact=True).click()

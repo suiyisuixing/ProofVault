@@ -2,7 +2,7 @@ from threading import Event
 from time import monotonic
 
 import httpx
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.main import create_app
 from app.search.queries import expand_queries

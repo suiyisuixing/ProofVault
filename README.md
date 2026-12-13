@@ -1,12 +1,12 @@
 # ProofVault · 证源库
 
-v1.2.2 · 每天从线索发现流浏览论文、获奖作品和开源项目。遇到值得跟进的线索，可以回查原文、核验项目或加入盯盘池。
+v1.2.3 · 每天从线索发现流浏览论文、获奖作品和开源项目。遇到值得跟进的线索，可以回查原文、核验项目或加入盯盘池。
 
-[原生 Windows 快速启动（免 WSL2）](docs/WINDOWS_QUICKSTART.md) · [Windows AI 一键代装提示词](docs/WINDOWS_QUICKSTART.md#给-windows-用户的-ai-一键代装提示词) · [macOS 下载与校验](https://github.com/suiyisuixing/ProofVault/releases/tag/v1.2.2)
+[原生 Windows 快速启动（免 WSL2）](docs/WINDOWS_QUICKSTART.md) · [Windows AI 一键代装提示词](docs/WINDOWS_QUICKSTART.md#给-windows-用户的-ai-一键代装提示词) · [macOS 下载与校验](https://github.com/suiyisuixing/ProofVault/releases/tag/v1.2.3)
 
 ## 线索发现流
 
-启动后默认打开第一项「线索发现流」的「每日内容」。点击「更新今日内容」采集公开线索。按论文、赛事或开源项目筛选，也可以切换国内和海外来源。想查具体主题时，可直接打开「全网与库内搜索」或「GitHub 实时排行榜」。
+启动后默认打开第一项「线索发现流」的「每日内容」。[首次启动界面](docs/screenshots/v1.2.3-start.png)可选「采集今日线索」、查看 Project Blackbox 范例或导入名单。已有归档时，点击「更新今日内容」采集公开线索。刷新当前标签页会保留所选视图。按论文、赛事或开源项目筛选，也可以切换国内和海外来源。想查具体主题时，可直接打开「全网与库内搜索」或「GitHub 实时排行榜」。
 
 ![每日内容，按类型和地区筛选公开线索](docs/screenshots/v1.2.2-discovery.png)
 
@@ -42,7 +42,7 @@ v1.2.2 · 每天从线索发现流浏览论文、获奖作品和开源项目。�
 
 在「盯盘与异动台」查看已关注的项目。切换到「投研研究」可按来源、时间和证据完整度筛选。本次从 Gitee 官方博客和 InfoQ 采入 25 条公开资讯。资讯卡展示来源、发布时间、收录时间和原文。发现仓库链接后，仍需核实它与项目的关系。
 
-以上截图来自使用隔离数据目录的本机浏览器界面，展示采集当天保存的结果。网页、仓库和复核结论会随时间变化。
+以上四张结果图取自 v1.2.2 的隔离数据目录，展示采集当天的记录。v1.2.3 已将表格中的行号和工作表名改为中文标注。网页、仓库和复核结论会随时间变化。
 
 ## 快速启动
 
@@ -58,9 +58,15 @@ v1.2.2 · 每天从线索发现流浏览论文、获奖作品和开源项目。�
 
 ### macOS Apple Silicon
 
-macOS 13 或更新版本的 Apple Silicon Mac 可在 Release 页面下载安装包，并使用同页校验文件核对 SHA-256。 [v1.2.2 Release](https://github.com/suiyisuixing/ProofVault/releases/tag/v1.2.2)
+macOS 13 或更新版本的 Apple Silicon Mac 可在 Release 页面下载安装包，并使用同页校验文件核对 SHA-256。 [v1.2.3 Release](https://github.com/suiyisuixing/ProofVault/releases/tag/v1.2.3)
 
 应用采用本地 ad hoc 签名，未使用 Apple Developer ID 签名，未做 Apple 公证。请从本仓库下载并核对校验值。系统可能限制直接启动。
+
+## 本机访问和更新
+
+应用启动时使用一次性凭据建立写入会话。请从 macOS 应用或 Windows 启动脚本打开，手动输入端口地址仅可浏览。原始 API 的写操作需要会话请求头。请勿分享启动链接。此限制无法防止已能读取当前用户文件或进程内存的软件访问本地数据。
+
+更换模型接口的协议、主机或端口会清除对应的旧密钥。若需使用新地址，请重新填写密钥。仅官方仓库支持自动更新。其他仓库只能手动检查和下载，请独立核实来源。
 
 ## 信源与数据
 
@@ -109,7 +115,7 @@ result = build_graph().invoke({
 print(result["status"], result["briefing"])
 ```
 
-每次运行经过意图解析、工具调用、来源检查以及一个终点。所有显式声明都有同条目原文及匹配哈希时才输出引用。原句无法匹配、出现孤儿数字或基线不符时转 `NEEDS_HUMAN_REVIEW`。匹配采用字面文本和数值边界，语义仍需人工判断。需要模型辅助搜索时可传入 `build_graph(openai_search_model(base_url, api_key, model))`。该模型只改写搜索词，声明和引用由本地流程核验。
+每次运行经过意图解析、工具调用、来源检查以及一个终点。所有显式声明都有同条目原文及匹配哈希时才输出引用。原句无法匹配、出现孤儿数字或基线不符时转 `NEEDS_HUMAN_REVIEW`。指标声明复用项目核验规则检查主体和上下文，数字支持标准千分位写法。其他文本仍按原文匹配，需要人工判断语义。需要模型辅助搜索时可传入 `build_graph(openai_search_model(base_url, api_key, model))`。该模型只改写搜索词，声明和引用由本地流程核验。
 
 ## 发布版证据样本
 

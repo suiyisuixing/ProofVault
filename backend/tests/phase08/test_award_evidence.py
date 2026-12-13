@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from authorized_client import AuthorizedClient as TestClient
 
 from app.audit.models import AiAudit, UrlLog
 from app.audit.store import Redactor, RunProject, url_key

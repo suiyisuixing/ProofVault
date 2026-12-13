@@ -103,7 +103,9 @@ finally {
 }
 
 $launch = [guid]::NewGuid().ToString('N')
+$uiTicket = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
 $values = @{
+    PROOFVAULT_UI_TICKET = $uiTicket
     PROOFVAULT_PORT = [string] $Port
     PROOFVAULT_WEB_DIR = Join-Path $frontend 'dist'
     PROOFVAULT_LAUNCH_ID = $launch
@@ -172,6 +174,18 @@ try {
         if ($html -notmatch 'id="root"') {
             throw 'Smoke test could not load the built frontend.'
         }
+        $http.DefaultRequestHeaders.Add('X-ProofVault-Ticket', $uiTicket)
+        $session = $http.PostAsync("$base/api/v1/session", $null).GetAwaiter().GetResult()
+        try {
+            $grant = $session.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+            if (-not $session.IsSuccessStatusCode -or $grant.token -notmatch '^[0-9a-f]{64}$') {
+                throw 'Failed to establish the local write session.'
+            }
+        }
+        finally {
+            $session.Dispose()
+            [void]$http.DefaultRequestHeaders.Remove('X-ProofVault-Ticket')
+        }
         $research = $http.GetStringAsync("$base/api/v1/research").GetAwaiter().GetResult() | ConvertFrom-Json
         if ([string]::IsNullOrWhiteSpace($research.sources.official.status) -or
             [string]::IsNullOrWhiteSpace($research.sources.crawl4ai.status) -or
@@ -190,7 +204,8 @@ try {
     $setupUrl = "$base/?settings=api"
     Write-Host "ProofVault is ready at $setupUrl (Ctrl+C to stop)."
     if (-not $NoBrowser) {
-        Start-Process $setupUrl
+        # The browser drops this one-use fragment before it renders the interface.
+        Start-Process "${setupUrl}#pv-ticket=$uiTicket"
     }
     $server.WaitForExit()
     if ($server.ExitCode -ne 0) {
