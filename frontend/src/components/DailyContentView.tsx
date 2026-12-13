@@ -3,6 +3,7 @@ import {
   ContentSection,
   DailyArchiveDetail,
   DailyArchiveSummary,
+  DailyArticleLink,
   RegionScope,
   RunAuditDetail,
   RunAuditSummary,
@@ -39,6 +40,28 @@ import { EarlyResearchToggle } from "./EarlyResearchToggle";
 import { ArticleEvidenceDates, BusinessDate, DisciplineToggle, ProjectEvidenceDates, ProjectVitality } from "./ProjectEvidenceDates";
 import { AuditEvidenceDrawer, type AuditDrawerRequest } from "./AuditEvidenceDrawer";
 import { archiveAudit, businessLink, businessText, EvidenceBadge, evidenceCount, legacyMetricCount } from "./ExecutiveEvidence";
+
+// Keep the full source list in the evidence drawer. Multiple search URLs can
+// carry the same long project description, which is not a useful link label.
+export function readingLinks(links: readonly DailyArticleLink[], primary?: string) {
+  const seen = new Set([primary]);
+  const result = [];
+  for (const link of links) {
+    const url = businessLink(link.url);
+    if (!url || seen.has(url)) continue;
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./, "");
+    const isListing = host === "devpost.com" && parsed.pathname === "/software" && parsed.searchParams.has("query");
+    const key = isListing ? parsed.origin + parsed.pathname : url;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const title = businessText(link.label).trim();
+    const label = isListing ? "Devpost 搜索结果" : title && title.length <= 24 ? title : host;
+    result.push({ url, label, title });
+    if (result.length === (primary ? 2 : 3)) break;
+  }
+  return result;
+}
 
 interface Props {
   viewRegion: RegionScope;
@@ -584,10 +607,7 @@ export const DailyContentView: React.FC<Props> = ({
                   title: card.title, evidence: card.links.map(link => ({ url: link.url, label: link.label }))
                 };
                 const primary = businessLink(card.primaryUrl);
-                const links = card.links.flatMap(link => {
-                  const url = businessLink(link.url);
-                  return url && url !== primary ? [{ ...link, url }] : [];
-                }).slice(0, primary ? 2 : 3);
+                const links = readingLinks(card.links, primary);
                 const articleKey = activeDate + "/" + card.id;
                 const expanded = expandedArticles.includes(articleKey);
                 const paragraphs = card.paragraphs.map(businessText).filter(Boolean);
@@ -639,8 +659,8 @@ export const DailyContentView: React.FC<Props> = ({
                       {hasDetails && <button type="button" aria-expanded={expanded} onClick={() => onToggleArticle(articleKey)}>
                         {expanded ? "收起正文" : "展开正文"} <IconChevronDown className={`h-3.5 w-3.5 shrink-0 ${expanded ? "rotate-180" : ""}`} />
                       </button>}
-                      {links.map(link => <a key={link.url} href={link.url} target="_blank" rel="noopener noreferrer">
-                        {businessText(link.label)} <IconExternal className="h-3 w-3 shrink-0" />
+                      {links.map(link => <a key={link.url} href={link.url} title={link.title} target="_blank" rel="noopener noreferrer">
+                        {link.label} <IconExternal className="h-3 w-3 shrink-0" />
                       </a>)}
                     </div>}
                     <div>

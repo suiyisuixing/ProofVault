@@ -361,6 +361,24 @@ test("daily previews keep short items intact and never rewrite the export source
   assert.deepEqual(readingPreview(["𠀀".repeat(180)]), ["𠀀".repeat(145) + "…"]);
 });
 
+test("archive action links keep evidence intact and collapse duplicate Devpost listings", async () => {
+  const { readingLinks } = await vite.ssrLoadModule("/src/components/DailyContentView.tsx");
+  const label = "同一条项目介绍".repeat(20);
+  const primary = "https://devpost.com/software/demo";
+  const source = Object.freeze([
+    { label, url: primary },
+    { label, url: "https://devpost.com/software?query=one" },
+    { label, url: "https://devpost.com/software?query=two" },
+    { label: "开源仓库", url: "https://github.com/example/demo" }
+  ]);
+  const actions = readingLinks(source, primary);
+  assert.deepEqual(actions.map(item => item.label), ["Devpost 搜索结果", "开源仓库"]);
+  assert.equal(actions[0].title, label);
+  assert.equal(actions[0].url, source[1].url);
+  assert.equal(source.length, 4);
+  assert.equal(readingLinks([{ label, url: "https://example.org/test" }])[0].label, "example.org");
+});
+
 test("reading exports match the articles, not the timestamp of a different collection run", async () => {
   const { matchesReading } = await vite.ssrLoadModule("/src/dailyReading.ts");
   const visible = [{id: "a", title: "new"}, {id: "b"}];
