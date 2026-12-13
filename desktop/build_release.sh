@@ -5,22 +5,26 @@ desktop="$(cd "$(dirname "$0")" && pwd)"
 project="$(cd "$desktop/.." && pwd)"
 assets="$project/assets"
 python="$project/backend/.venv/bin/python"
-version="${PROOFVAULT_VERSION:-1.2.3}"
+version="${PROOFVAULT_VERSION:-0.1}"
 app_name=ProofVault.app
 pkg_name="ProofVault-${version}-Installer.pkg"
 dmg_name="ProofVault-${version}-macOS-arm64.dmg"
 build_app_only="${PROOFVAULT_BUILD_APP_ONLY:-0}"
 artifacts=("$app_name" "$pkg_name" "$dmg_name" SHA256SUMS.txt BUILD_INFO.json)
 
-if [[ "$version" == "0.1" ]]; then
-    channel=trial
+# Version 0.1 is public. Only an explicit channel selects a local trial.
+channel="${PROOFVAULT_RELEASE_CHANNEL:-stable}"
+if [[ "$version" != "0.1" && ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+    printf '%s\n' 'Use 0.1 or a three-part release version.' >&2
+    exit 1
+fi
+if [[ "$channel" == trial && "$version" == "0.1" ]]; then
     release="${PROOFVAULT_RELEASE_DIR:-$project/release/本地试用版-0.1}"
     artifacts=("$app_name" BUILD_INFO.json)
-elif [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-    channel=stable
+elif [[ "$channel" == stable ]]; then
     release="${PROOFVAULT_RELEASE_DIR:-$project/release}"
 else
-    printf '%s\n' 'Use 0.1 for the local trial, or explicitly supply a three-part release version.' >&2
+    printf '%s\n' 'Use stable or an explicit local 0.1 trial.' >&2
     exit 1
 fi
 if [[ "$build_app_only" == 1 ]]; then
@@ -94,7 +98,7 @@ desktop, assets, stage, info_path = map(Path, sys.argv[1:5])
 version = sys.argv[5]
 info = plistlib.loads((desktop / "Info.plist").read_bytes())
 old_version = info["CFBundleShortVersionString"]
-info["CFBundleShortVersionString"] = info["CFBundleVersion"] = version
+info["CFBundleShortVersionString"] = version
 info["ProofVaultReleaseChannel"] = sys.argv[6]
 info["ProofVaultBuildID"] = json.loads((stage / "BUILD_INFO.json").read_text())["buildId"]
 if sys.argv[6] == "trial":
@@ -187,8 +191,10 @@ if [entry.get("RootRelativeBundlePath") for entry in components] != [sys.argv[2]
 components[0]["BundleIsRelocatable"] = False
 path.write_bytes(plistlib.dumps(components))
 PY
+# The bundle and package receipt keep a separate increasing build number.
+build_number="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")"
 /usr/bin/pkgbuild --root "$payload" --component-plist "$component_plist" \
-    --identifier com.yuwei.proofvault.pkg --version "$version" --install-location /Applications \
+    --identifier com.yuwei.proofvault.pkg --version "$build_number" --install-location /Applications \
     "$stage/ProofVault-component.pkg"
 /usr/bin/productbuild --distribution "$stage/Distribution.xml" \
     --package-path "$stage" --resources "$stage/pkg-resources" "$stage/$pkg_name"

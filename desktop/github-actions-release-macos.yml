@@ -3,11 +3,12 @@ name: Release ProofVault for macOS
 on:
   push:
     tags:
+      - "v0.1"
       - "v*.*.*"
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version, for example 1.0.1"
+        description: "Release version, for example 0.1"
         required: true
         type: string
 
@@ -41,8 +42,8 @@ jobs:
             raw="$GITHUB_REF_NAME"
           fi
           version="${raw#v}"
-          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "Use a three-part release version, such as 1.0.1." >&2
+          if [[ "$version" != "0.1" && ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Use 0.1 or a three-part release version." >&2
             exit 1
           fi
           tag="v$version"
@@ -106,6 +107,6 @@ jobs:
           gh release create "$RELEASE_TAG" \
             "release/ProofVault-${RELEASE_VERSION}-macOS-arm64.dmg" \
             "release/ProofVault-${RELEASE_VERSION}-Installer.pkg" \
-            release/SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --title "ProofVault $RELEASE_VERSION" \
+            release/SHA256SUMS.txt release/BUILD_INFO.json \
+            --repo "$GITHUB_REPOSITORY" --title "ProofVault $RELEASE_TAG 正式版" --latest \
             --generate-notes "${flags[@]}"

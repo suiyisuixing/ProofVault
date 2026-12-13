@@ -6,7 +6,7 @@ from typing import Literal, TypeAlias
 
 ReleaseChannel: TypeAlias = Literal["stable", "trial"]
 
-DEFAULT_VERSION = "1.2.3"
+DEFAULT_VERSION = "0.1"
 _NUMBER = r"(?:0|[1-9][0-9]*)"
 SEMVER = re.compile(
     rf"(?:v)?(?P<version>(?P<core>{_NUMBER}\.{_NUMBER}\.{_NUMBER})"
@@ -16,6 +16,9 @@ SEMVER = re.compile(
 
 
 def parse_version(value: str) -> tuple[str, tuple]:
+    # Keep the public tag and artifact names intact, but compare 0.1 as 0.1.0.
+    if value in ("0.1", "v0.1"):
+        return "0.1", ((0, 1, 0), True, ())
     match = SEMVER.fullmatch(value) if len(value) <= 128 else None
     if not match:
         raise ValueError("版本须符合 SemVer")
@@ -40,7 +43,7 @@ def bundle_release(values: dict) -> tuple[str, ReleaseChannel]:
     if not isinstance(version, str):
         raise ValueError("App 缺少版本号")
     if values.get("ProofVaultReleaseChannel") == "trial":
-        # Local trial display versions may have two components. Public tags remain strict SemVer.
+        # Legacy trials carry an explicit channel flag, independent of the version.
         if re.fullmatch(rf"{_NUMBER}\.{_NUMBER}", version):
             return version, "trial"
         return parse_version(version)[0], "trial"

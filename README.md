@@ -1,14 +1,14 @@
 # ProofVault · 证源库
 
-v1.2.3 · 每天从线索发现流浏览论文、获奖作品和开源项目。遇到值得跟进的线索，可以回查原文、核验项目或加入盯盘池。
+v0.1 正式版 · 每天从线索发现流浏览论文、获奖作品和开源项目。遇到值得跟进的线索，可以回查原文、核验项目或加入盯盘池。
 
-[原生 Windows 快速启动（免 WSL2）](docs/WINDOWS_QUICKSTART.md) · [Windows AI 一键代装提示词](docs/WINDOWS_QUICKSTART.md#给-windows-用户的-ai-一键代装提示词) · [macOS 下载与校验](https://github.com/suiyisuixing/ProofVault/releases/tag/v1.2.3)
+[原生 Windows 快速启动（免 WSL2）](docs/WINDOWS_QUICKSTART.md) · [Windows AI 一键代装提示词](docs/WINDOWS_QUICKSTART.md#给-windows-用户的-ai-一键代装提示词) · [macOS 下载与校验](https://github.com/suiyisuixing/ProofVault/releases/tag/v0.1)
 
 ## 线索发现流
 
-启动后默认打开第一项「线索发现流」的「每日内容」。[首次启动界面](docs/screenshots/v1.2.3-start.png)可选「采集今日线索」、查看 Project Blackbox 范例或导入名单。已有归档时，点击「更新今日内容」采集公开线索。刷新当前标签页会保留所选视图。按论文、赛事或开源项目筛选，也可以切换国内和海外来源。想查具体主题时，可直接打开「全网与库内搜索」或「GitHub 实时排行榜」。
+启动后默认打开第一项「线索发现流」的「每日内容」。[首次启动界面](docs/screenshots/start.png)可选「采集今日线索」、查看 Project Blackbox 范例或导入名单。已有归档时，点击「更新今日内容」采集公开线索。刷新当前标签页会保留所选视图。按论文、赛事或开源项目筛选，也可以切换国内和海外来源。想查具体主题时，可直接打开「全网与库内搜索」或「GitHub 实时排行榜」。
 
-![每日内容，按类型和地区筛选公开线索](docs/screenshots/v1.2.2-discovery.png)
+![每日内容，按类型和地区筛选公开线索](docs/screenshots/discovery.png)
 
 图中归档了 14 条公开线索，国内和海外各 7 条。归档日期表示收录时间。比如首条[论文](https://arxiv.org/abs/2612.17347v1)发布于 12 月 10 日，12 月 12 日才收录。
 
@@ -18,7 +18,7 @@ v1.2.3 · 每天从线索发现流浏览论文、获奖作品和开源项目。�
 
 粘贴作品名或链接，也可以导入 Excel、CSV 和带文本的 PDF。每行分别核对奖项、仓库归属和赛后开发记录。同一个仓库只计一次，失败的行可以单独重试。
 
-![三项获奖作品的批量核验结果](docs/screenshots/v1.2.2-batch.png)
+![三项获奖作品的批量核验结果](docs/screenshots/batch.png)
 
 2026 年 12 月 12 日，从 DataHub 黑客松的获奖名单选取三个作品。三项奖级都与公开来源匹配，两个仓库有双向链接支持归属。样本用于说明证据差异，不能据此推算整场比赛的比例。
 
@@ -32,17 +32,17 @@ v1.2.3 · 每天从线索发现流浏览论文、获奖作品和开源项目。�
 
 ### 单项目核验
 
-![Project Blackbox 的奖项和赛后活动](docs/screenshots/v1.2.2-workbench.png)
+![Project Blackbox 的奖项和赛后活动](docs/screenshots/workbench.png)
 
 点击「证据」查看声明、原始出处和本地快照。单项与批量均可导出 HTML 简报。私人笔记只有在明确勾选后才会写入 Markdown 底稿。
 
 ## 盯盘与异动
 
-![投研视图中的资讯卡片](docs/screenshots/v1.2.2-chinese-sources.png)
+![投研视图中的资讯卡片](docs/screenshots/chinese-sources.png)
 
 在「盯盘与异动台」查看已关注的项目。切换到「投研研究」可按来源、时间和证据完整度筛选。本次从 Gitee 官方博客和 InfoQ 采入 25 条公开资讯。资讯卡展示来源、发布时间、收录时间和原文。发现仓库链接后，仍需核实它与项目的关系。
 
-以上四张结果图取自 v1.2.2 的隔离数据目录，展示采集当天的记录。v1.2.3 已将表格中的行号和工作表名改为中文标注。网页、仓库和复核结论会随时间变化。
+以上四张结果图是 2026 年 12 月 12 日从隔离数据目录采集的历史样本。当前界面使用中文标注工作表和行号。网页、仓库和复核结论会随时间变化。
 
 ## 快速启动
 
@@ -58,9 +58,11 @@ v1.2.3 · 每天从线索发现流浏览论文、获奖作品和开源项目。�
 
 ### macOS Apple Silicon
 
-macOS 13 或更新版本的 Apple Silicon Mac 可在 Release 页面下载安装包，并使用同页校验文件核对 SHA-256。 [v1.2.3 Release](https://github.com/suiyisuixing/ProofVault/releases/tag/v1.2.3)
+macOS 13 或更新版本的 Apple Silicon Mac 可在 Release 页面下载安装包，并使用同页校验文件核对 SHA-256。 [v0.1 Release](https://github.com/suiyisuixing/ProofVault/releases/tag/v0.1)
 
 应用采用本地 ad hoc 签名，未使用 Apple Developer ID 签名，未做 Apple 公证。请从本仓库下载并核对校验值。系统可能限制直接启动。
+
+从早期 1.x 版本或本地试用版切换时，请先退出旧应用，再用本页的 DMG 替换「应用程序」中的 ProofVault。旧版无法识别两段式标签。保留原数据目录，安装后打开「设置与信源状态 → GitHub 自动更新」，核对当前版本为 v0.1。新安装直接使用正式版。
 
 ## 本机访问和更新
 
@@ -77,6 +79,8 @@ macOS 13 或更新版本的 Apple Silicon Mac 可在 Release 页面下载安装�
 ## 开发与检查
 
 后端在 `backend/` 运行 `python -m pytest -q`。前端在 `frontend/` 运行 `pnpm test` 和 `pnpm run build`。 GitHub Actions 分别在原生 Windows 和 macOS 运行跨版本检查。 [CI 运行记录](https://github.com/suiyisuixing/ProofVault/actions/workflows/ci.yml)
+
+正式版使用 `v0.1` 标签，npm 包版本为 `0.1.0`。macOS 的内部构建号和安装收据单独递增。默认构建通道为 `stable`，只有显式设置 `PROOFVAULT_RELEASE_CHANNEL=trial` 才构建本地试用包。
 
 macOS 打包需要 arm64 Python 3.13、Xcode 命令行工具和前端依赖。请在仓库根目录执行。
 

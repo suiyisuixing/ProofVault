@@ -175,7 +175,13 @@ class Updater:
         github = Github(config, self.transport)
         try:
             release = github.latest(config.github_update_repo)
-            newer = release.key > parse_version(self.version)[1]
+            current_key = parse_version(self.version)[1]
+            # The official numbering restarted at 0.1. A stale "latest" response
+            # must not offer a previously published 1.x build as an upgrade.
+            if (official_repo(config.github_update_repo) and current_key[0][0] == 0
+                    and (1, 0, 0) <= release.key[0] <= (1, 2, 3)):
+                raise UpdateError("已忽略重新编号前的历史版本，请稍后重新检查")
+            newer = release.key > current_key
             plan = self.select_assets(release, config.github_update_repo) if newer else None
             verified, digest = False, ""
             if plan:

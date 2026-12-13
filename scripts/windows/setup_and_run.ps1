@@ -167,7 +167,7 @@ try {
     if ($SmokeTest) {
         $health = $http.GetStringAsync("$base/api/v1/health").GetAwaiter().GetResult() | ConvertFrom-Json
         $releaseChannel = $health.PSObject.Properties['releaseChannel']
-        if ($health.version -notmatch '^\d+\.\d+\.\d+$' -or ($releaseChannel -and $releaseChannel.Value -ne 'stable')) {
+        if ($health.version -cne '0.1' -or ($releaseChannel -and $releaseChannel.Value -ne 'stable')) {
             throw 'Smoke test did not start the stable ProofVault version.'
         }
         $html = $http.GetStringAsync("$base/").GetAwaiter().GetResult()

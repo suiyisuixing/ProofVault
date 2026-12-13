@@ -23,15 +23,19 @@ from zipfile import ZipFile
 from ds_store import DSStore
 
 PROJECT = Path(__file__).resolve().parents[1]
-VERSION = os.environ.get("PROOFVAULT_VERSION") or "1.2.3"
-TRIAL = VERSION == "0.1"
+VERSION = os.environ.get("PROOFVAULT_VERSION") or "0.1"
+CHANNEL = os.environ.get("PROOFVAULT_RELEASE_CHANNEL") or "stable"
+TRIAL = CHANNEL == "trial"
+assert CHANNEL == "stable" or (TRIAL and VERSION == "0.1")
 APP_ONLY = os.environ.get("PROOFVAULT_BUILD_APP_ONLY") == "1"
 DEFAULT_RELEASE = PROJECT / "release"
 if TRIAL:
     DEFAULT_RELEASE = DEFAULT_RELEASE / "本地试用版-0.1"
 RELEASE = Path(os.environ.get("PROOFVAULT_RELEASE_DIR") or DEFAULT_RELEASE).resolve()
 ASSETS = PROJECT / "assets"
-TEMPLATE_VERSION = plistlib.loads((PROJECT / "desktop/Info.plist").read_bytes())["CFBundleShortVersionString"]
+TEMPLATE_INFO = plistlib.loads((PROJECT / "desktop/Info.plist").read_bytes())
+TEMPLATE_VERSION = TEMPLATE_INFO["CFBundleShortVersionString"]
+BUILD_NUMBER = TEMPLATE_INFO["CFBundleVersion"]
 APP = "ProofVault.app"
 PKG = f"ProofVault-{VERSION}-Installer.pkg"
 DMG = f"ProofVault-{VERSION}-macOS-arm64.dmg"
@@ -90,7 +94,8 @@ def verify_build_record(app):
     assert re.fullmatch(r"bundle-[0-9a-f]{64}", build_id)
     assert build_id == info["ProofVaultBuildID"]
     assert data["version"] == info["CFBundleShortVersionString"] == VERSION
-    assert data["channel"] == info["ProofVaultReleaseChannel"]
+    assert data["channel"] == info["ProofVaultReleaseChannel"] == CHANNEL
+    assert info["CFBundleVersion"] == BUILD_NUMBER
     assert re.fullmatch(r"[0-9a-f]{64}", data["sourceSha256"])
     contents = app / "Contents"
     assets = sorted((app / WEB).rglob("*"))
@@ -447,7 +452,7 @@ def verify_installer(work):
     component = expanded / "ProofVault-component.pkg"
     info = ElementTree.parse(component / "PackageInfo").getroot()
     assert info.attrib["install-location"] == "/Applications"
-    assert info.attrib["version"] == VERSION
+    assert info.attrib["version"] == BUILD_NUMBER
     assert info.attrib.get("relocatable") == "false" and not info.findall("relocate/*")
     assert any(bundle.get("path") == f"./{APP}" for bundle in info.findall("bundle"))
     distribution = ElementTree.parse(expanded / "Distribution").getroot()
@@ -466,7 +471,7 @@ def verify_installer(work):
 def verify_embedded_app(app):
     verify_signature(app)
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-    assert info["CFBundleShortVersionString"] == info["CFBundleVersion"] == VERSION
+    assert info["CFBundleShortVersionString"] == VERSION and info["CFBundleVersion"] == BUILD_NUMBER
     for entry in (MAIN, ENGINE, UPDATER, Path("Contents/_CodeSignature/CodeResources")):
         assert (app / entry).read_bytes() == (RELEASE / APP / entry).read_bytes(), entry
 
@@ -505,7 +510,7 @@ def main():
     if TRIAL:
         info = plistlib.loads((RELEASE / APP / "Contents/Info.plist").read_bytes())
         assert info["CFBundleIdentifier"] == "com.yuwei.proofvault"
-        assert info["CFBundleShortVersionString"] == info["CFBundleVersion"] == VERSION
+        assert info["CFBundleShortVersionString"] == VERSION and info["CFBundleVersion"] == BUILD_NUMBER
         assert info["ProofVaultReleaseChannel"] == "trial"
     elif not APP_ONLY:
         subprocess.run(["/usr/bin/shasum", "-a", "256", "-c", "SHA256SUMS.txt"], cwd=RELEASE, check=True)

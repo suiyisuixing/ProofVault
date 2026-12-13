@@ -65,6 +65,7 @@ export function saveViewPreference(key: string, value: string): void {
   window.webkit?.messageHandlers?.saveViewPreference?.postMessage({ [key]: value });
 }
 
+export const DEFAULT_APP_VERSION = "0.1";
 export const DEFAULT_GITHUB_UPDATE_REPO = "suiyisuixing/ProofVault";
 
 export function resolveApiBase(): string {
@@ -138,7 +139,7 @@ export async function checkBackendHealth(): Promise<HealthStatus> {
       online: data.status === "ok",
       offline: data.offline === true,
       releaseChannel: data.releaseChannel === "trial" ? "trial" : "stable",
-      version: typeof data.version === "string" && data.version ? data.version : "1.2.3",
+      version: typeof data.version === "string" && data.version ? data.version : DEFAULT_APP_VERSION,
       buildId: typeof data.buildId === "string" && /^(source|bundle)-[0-9a-f]{64}$/.test(data.buildId) ? data.buildId : undefined,
       dbProjectsCount: data.dbProjectsCount ?? 0,
       activeSchedulesCount: data.activeSchedulesCount ?? 0,
@@ -149,7 +150,7 @@ export async function checkBackendHealth(): Promise<HealthStatus> {
     return {
       online: false,
       releaseChannel: "stable",
-      version: "1.2.3",
+      version: DEFAULT_APP_VERSION,
       dbProjectsCount: 0,
       activeSchedulesCount: 0,
       llmConfigured: false,
@@ -849,7 +850,7 @@ export async function refreshGithubLeaderboard(params: {
 // GitHub Releases Auto-Updater APIs
 // ============================================================================
 
-export function createDefaultUpdaterStatus(settings?: SystemSettingsView, currentVersion = "1.2.3"): UpdaterStatus {
+export function createDefaultUpdaterStatus(settings?: SystemSettingsView, currentVersion = DEFAULT_APP_VERSION): UpdaterStatus {
   const repo = settings ? settings.githubUpdateRepo : DEFAULT_GITHUB_UPDATE_REPO;
   const official = repo.toLowerCase() === DEFAULT_GITHUB_UPDATE_REPO.toLowerCase();
   const canSelfReplace = official && isNativeMacShell();
@@ -882,7 +883,7 @@ export function createDefaultUpdaterStatus(settings?: SystemSettingsView, curren
   };
 }
 
-function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "1.2.3"): UpdaterStatus {
+function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = DEFAULT_APP_VERSION): UpdaterStatus {
   const currentVersion = raw.currentVersion || fallbackVersion;
   const repo = typeof raw.repo === "string" ? raw.repo : "";
   const official = repo.toLowerCase() === DEFAULT_GITHUB_UPDATE_REPO.toLowerCase();
@@ -915,7 +916,7 @@ function normalizeUpdaterStatus(raw: Partial<UpdaterStatus>, fallbackVersion = "
   };
 }
 
-export async function fetchUpdaterStatus(fallbackVersion = "1.2.3"): Promise<UpdaterStatus | null> {
+export async function fetchUpdaterStatus(fallbackVersion = DEFAULT_APP_VERSION): Promise<UpdaterStatus | null> {
   try {
     const res = await sessionFetch(`${resolveApiBase()}/updater/status`);
     if (!res.ok) return null;
@@ -925,7 +926,7 @@ export async function fetchUpdaterStatus(fallbackVersion = "1.2.3"): Promise<Upd
   }
 }
 
-export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.2.3"): Promise<UpdaterStatus> {
+export async function checkGithubUpdate(repo?: string, fallbackVersion = DEFAULT_APP_VERSION): Promise<UpdaterStatus> {
   const body = repo !== undefined && repo.trim() ? { repo: repo.trim() } : {};
   const res = await sessionFetch(`${resolveApiBase()}/updater/check`, {
     method: "POST",
@@ -939,7 +940,7 @@ export async function checkGithubUpdate(repo?: string, fallbackVersion = "1.2.3"
   return normalizeUpdaterStatus(await res.json(), fallbackVersion);
 }
 
-export async function downloadGithubUpdate(fallbackVersion = "1.2.3"): Promise<UpdaterStatus> {
+export async function downloadGithubUpdate(fallbackVersion = DEFAULT_APP_VERSION): Promise<UpdaterStatus> {
   const res = await sessionFetch(`${resolveApiBase()}/updater/download`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

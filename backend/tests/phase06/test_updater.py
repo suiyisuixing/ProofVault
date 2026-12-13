@@ -76,8 +76,9 @@ class Chunks(httpx.SyncByteStream):
 
 
 class ReleaseServer:
-    def __init__(self, *, names=(PKG, DMG, MANIFEST), asset_api=False, repo=REPO):
+    def __init__(self, *, names=(PKG, DMG, MANIFEST), asset_api=False, repo=REPO, tag=TAG):
         self.repo = repo
+        self.tag = tag
         self.names = names
         self.asset_api = asset_api
         self.calls = []
@@ -90,12 +91,12 @@ class ReleaseServer:
         rows = []
         for name in self.names:
             row = {"name": name,
-                   "browser_download_url": f"https://github.com/{self.repo}/releases/download/{TAG}/{name}",
+                   "browser_download_url": f"https://github.com/{self.repo}/releases/download/{self.tag}/{name}",
                    "size": len(PAYLOAD) if name != MANIFEST else len(self.manifest)}
             if self.asset_api:
                 row["url"] = f"https://api.github.com/repos/{self.repo}/releases/assets/{ASSET_IDS[name]}"
             rows.append(row)
-        return {"tag_name": TAG, "assets": rows, "body": "Release changelog",
+        return {"tag_name": self.tag, "assets": rows, "body": "Release changelog",
                 "published_at": "2026-12-09T10:15:00Z"}
 
     def __call__(self, request):
@@ -212,10 +213,53 @@ def test_semver_precedence(left, right):
     assert parse_version("v1.0.1+new")[1] == parse_version("1.0.1+old")[1]
 
 
-@pytest.mark.parametrize("invalid", ["1.0", "v1.01.0", "1.3.0-rc.01", "v1.1.0/../asset", "1.1.0-"])
+@pytest.mark.parametrize("invalid", ["1.0", "v0.01", "0.1-rc", "v1.01.0", "1.3.0-rc.01", "v1.1.0/../asset", "1.1.0-"])
 def test_reject_non_semver(invalid):
     with pytest.raises(ValueError):
         parse_version(invalid)
+
+
+def test_stable_short_tag_and_asset_names(monkeypatch):
+    assert parse_version("v0.1") == parse_version("0.1") == ("0.1", parse_version("0.1.0")[1])
+    monkeypatch.delenv("PROOFVAULT_VERSION")
+    monkeypatch.delenv("PROOFVAULT_RELEASE_CHANNEL", raising=False)
+    monkeypatch.delenv("PROOFVAULT_APP_BUNDLE", raising=False)
+    package = "ProofVault-0.1-Installer.pkg"
+    network = ReleaseServer(names=(package, MANIFEST), tag="v0.1")
+    with TestClient(app_with(network)) as client:
+        health = client.get(f"{API}/health").json()
+        assert health["version"] == "0.1" and health.get("releaseChannel", "stable") == "stable"
+        check = client.post(f"{UPDATE}/check").json()
+        assert check["releaseTag"] == "v0.1" and check["state"] == "up_to_date"
+        assert check["currentVersion"] == check["latestVersion"] == "0.1"
+    monkeypatch.setenv("PROOFVAULT_VERSION", "0.1.0-rc.1")
+    with TestClient(app_with(network)) as client:
+        check = client.post(f"{UPDATE}/check").json()
+        assert check["state"] == "available" and check["assetName"] == package
+
+
+@pytest.mark.parametrize("version", ["1.0.0", "1.1.2", "1.2.3"])
+def test_renumbered_release_cannot_roll_back_to_legacy_assets(monkeypatch, version):
+    monkeypatch.setenv("PROOFVAULT_VERSION", "0.1")
+    network = ReleaseServer(names=(f"ProofVault-{version}-Installer.pkg", MANIFEST), tag=f"v{version}")
+    with TestClient(app_with(network)) as client:
+        prefs = {"autoUpdateCheck": True, "autoUpdateDownload": True}
+        assert client.put(f"{API}/settings", json=prefs).status_code == 200
+        check = client.app.state.updater.check(automatic=True)
+        assert not check.update_available and "历史版本" in check.message
+        assert not check.asset_name and not check.release_tag
+        assert client.post(f"{UPDATE}/download").status_code == 409
+        assert client.post(f"{UPDATE}/install").status_code == 409
+        assert all(call.url.path.endswith("/releases/latest") for call in network.calls)
+
+
+@pytest.mark.parametrize("version", ["0.1.1", "1.2.4"])
+def test_renumbered_release_accepts_future_updates(monkeypatch, version):
+    monkeypatch.setenv("PROOFVAULT_VERSION", "0.1")
+    package = f"ProofVault-{version}-Installer.pkg"
+    with TestClient(app_with(ReleaseServer(names=(package, MANIFEST), tag=f"v{version}"))) as client:
+        check = client.post(f"{UPDATE}/check").json()
+        assert check["state"] == "available" and check["assetName"] == package
 
 
 def test_local_trial_preserves_display_version_and_stored_preferences(tmp_path, monkeypatch):

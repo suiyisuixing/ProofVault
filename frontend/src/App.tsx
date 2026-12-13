@@ -14,6 +14,7 @@ import {
 } from "./types/intelligence";
 import { THEME_OPTIONS } from "./theme/themes";
 import {
+  DEFAULT_APP_VERSION,
   saveViewPreference,
   checkBackendHealth,
   CollectProgressUnavailableError,
@@ -151,7 +152,7 @@ export const App: React.FC = () => {
   // Settings & GitHub Auto-Updater
   const [modalTab, setModalTab] = useState<SettingsModalTab | null>(initial.settings);
   const [healthIsTrial, setHealthIsTrial] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.2.3");
+  const [appVersion, setAppVersion] = useState(DEFAULT_APP_VERSION);
   const [buildId, setBuildId] = useState<string>();
   const [schedules, setSchedules] = useState<ScheduleRule[]>([]);
   const [settings, setSettings] = useState<SystemSettingsView>(() => createDefaultSettings());

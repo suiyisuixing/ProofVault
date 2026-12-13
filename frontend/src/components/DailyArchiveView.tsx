@@ -33,7 +33,7 @@ export const DailyArchiveView: React.FC<Props> = ({
   const [includeAuditInExport, setIncludeAuditInExport] = useState<boolean>(true);
   const [loading, setLoading] = useState<boolean>(false);
 
-  // Derive fallback daily groups from current records if backend v1.1 endpoint hasn't run yet
+  // Derive fallback daily groups from current records if the archive endpoint has not run yet
   const fallbackArchives = useMemo<DailyArchiveSummary[]>(() => {
     const today = localCalendarDay();
     const byDate = new Map<string, IntelligenceRecord[]>();

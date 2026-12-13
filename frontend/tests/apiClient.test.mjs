@@ -188,6 +188,25 @@ test("a historical snapshot requires the archived digest even if a legacy server
   assert.equal((await fetchRawSnapshot(url, digest)).latestText, "original revision");
 });
 
+test("0.1 defaults to the stable channel, including offline and missing-version fallbacks", async t => {
+  const { checkBackendHealth, createDefaultUpdaterStatus, fetchUpdaterStatus, checkGithubUpdate, downloadGithubUpdate } =
+    await vite.ssrLoadModule("/src/services/apiClient.ts");
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json({ status: "ok" }));
+  const health = await checkBackendHealth();
+  assert.equal(health.version, "0.1");
+  assert.equal(health.releaseChannel, "stable");
+  for (const status of [createDefaultUpdaterStatus(), await fetchUpdaterStatus(), await checkGithubUpdate(), await downloadGithubUpdate()]) {
+    assert.equal(status.currentVersion, "0.1");
+    assert.equal(status.latestVersion, "0.1");
+    assert.equal(status.releaseChannel, "stable");
+  }
+  request.mock.mockImplementation(async () => new Response(null, { status: 503 }));
+  const offline = await checkBackendHealth();
+  assert.equal(offline.online, false);
+  assert.equal(offline.version, "0.1");
+  assert.equal(offline.releaseChannel, "stable");
+});
+
 test("trial status is explicit and older engines use the stable channel", async t => {
   const { checkBackendHealth, fetchUpdaterStatus } = await vite.ssrLoadModule("/src/services/apiClient.ts");
   const buildId = `bundle-${"a".repeat(64)}`;
@@ -220,6 +239,8 @@ test("trial settings preserve saved update preferences and do not offer a public
   assert.match(trial, /旧版未提供/);
   const buildId = `bundle-${"b".repeat(64)}`;
   const stable = renderToStaticMarkup(createElement(SettingsAndManualModal, { ...props, isTrial: false, buildId }));
+  assert.match(stable, /当前版本：v0\.1/);
+  assert.doesNotMatch(stable, /试用版/);
   assert.match(stable, /检查最新发版/);
   assert.match(stable, new RegExp(buildId));
   assert.match(stable, /一键拉取并更新/);

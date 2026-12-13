@@ -3,10 +3,11 @@ set -euo pipefail
 
 repo="suiyisuixing/ProofVault"
 version="${1:-}"
-if [[ $# -ne 1 || ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-    printf '%s\n' "Usage: $0 1.0.1" >&2
+if [[ $# -ne 1 || "$version" != "0.1" && ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+    printf '%s\n' "Usage: $0 0.1" >&2
     exit 2
 fi
+export PROOFVAULT_RELEASE_CHANNEL=stable
 tag="v$version"
 project="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project"
@@ -53,14 +54,15 @@ if [[ -z "$remote_tag" ]]; then
 fi
 installers=("release/ProofVault-${version}-macOS-arm64.dmg" "release/ProofVault-${version}-Installer.pkg")
 manifest=release/SHA256SUMS.txt
+build_info=release/BUILD_INFO.json
 if draft="$("$gh_cli" release view "$tag" --repo "$repo" --json isDraft --jq .isDraft 2>/dev/null)"; then
     "$gh_cli" release upload "$tag" "${installers[@]}" --repo "$repo" --clobber
-    "$gh_cli" release upload "$tag" "$manifest" --repo "$repo" --clobber
+    "$gh_cli" release upload "$tag" "$manifest" "$build_info" --repo "$repo" --clobber
     if [[ "$draft" == true ]]; then
         "$gh_cli" release edit "$tag" --repo "$repo" --draft=false --latest
     fi
 else
-    "$gh_cli" release create "$tag" "${installers[@]}" "$manifest" --repo "$repo" \
-        --verify-tag --latest --title "ProofVault $version" --generate-notes
+    "$gh_cli" release create "$tag" "${installers[@]}" "$manifest" "$build_info" --repo "$repo" \
+        --verify-tag --latest --title "ProofVault $tag 正式版" --generate-notes
 fi
 "$gh_cli" release view "$tag" --repo "$repo" --json tagName,url,isDraft,assets

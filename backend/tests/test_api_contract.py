@@ -33,7 +33,7 @@ def test_health_cors_database_pragmas(client, repository, data_dir):
     health = client.get(f"{API}/health").json()
     assert re.fullmatch(r"source-[0-9a-f]{64}|bundle-[0-9a-f]{64}", health.pop("buildId"))
     assert health == {
-        "status": "ok", "version": "1.2.3", "dbProjectsCount": 0,
+        "status": "ok", "version": "0.1", "dbProjectsCount": 0,
         "activeSchedulesCount": 0, "llmConfigured": False, "githubTokenConfigured": False,
     }
     headers = {

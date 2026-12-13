@@ -100,12 +100,9 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
-        if Bundle.main.object(forInfoDictionaryKey: "ProofVaultReleaseChannel") as? String == "trial",
-           let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-            window.title = "ProofVault \(version) 试用版"
-        } else {
-            window.title = "ProofVault"
-        }
+        let trial = Bundle.main.object(forInfoDictionaryKey: "ProofVaultReleaseChannel") as? String == "trial"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1"
+        window.title = "ProofVault \(version)" + (trial ? " 试用版" : "")
         window.minSize = NSSize(width: 980, height: 640)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -273,7 +270,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
 
     private func waitForHealth(port: UInt16, launchID: String, child: Process) async throws {
         let url = URL(string: "http://\(loopbackHost):\(port)/api/v1/health")!
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.3"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1"
         let buildID = Bundle.main.object(forInfoDictionaryKey: "ProofVaultBuildID") as? String
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 0.5

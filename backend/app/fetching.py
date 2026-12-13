@@ -14,6 +14,7 @@ from urllib.parse import SplitResult, urljoin
 import httpx
 
 from app.config import Settings
+from app.version import DEFAULT_VERSION
 from app.provenance_gate import HOST_LABEL, LOCAL_SUFFIXES, ProvenanceError, iso_utc, validate_source_url
 
 MAX_BYTES = 8 * 1024 * 1024
@@ -24,7 +25,7 @@ BINARY_ATTACHMENT_TYPES = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
-USER_AGENT = "ProofVault/1.0 (public evidence archive)"
+USER_AGENT = f"ProofVault/{DEFAULT_VERSION} (public evidence archive)"
 FAKE_IP_BLOCK = ipaddress.ip_network("198.18.0.0/15")
 NON_PUBLIC_SUFFIXES = LOCAL_SUFFIXES + (
     ".localdomain", ".internal", ".intranet", ".lan", ".home", ".home.arpa", ".corp", ".onion",
