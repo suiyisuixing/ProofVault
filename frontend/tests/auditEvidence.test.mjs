@@ -40,7 +40,7 @@ test("the audit drawer is mounted on demand and highlights the linked claim exce
     ],
   });
   assert.match(body, /<dialog[^>]*aria-modal="true"/);
-  assert.match(body, /审计与溯源铁证/);
+  assert.match(body, /证据核对/);
   assert.match(body, /data-audit-focus="true"/);
   assert.match(body, /<mark>记录包含项目提交<\/mark>/);
   assert.match(body, /pv-audit-verified">匹配/);
@@ -59,6 +59,14 @@ test("audit credentials carry precise date, anchor and only the short default fi
   assert.match(body, /复制 SHA-256/);
   assert.match(body, /查看本地快照/);
   assert.doesNotMatch(body, new RegExp(sha256));
+});
+
+test("award source positions use one-based record numbers and preserve unknown anchors", () => {
+  const body = markup({ title: "获奖作品", evidence: [
+    { ...source, anchor: "award=1" }, { ...source, anchor: "award=0" },
+  ] });
+  assert.match(body, /第 1 条获奖记录/);
+  assert.match(body, /award=0/);
 });
 
 test("the drawer reads snapshot bytes through local exact-digest preview while the source is offline", async t => {

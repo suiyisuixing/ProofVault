@@ -84,7 +84,9 @@ export function anchorLabel(value: string): string {
   const row = parts.get("row");
   const sheet = parts.get("sheet");
   const table = parts.get("table");
+  const award = parts.get("award");
   return [
+    award && /^[1-9][0-9]*$/.test(award) && "第 " + award + " 条获奖记录",
     page && /^(?:[1-9][0-9]*)$/.test(page) && "第 " + page + " 页",
     sheet && sheet + " 工作表",
     table && /^(?:[1-9][0-9]*)$/.test(table) && "表 " + table,

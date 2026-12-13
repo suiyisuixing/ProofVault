@@ -170,6 +170,7 @@ function SourceActions({ source, onRead }: { source: AuditEvidence; onRead?: () 
   const digest = source.sha256 && digestPattern.test(source.sha256) ? source.sha256 : undefined;
 
   return <div className="pv-audit-actions">
+    {onRead && (digest || source.allowLatest) && <button type="button" className="pv-audit-read" onClick={onRead}>查看本地快照</button>}
     {digest && <>
       <code title="SHA-256 短指纹">{digest.slice(0, 12)}…</code>
       <button type="button" onClick={() => void copyDigest(digest).then(
@@ -177,7 +178,6 @@ function SourceActions({ source, onRead }: { source: AuditEvidence; onRead?: () 
         () => setFeedback(digest),
       )}>复制 SHA-256</button>
     </>}
-    {onRead && (digest || source.allowLatest) && <button type="button" onClick={onRead}>查看本地快照</button>}
     {digest && !source.allowLatest && <button type="button" disabled={saving} onClick={async () => {
       setSaving(true);
       setFeedback("");
@@ -241,12 +241,12 @@ function SourcesPanel({ sources, selected, onRead }: {
         </div>
         {source.quote && <blockquote><mark>{source.quote}</mark></blockquote>}
         <dl className="pv-audit-metadata">
+          {source.anchor && <div><dt>原文位置</dt><dd>{anchorLabel(source.anchor)}</dd></div>}
           {url && <div><dt>{endpointSource(source) ? "API 端点" : "来源地址"}</dt>
             <dd><a href={url} target="_blank" rel="noopener noreferrer">{source.url}<IconExternal /></a></dd>
           </div>}
-          {source.anchor && <div><dt>证据锚点</dt><dd>{anchorLabel(source.anchor)}</dd></div>}
+          {source.fetchedAt && <div><dt>采集时间</dt><dd>{auditableInstant(source.fetchedAt)}</dd></div>}
           {source.httpStatus !== undefined && source.httpStatus > 0 && <div><dt>采集状态</dt><dd>HTTP {source.httpStatus}</dd></div>}
-          {source.fetchedAt && <div><dt>抓取时间</dt><dd>{auditableInstant(source.fetchedAt)}</dd></div>}
         </dl>
         <SourceActions key={source.sha256 ?? source.url} source={source} onRead={() => onRead(index)} />
       </li>;
@@ -369,6 +369,7 @@ function DiffPanel({ change }: { change?: WorkspaceChange }) {
 
 function OpenDrawer({ request, onClose }: { request: AuditDrawerRequest; onClose: () => void }) {
   const drawer = useRef<HTMLDialogElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const id = useId();
   const sources = request.evidence ?? [];
   const claims = request.claims ?? [];
@@ -390,12 +391,17 @@ function OpenDrawer({ request, onClose }: { request: AuditDrawerRequest; onClose
   }, []);
 
   useEffect(() => {
-    const target = drawer.current?.querySelector<HTMLElement>("[data-audit-focus]");
+    const panel = content.current;
+    if (!panel) return;
+    const target = panel.querySelector<HTMLElement>("[data-audit-focus]");
     if (target) {
       target.scrollIntoView({ block: "nearest" });
       if (document.activeElement?.getAttribute("role") !== "tab") target.focus({ preventScroll: true });
+    } else {
+      panel.scrollTop = 0;
+      document.getElementById(`${id}-${tab}`)?.focus();
     }
-  }, [highlighted, request.focusClaim, tab]);
+  }, [highlighted, request.focusClaim, tab, id]);
 
   function selectTab(event: KeyboardEvent<HTMLButtonElement>) {
     const index = available.findIndex(([key]) => key === tab);
@@ -418,21 +424,24 @@ function OpenDrawer({ request, onClose }: { request: AuditDrawerRequest; onClose
     setTab("snapshot");
   }
 
-  return <dialog ref={drawer} className="pv-audit-drawer" aria-labelledby={id + "-title"} aria-modal="true"
+  return <dialog ref={drawer} className="pv-audit-drawer" aria-labelledby={id + "-title"} aria-describedby={id + "-subject"} aria-modal="true"
     onCancel={event => { event.preventDefault(); onClose(); }}
     onClick={event => {
       if (event.target === event.currentTarget && event.clientX < event.currentTarget.getBoundingClientRect().left) onClose();
     }}>
     <header className="pv-audit-header">
       <span className="pv-audit-emblem" aria-hidden="true"><IconShield /></span>
-      <div><p className="pv-audit-muted">{request.title}</p><h2 id={id + "-title"}>审计与溯源铁证</h2></div>
-      <button type="button" className="pv-audit-close" autoFocus aria-label="关闭审计抽屉" onClick={onClose}><IconClose /></button>
+      <div>
+        <h2 id={id + "-title"}>证据核对</h2>
+        <p id={id + "-subject"} className="pv-audit-muted" title={request.title}>{request.title}</p>
+      </div>
+      <button type="button" className="pv-audit-close" aria-label="关闭证据核对" title="关闭（Esc）" onClick={onClose}><IconClose /></button>
     </header>
-    <div className="pv-audit-tabs" role="tablist" aria-label="审计内容">
+    <div className="pv-audit-tabs" role="tablist" aria-label="证据内容">
       {available.map(([key, label]) => <button type="button" role="tab" aria-selected={tab === key} tabIndex={tab === key ? 0 : -1}
         key={key} id={`${id}-${key}`} aria-controls={id + "-panel"} onClick={() => setTab(key)} onKeyDown={selectTab}>{label}</button>)}
     </div>
-    <div id={id + "-panel"} role="tabpanel" aria-labelledby={`${id}-${tab}`} className="pv-audit-content">
+    <div ref={content} id={id + "-panel"} role="tabpanel" tabIndex={0} aria-labelledby={`${id}-${tab}`} className="pv-audit-content">
       {tab === "claims" && <ClaimsPanel claims={claims} sources={sources} focus={request.focusClaim} onSource={viewSource} />}
       {tab === "sources" && <SourcesPanel sources={sources} selected={selected} onRead={viewSnapshot} />}
       {tab === "snapshot" && <SnapshotReader sources={sources} selected={selected >= 0 ? selected : firstReadable} onSelect={setSelected} />}

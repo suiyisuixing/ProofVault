@@ -65,7 +65,11 @@ private struct HealthResponse: Decodable {
 }
 
 @MainActor
-final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class ProofVaultDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    private enum WebCommand: String {
+        case settings, search, sidebar, refresh
+    }
+
     private let dataDirectory = applicationDataDirectory()
     private let viewPreferenceKeys = ["pv_theme", "pv_layout_v2", "pv_layout_v3", "pv_sidebar_width", "pv_sidebar_right", "pv_module_layout_v1"]
     private var viewPreferencesURL: URL { dataDirectory.appendingPathComponent("ui-preferences.json") }
@@ -85,6 +89,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
     private var revealTask: Task<Void, Never>?
     private var startDeadline: TimeInterval = 0
     private var revealed = false
+    private var startupFailed = false
     private var isTerminating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -106,6 +111,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         window.minSize = NSSize(width: 980, height: 640)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.collectionBehavior.insert(.fullScreenPrimary)
         window.isReleasedWhenClosed = false
         window.contentView = container
 
@@ -129,6 +135,9 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
             stack.centerYAnchor.constraint(equalTo: splash.centerYAnchor)
         ])
         window.center()
+        if ProcessInfo.processInfo.environment["PROOFVAULT_OFFLINE"] != "1" {
+            window.setFrameAutosaveName("ProofVaultMain")
+        }
         window.makeKeyAndOrderFront(nil)
         if #available(macOS 14.0, *) {
             NSApp.activate()
@@ -148,16 +157,35 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
 
     private func buildMenus() {
         let bar = NSMenu()
+        func addCommand(_ command: WebCommand, to menu: NSMenu, title: String, key: String,
+                        modifiers: NSEvent.ModifierFlags = .command) {
+            let item = menu.addItem(withTitle: title, action: #selector(runCommand(_:)), keyEquivalent: key)
+            item.keyEquivalentModifierMask = modifiers
+            item.representedObject = command
+            item.target = self
+        }
         let app = NSMenu(title: "ProofVault")
         let appItem = NSMenuItem()
         appItem.submenu = app
         bar.addItem(appItem)
         app.addItem(withTitle: "关于 ProofVault", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        let reload = app.addItem(withTitle: "刷新界面", action: #selector(reloadPage), keyEquivalent: "r")
-        reload.target = self
+        addCommand(.settings, to: app, title: "设置…", key: ",")
+        app.addItem(.separator())
+        let services = NSMenu(title: "服务")
+        app.addItem(withTitle: "服务", action: nil, keyEquivalent: "").submenu = services
+        NSApp.servicesMenu = services
+        app.addItem(.separator())
+        app.addItem(withTitle: "隐藏 ProofVault", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = app.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.option, .command]
+        app.addItem(withTitle: "全部显示", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "退出 ProofVault", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        let file = NSMenu(title: "文件")
+        bar.addItem(withTitle: "文件", action: nil, keyEquivalent: "").submenu = file
+        file.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
 
         let edit = NSMenu(title: "编辑")
         let editItem = NSMenuItem(title: "编辑", action: nil, keyEquivalent: "")
@@ -172,21 +200,104 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         ] {
             edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: shortcut)
         }
+        edit.addItem(.separator())
+        addCommand(.search, to: edit, title: "聚焦搜索框", key: "f", modifiers: [.option, .command])
+
+        let view = NSMenu(title: "显示")
+        bar.addItem(withTitle: "显示", action: nil, keyEquivalent: "").submenu = view
+        addCommand(.sidebar, to: view, title: "显示或隐藏归档侧栏", key: "s", modifiers: [.control, .command])
+        addCommand(.refresh, to: view, title: "刷新归档", key: "r")
+        view.addItem(withTitle: "重新载入整个界面…", action: #selector(reloadPage), keyEquivalent: "").target = self
+        view.addItem(.separator())
+        let fullScreen = view.addItem(withTitle: "进入全屏幕", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullScreen.keyEquivalentModifierMask = [.control, .command]
 
         let windows = NSMenu(title: "窗口")
         let windowItem = NSMenuItem(title: "窗口", action: nil, keyEquivalent: "")
         windowItem.submenu = windows
         bar.addItem(windowItem)
         windows.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windows.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windows.addItem(withTitle: "缩放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windows.addItem(.separator())
         let showWindow = windows.addItem(withTitle: "显示 ProofVault", action: #selector(showMainWindow), keyEquivalent: "")
         showWindow.target = self
         NSApp.windowsMenu = windows
         NSApp.mainMenu = bar
     }
 
+    private var readyPage: WKWebView? {
+        guard revealed, !isTerminating, engine?.isRunning == true, window.attachedSheet == nil, let webView,
+              !webView.isLoading, let url = webView.url, sameOrigin(url) else { return nil }
+        return webView
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if let command = menuItem.representedObject as? WebCommand {
+            return readyPage != nil && (command == .settings || window.isKeyWindow)
+        }
+        if menuItem.action == #selector(reloadPage) {
+            return !isTerminating && window?.isKeyWindow == true && window.attachedSheet == nil && (startupFailed || readyPage != nil)
+        }
+        return true
+    }
+
+    @objc private func runCommand(_ sender: NSMenuItem) {
+        guard let command = sender.representedObject as? WebCommand, let page = readyPage else { return }
+        if command == .settings { showMainWindow() }
+        guard window.isKeyWindow else { return }
+        page.evaluateJavaScript("""
+            if (!document.querySelector('dialog[open]')) {
+                window.dispatchEvent(new CustomEvent('proofvault:command', {detail: '\(command.rawValue)'}));
+            }
+            """, completionHandler: nil)
+    }
+
     @objc private func reloadPage() {
-        webView?.reloadFromOrigin()
+        guard !isTerminating, window.isKeyWindow, window.attachedSheet == nil else { return }
+        if startupFailed {
+            confirmReload()
+        } else if let page = readyPage {
+            page.evaluateJavaScript("!document.querySelector('dialog[open]')") { [weak self] allowed, _ in
+                guard let self, allowed as? Bool == true, self.window.isKeyWindow, self.readyPage === page else { return }
+                self.confirmReload()
+            }
+        }
+    }
+
+    private func confirmReload() {
+        let alert = NSAlert()
+        alert.messageText = "重新载入整个界面？"
+        alert.informativeText = "未保存的笔记、名单和设置将丢失。已保存的归档不受影响。"
+        let reload = alert.addButton(withTitle: "重新载入")
+        reload.hasDestructiveAction = true
+        reload.keyEquivalent = ""
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn, !self.isTerminating else { return }
+            self.restartInterface()
+        }
+    }
+
+    private func restartInterface() {
+        startupFailed = false
+        revealed = false
+        revealTask?.cancel()
+        revealTask = nil
+        startDeadline = ProcessInfo.processInfo.systemUptime + 15
+        loadingLabel.stringValue = "正在重新连接 ProofVault…"
+        splash.isHidden = false
+        spinner.startAnimation(nil)
+        if let webView, let port, engine?.isRunning == true {
+            requestEntryPage(webView, port: port)
+        } else {
+            if let engine, engine.isRunning { engine.terminate() }
+            webView?.navigationDelegate = nil
+            webView?.uiDelegate = nil
+            webView?.removeFromSuperview()
+            webView = nil
+            port = nil
+            launchTask = Task { [weak self] in await self?.launchEngine() }
+        }
     }
 
     private func launchEngine() async {
@@ -362,9 +473,13 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
             """,
             injectionTime: .atDocumentStart, forMainFrameOnly: true
         ))
+        requestEntryPage(view, port: port)
+    }
+
+    private func requestEntryPage(_ view: WKWebView, port: UInt16) {
         // Prior trial builds used this same URL and may have cached an older entry page.
-        let request = URLRequest(url: URL(string: "\(origin)/?desktop=1")!, cachePolicy: .reloadIgnoringLocalCacheData)
-        view.load(request)
+        let url = URL(string: "http://\(loopbackHost):\(port)/?desktop=1")!
+        view.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -377,7 +492,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
             }
             return
         }
-        guard !revealed, revealTask == nil else { return }
+        guard !revealed, revealTask == nil, !startupFailed else { return }
         revealTask = Task { [weak self] in
             guard let self else { return }
             let ready = "window.__PROOFVAULT_APP_READY__ === true"
@@ -527,6 +642,8 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
     }
 
     private func showFailure(_ error: Error) {
+        startupFailed = true
+        revealed = false
         spinner.stopAnimation(nil)
         splash.isHidden = false
         loadingLabel.stringValue = "ProofVault 内置引擎未就绪"
@@ -534,7 +651,7 @@ final class ProofVaultDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         let alert = NSAlert()
         alert.alertStyle = .critical
         alert.messageText = "ProofVault 无法连接本地引擎"
-        alert.informativeText = "\(error.localizedDescription)\n\n日志位置\n\(logURL.path)"
+        alert.informativeText = "\(error.localizedDescription)\n\n可从“显示”菜单选择“重新载入整个界面…”重试。\n\n日志位置\n\(logURL.path)"
         alert.addButton(withTitle: "确定")
         alert.beginSheetModal(for: window)
     }

@@ -353,6 +353,13 @@ test("daily previews keep short items intact and never rewrite the export source
   const short = Object.freeze(["优先核验项目归属。", "来源已存档。"]);
   assert.equal(readingPreview(short), short);
   assert.deepEqual(readingPreview([]), []);
+  const facts = "版本日期为 2026-12-10。";
+  const excerpt = "正文中的原文片段。".repeat(30);
+  const summary = readingPreview(Object.freeze([facts, excerpt]));
+  assert.equal(summary[0], facts);
+  assert.ok(summary[1].startsWith("正文中的原文片段。"));
+  assert.ok(summary.join(" ").length <= 146);
+  assert.deepEqual(readingPreview(["短句", "原文", excerpt]), ["短句", "原文"]);
   const lead = "已核实时间和项目来源。".repeat(6);
   const paragraphs = Object.freeze([lead, "长原文".repeat(150)]);
   assert.deepEqual(readingPreview(paragraphs), [lead]);

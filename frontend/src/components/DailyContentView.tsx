@@ -11,6 +11,7 @@ import {
 } from "../types/intelligence";
 import {
   exportRecordsFile,
+  isNativeMacShell,
   localCalendarDay,
   fetchDailyArchiveDetail,
   fetchDailyArchives,
@@ -29,8 +30,10 @@ import {
   IconExternal,
   IconGlobe,
   IconGithub,
+  IconRadar,
   IconRefresh,
   IconSettings,
+  IconSidebar,
   IconShield
 } from "./Icons";
 import { DAILY_SECTIONS, filterDailyItems, matchesReading, readingPreview, READING_REGIONS } from "../dailyReading";
@@ -314,6 +317,7 @@ export const DailyContentView: React.FC<Props> = ({
       : "保持原语言";
 
   const scopeHint = `下次生成：${scopeLabel} · ${langLabel}`;
+  const native = isNativeMacShell();
   const today = localCalendarDay();
   const isLatest = activeDate === archives[0]?.date;
   const waiting = booting || loading || (backendOnline && activeDate && !current && !readError);
@@ -330,32 +334,23 @@ export const DailyContentView: React.FC<Props> = ({
     <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden bg-[var(--pv-bg)]">
       {/* Left Collapsible Date Rail */}
       {showDateRail && hasHistory ? (
-        <aside className="w-full md:w-48 max-h-[45%] md:max-h-none shrink-0 bg-[var(--pv-bg-elevated)] border-b md:border-b-0 md:border-r border-[var(--pv-border)] flex flex-col overflow-hidden">
-          <div className="px-3.5 py-2.5 border-b border-[var(--pv-border)] flex items-center justify-between text-xs">
-            <span className="font-bold text-[var(--pv-text)] inline-flex items-center gap-1.5">
+        <aside id="daily-dates" aria-label="历史归档" className="daily-dates w-full md:w-48 max-h-[45%] md:max-h-none shrink-0 bg-[var(--pv-bg-elevated)] border-b md:border-b-0 md:border-r border-[var(--pv-border)] flex flex-col overflow-hidden">
+          <div className="daily-dates-heading">
+            <span className="font-semibold inline-flex items-center gap-1.5">
               <IconCalendar className="w-3.5 h-3.5" />
               全部归档
             </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  if (!batchExportMode && !checkedDates.length && activeDate) setCheckedDates([activeDate]);
-                  setBatchExportMode(v => !v);
-                }}
-                className="text-[var(--pv-link)] font-medium hover:underline"
-              >
-                {batchExportMode ? "完成" : "多日导出"}
-              </button>
-              <button
-                type="button"
-                onClick={() => onShowArchive(false)}
-                className="text-[var(--pv-text-muted)] hover:text-[var(--pv-text)]"
-                title="收起左侧日期列表，专注阅读"
-              >
-                收起
-              </button>
-            </div>
+            <button
+              type="button"
+              aria-pressed={batchExportMode}
+              onClick={() => {
+                if (!batchExportMode && !checkedDates.length && activeDate) setCheckedDates([activeDate]);
+                setBatchExportMode(v => !v);
+              }}
+              className="text-[var(--pv-link)] font-medium hover:underline"
+            >
+              {batchExportMode ? "完成" : "多日导出"}
+            </button>
           </div>
 
           {batchExportMode ? (
@@ -395,7 +390,16 @@ export const DailyContentView: React.FC<Props> = ({
             </div>
           ) : null}
 
-          <div className="flex-1 overflow-y-auto divide-y divide-[var(--pv-border)]">
+          <div className="daily-date-list flex-1 overflow-y-auto" onKeyDown={event => {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            const rows = Array.from(event.currentTarget.querySelectorAll("button"));
+            const i = rows.indexOf(event.target as HTMLButtonElement);
+            if (i < 0) return;
+            const next = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: rows.length - 1 };
+            if (!Object.hasOwn(next, event.key)) return;
+            event.preventDefault();
+            rows[next[event.key as keyof typeof next]]?.focus();
+          }}>
             {loading ? (
               <div className="p-5 text-xs text-[var(--pv-text-muted)]">正在读取每日文档…</div>
             ) : archives.length === 0 ? (
@@ -407,12 +411,7 @@ export const DailyContentView: React.FC<Props> = ({
                 const selected = item.date === activeDate;
                 const checked = checkedDates.includes(item.date);
                 return (
-                  <div
-                    key={item.date}
-                    className={`px-3.5 transition-colors flex items-center gap-2 text-xs ${
-                      selected ? "bg-[var(--pv-surface-selected)]" : "hover:bg-[var(--pv-surface-subtle)]"
-                    }`}
-                  >
+                  <div key={item.date} className="daily-date-item" data-selected={selected}>
                     {batchExportMode ? (
                         <input
                           type="checkbox"
@@ -428,20 +427,16 @@ export const DailyContentView: React.FC<Props> = ({
                           onClick={e => e.stopPropagation()}
                         />
                       ) : null}
-                    <button type="button" aria-pressed={selected} onClick={() => {
-                      if (!selected) onReadingDate(item.date);
-                      if (narrow && !batchExportMode) onShowArchive(false);
-                    }}
-                      className="flex flex-1 py-3 text-left items-center justify-between min-w-0 gap-1">
-                      <span className="min-w-0">
-                        <span className="font-bold mono tabular text-[var(--pv-text)]">{item.date}</span>
-                        <span className="block text-[var(--pv-text-muted)] truncate mt-0.5">
-                          国内 {item.cnCount} · 海外 {item.globalCount}
-                        </span>
-                      </span>
-                    <span className="px-2 py-0.5 rounded-full bg-[var(--pv-surface)] border border-[var(--pv-border)] mono tabular text-[var(--pv-text-secondary)] shrink-0">
-                      {item.projectCount} 条
-                    </span>
+                    <button type="button" aria-pressed={selected} className="tabular"
+                      title={`${item.date} · 国内 ${item.cnCount} · 海外 ${item.globalCount}`}
+                      aria-label={`${item.date === today ? "今天 " : ""}${item.date}，${item.projectCount} 条，国内 ${item.cnCount}，海外 ${item.globalCount}`}
+                      onClick={() => {
+                        if (!selected) onReadingDate(item.date);
+                        if (narrow && !batchExportMode) onShowArchive(false);
+                      }}>
+                      {selected && <IconCheck />}
+                      <time dateTime={item.date}>{item.date === today ? "今天" : item.date}</time>
+                      <span>{item.projectCount} 条</span>
                     </button>
                   </div>
                 );
@@ -460,10 +455,13 @@ export const DailyContentView: React.FC<Props> = ({
             <header className="daily-heading">
               <div>
                 <div className="flex items-center gap-2">
-                  {!showDateRail && hasHistory && (
-                    <button type="button" title="查看历史日期和多日导出" aria-label="历史日期"
-                      onClick={() => onShowArchive(true)} className="daily-date">
-                      <IconCalendar /> <IconChevronDown />
+                  {hasHistory && (
+                    <button type="button" data-pv-command="sidebar" aria-expanded={showDateRail}
+                      aria-controls={showDateRail ? "daily-dates" : undefined}
+                      title={(showDateRail ? "隐藏归档侧栏" : "查看历史日期和多日导出") + (native ? " (⌃⌘S)" : "")}
+                      aria-label={showDateRail ? "隐藏归档侧栏" : "历史日期"}
+                      onClick={() => onShowArchive(!showDateRail)} className="daily-date">
+                      <IconSidebar className="w-[1.125rem] h-[1.125rem]" />
                     </button>
                   )}
                   <h2 className="text-lg sm:text-xl font-bold tracking-tight">
@@ -478,7 +476,7 @@ export const DailyContentView: React.FC<Props> = ({
                     {!isLatest && <button type="button" onClick={() => onReadingDate("")}>回到最新</button>}
                   </>}
                   {backendOnline && !waiting && !readError && <button type="button" aria-label="刷新归档"
-                    title="重新读取本地归档，不联网采集" onClick={() => setRetry(n => n + 1)}><IconRefresh /></button>}
+                    data-pv-command="refresh" title={"重新读取本地归档，不联网采集" + (native ? " (⌘R)" : "")} onClick={() => setRetry(n => n + 1)}><IconRefresh /></button>}
                   {filtering && <button type="button" onClick={() => resetFilters()}>清除筛选</button>}
                 </div>
               </div>
@@ -487,16 +485,14 @@ export const DailyContentView: React.FC<Props> = ({
                   title="把当前显示的线索保存为 Markdown" className="executive-button">
                   <IconDownload /> {saving ? "正在保存…" : "保存 .md"}
                 </button>
-                <div className="daily-update">
-                  <button type="button" disabled={!canCollect} onClick={() => onRequestSectionUpdate(sectionFilter)}
-                    className="executive-button is-primary" title={scopeHint}>
-                    <IconRefresh /> {collecting ? "采集中…" : updateButtonLabel}
-                  </button>
-                  <button type="button" onClick={onOpenGenerationSettings} aria-label="采集设置"
-                    title={`采集设置 · ${scopeHint}`} className="executive-button is-primary">
-                    <IconSettings />
-                  </button>
-                </div>
+                <button type="button" onClick={onOpenGenerationSettings} aria-label="采集设置"
+                  title={`采集设置 · ${scopeHint}`} className="executive-button daily-options">
+                  <IconSettings /><span>采集设置</span>
+                </button>
+                <button type="button" disabled={!canCollect} onClick={() => onRequestSectionUpdate(sectionFilter)}
+                  className="executive-button is-primary" title={scopeHint}>
+                  <IconRefresh /> {collecting ? "采集中…" : updateButtonLabel}
+                </button>
               </div>
             </header>
             <div className="daily-filters">
@@ -549,15 +545,16 @@ export const DailyContentView: React.FC<Props> = ({
             </div>
           )}
           {firstVisit ? (
-            <section aria-labelledby="daily-start" className="executive-card space-y-5 max-w-3xl mx-auto sm:mt-8">
+            <section aria-labelledby="daily-start" className="daily-start">
               <div className="space-y-2">
-                <h3 id="daily-start" className="text-lg font-semibold">开始今天的线索发现</h3>
+                <IconRadar className="w-12 h-12 mx-auto mb-5 text-[var(--pv-link)]" />
+                <h2 id="daily-start" className="text-xl sm:text-2xl font-semibold tracking-tight">开始今天的线索发现</h2>
                 <p className="text-sm text-[var(--pv-text-secondary)]">
-                  {localOnly ? "联网后可采集新线索。现在可以先阅读本地范例，了解如何核对公开证据。" :
-                    "采集论文、获奖作品和开源项目，按日期保存原文和快照。"}
+                  {localOnly ? "联网后可采集新线索。你可以先打开本地范例，查看原文和快照。" :
+                    "浏览论文、获奖作品和开源项目。采集后按日期归档，随时回查来源。"}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-col items-center gap-3">
                 <button type="button" className="executive-button is-primary"
                   disabled={!canCollect || settings.enabledSections.length === 0}
                   onClick={() => { resetFilters(); onRequestSectionUpdate("all"); }}>
@@ -568,18 +565,18 @@ export const DailyContentView: React.FC<Props> = ({
                   <IconGlobe /> 采集设置 · {scopeLabel} · {langLabel}
                 </button>
               </div>
-              <div className="grid gap-5 border-t border-[var(--pv-border)] pt-5 sm:grid-cols-2">
+              <div className="grid gap-5 border-t border-[var(--pv-border)] pt-6 sm:grid-cols-2">
                 <div className="space-y-2">
                   <button type="button" className="executive-button" onClick={onOpenExample}>
                     <IconBook /> 查看 Project Blackbox 真实范例
                   </button>
-                  <p className="text-sm text-[var(--pv-text-secondary)]">从历史快照核对获奖记录、仓库归属和赛后提交。</p>
+                  <p className="text-sm text-[var(--pv-text-secondary)]">核对获奖记录、仓库归属和赛后提交。</p>
                 </div>
                 <div className="space-y-2">
                   <button type="button" className="executive-button" onClick={onImportList}>
                     <IconAward /> 导入获奖名单
                   </button>
-                  <p className="text-sm text-[var(--pv-text-secondary)]">粘贴名单，或导入 Excel、CSV 和带文本的 PDF 批量核验。</p>
+                  <p className="text-sm text-[var(--pv-text-secondary)]">粘贴名单，或导入 Excel、CSV 和文本型 PDF。</p>
                 </div>
               </div>
             </section>

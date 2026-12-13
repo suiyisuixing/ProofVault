@@ -15,7 +15,7 @@ export type ViewLayout =
   | "folio"
   | "audit";
 
-export type ThemeId = "obsidian-cobalt" | "daylight-archival" | "abyssal-emerald" | "nordic-cobalt";
+export type ThemeId = "system" | "obsidian-cobalt" | "daylight-archival" | "abyssal-emerald" | "nordic-cobalt";
 
 export type AiProviderMode =
   | "deepseek_primary"

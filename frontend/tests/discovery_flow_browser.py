@@ -206,6 +206,59 @@ def browser_flow(base: str, evidence: Path | None, executable: Path | None, args
         nav.get_by_role("button", name="线索发现流", exact=True).click()
         expect(daily_heading).to_be_visible()
         expect(cards.first).to_contain_text(TOOL)
+        # Only the desktop host sends these events. Use the isolated engine here.
+        page.add_init_script("window.__PROOFVAULT_MACOS__ = true")
+        page.emulate_media(color_scheme="dark", reduced_motion="reduce")
+        page.reload()
+        root = page.locator("html")
+        expect(root).to_have_attribute("data-theme", "abyssal-emerald")
+        expect(cards.first).to_contain_text(NEW_TOOL)
+        assert page.evaluate("localStorage.getItem('pv_theme')") == "system"
+
+        def menu(command: str):
+            page.evaluate("action => window.dispatchEvent(new CustomEvent('proofvault:command', {detail:action}))", command)
+
+        menu("search")
+        expect(search).to_be_focused()
+        search.fill("尚未提交")
+        dates = page.get_by_role("complementary", name="历史归档")
+        menu("sidebar")
+        expect(dates).to_be_hidden()
+        menu("sidebar")
+        expect(dates).to_be_visible()
+        latest = dates.get_by_role("button", name=re.compile(LATEST))
+        latest.focus()
+        latest.press("ArrowDown")
+        earlier = dates.get_by_role("button", name=re.compile(EARLIER))
+        expect(earlier).to_be_focused()
+        expect(latest).to_have_attribute("aria-pressed", "true")
+        earlier.press("Enter")
+        expect(daily_heading).to_be_visible()
+        with page.expect_response(lambda res: res.url.startswith(daily) and res.request.method == "GET"):
+            menu("refresh")
+        expect(search).to_have_value("尚未提交")
+        expect(cards.first).to_contain_text(TOOL)
+        expect(daily_heading).to_be_visible()
+        if evidence:
+            page.screenshot(path=evidence / "discovery-dark.png")
+        menu("settings")
+        appearance = page.get_by_role("combobox", name="外观")
+        expect(appearance).to_have_value("system")
+        menu("sidebar")
+        assert page.locator("#daily-dates").count() == 1
+        appearance.select_option("obsidian-cobalt")
+        page.emulate_media(color_scheme="light")
+        expect(root).to_have_attribute("data-theme", "obsidian-cobalt")
+        appearance.select_option("system")
+        expect(root).to_have_attribute("data-theme", "daylight-archival")
+        page.keyboard.press("Escape")
+        expect(appearance).to_be_hidden()
+        expect(search).to_have_value("尚未提交")
+        for width in (980, 1141, 1280):
+            page.set_viewport_size({"width": width, "height": 730})
+            expect(page.get_by_role("button", name="设置与信源状态")).to_be_in_viewport(ratio=0.99)
+            assert page.locator("header.executive-header").evaluate("el => el.scrollWidth <= el.clientWidth")
+            assert page.locator("main").evaluate("el => el.scrollWidth <= el.clientWidth")
         assert not errors, errors
         assert not external, external
         browser.close()

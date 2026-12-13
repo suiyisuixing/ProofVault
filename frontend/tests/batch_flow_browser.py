@@ -154,7 +154,7 @@ def checks(base: str, folder: Path) -> None:
         expect(discovery).to_contain_text("赛后曾有开发记录")
         wrong.get_by_role("button", name="Project Blackbox", exact=True).click()
         wrong.get_by_role("button", name=re.compile("证据")).click()
-        drawer = page.get_by_role("dialog", name="审计与溯源铁证")
+        drawer = page.get_by_role("dialog", name="证据核对")
         claim = drawer.get_by_role("row").filter(has_text="输入奖项")
         expect(claim.get_by_text("证据不足", exact=True)).to_be_visible()
         expect(claim).to_contain_text("测试赛事甲")

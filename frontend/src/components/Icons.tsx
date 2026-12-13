@@ -181,6 +181,13 @@ export const IconGrip: React.FC<IconProps> = ({ className = "w-3.5 h-3.5 shrink-
   </svg>
 );
 
+export const IconSidebar: React.FC<IconProps> = ({ className = "w-4 h-4 shrink-0" }) => (
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.55" className={className} aria-hidden="true">
+    <rect x="1.6" y="3.1" width="16.8" height="13.8" rx="2.7" />
+    <path d="M7.4 3.1v13.8M4 6.8h1M4 10h1" strokeLinecap="round" />
+  </svg>
+);
+
 export const IconCalendar: React.FC<IconProps> = ({ className = "w-4 h-4 shrink-0" }) => (
   <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
     <rect x="3" y="5" width="18" height="16" rx="2.5" />

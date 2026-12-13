@@ -16,5 +16,5 @@
     <choice id="proofvault" visible="false">
         <pkg-ref id="com.yuwei.proofvault.pkg"/>
     </choice>
-    <pkg-ref id="com.yuwei.proofvault.pkg" version="2002" onConclusion="none">ProofVault-component.pkg</pkg-ref>
+    <pkg-ref id="com.yuwei.proofvault.pkg" version="2003" onConclusion="none">ProofVault-component.pkg</pkg-ref>
 </installer-gui-script>

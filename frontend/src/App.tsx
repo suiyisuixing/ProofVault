@@ -101,7 +101,7 @@ function initialNavigation(): { layout: ViewLayout; folio: FolioView; input: Inp
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<ThemeId>(() => {
     const saved = localStorage.getItem("pv_theme") as ThemeId | null;
-    return saved && THEME_OPTIONS.some(t => t.id === saved) ? saved : "daylight-archival";
+    return saved && THEME_OPTIONS.some(t => t.id === saved) ? saved : "system";
   });
 
   const [initial] = useState(initialNavigation);
@@ -162,8 +162,17 @@ export const App: React.FC = () => {
   const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus>(() => createDefaultUpdaterStatus());
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
     saveViewPreference("pv_theme", theme);
+    const preference = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      document.documentElement.dataset.theme = theme === "system"
+        ? preference.matches ? "abyssal-emerald" : "daylight-archival"
+        : theme;
+    };
+    apply();
+    if (theme !== "system") return;
+    preference.addEventListener("change", apply);
+    return () => preference.removeEventListener("change", apply);
   }, [theme]);
 
   useEffect(() => {
@@ -434,6 +443,25 @@ export const App: React.FC = () => {
   };
 
   const nativeShell = isNativeMacShell();
+  useEffect(() => {
+    if (!nativeShell) return;
+    // Mac menu commands act on visible controls only. Never navigate or submit a search.
+    const command = (event: Event) => {
+      if (document.querySelector("dialog[open], [role='dialog'][aria-modal='true']")) return;
+      const action = (event as CustomEvent<unknown>).detail;
+      if (action === "search") {
+        const fields = document.querySelectorAll<HTMLInputElement>('input[type="search"]');
+        const field = Array.from(fields).find(input => !input.disabled && input.getClientRects().length);
+        field?.focus();
+        field?.select();
+      } else if (action === "settings" || action === "refresh" || action === "sidebar") {
+        const button = document.querySelector<HTMLButtonElement>(`button[data-pv-command="${action}"]`);
+        if (button?.getClientRects().length && !button.disabled) button.click();
+      }
+    };
+    window.addEventListener("proofvault:command", command);
+    return () => window.removeEventListener("proofvault:command", command);
+  }, [nativeShell]);
   const isTrial = healthIsTrial || updaterStatus.releaseChannel === "trial";
   const localOnly = engineOffline || !networkAvailable;
   const connectionLabel = bootingEngine ? "正在连接" : !backendOnline ? "引擎未连接"
@@ -508,7 +536,8 @@ export const App: React.FC = () => {
           <span className="executive-connection" data-online={backendOnline && !localOnly} role="status">
             <i aria-hidden="true" />{connectionLabel}
           </span>
-          <button type="button" className="executive-button executive-settings" aria-label="设置与信源状态" title="设置与信源状态" onClick={() => setModalTab("sources")}>
+          <button type="button" className="executive-button executive-settings" aria-label="设置与信源状态"
+            data-pv-command="settings" title={nativeShell ? "设置与信源状态 (⌘,)" : "设置与信源状态"} onClick={() => setModalTab("sources")}>
             <IconSettings className="h-4 w-4" />
             <span>设置</span>
           </button>
@@ -578,7 +607,7 @@ export const App: React.FC = () => {
             <DisciplineToggle enabled={showAllDisciplines} onChange={setShowAllDisciplines} />
             <div className="relative">
               <input
-                type="text"
+                type="search" aria-label="检索全库历史"
                 value={filterQuery}
                 onChange={e => setFilterQuery(e.target.value)}
                 placeholder="检索全库历史项目、论文、技术栈…"

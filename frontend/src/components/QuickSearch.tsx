@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { IconSearch } from "./Icons";
+import { isNativeMacShell } from "../services/apiClient";
 
 type Mode = "combined" | "local" | "diligence";
 
@@ -31,7 +32,8 @@ export function QuickSearch({ localOnly, backendOnline, onSearch, onDiligence }:
         <option value="local">库内搜索</option>
         <option value="diligence">快速尽调</option>
       </select>
-      <input type="search" aria-label={diligence ? "快速尽调项目名称或链接" : action + "关键词"}
+      <input type="search" title={isNativeMacShell() ? "聚焦搜索框 (⌥⌘F)" : undefined}
+        aria-label={diligence ? "快速尽调项目名称或链接" : action + "关键词"}
         placeholder={diligence ? "项目名称或链接" : "论文、项目、赛事"}
         maxLength={diligence ? 500 : 240} value={text}
         onChange={event => {

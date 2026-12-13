@@ -28,10 +28,20 @@ export function filterDailyItems<T extends Pick<DailyArticleCard, "section" | "r
 export function readingPreview(paragraphs: string[]): string[] {
   if (paragraphs.join(" ").length <= 145 && paragraphs.length <= 2) return paragraphs;
   const first = Array.from(paragraphs[0]);
+  // A short lead can contain just the publication date. Keep some source text in view.
+  if (first.length < 60 && paragraphs.length > 1) {
+    const rest = Array.from(paragraphs[1]);
+    const limit = 144 - first.length;
+    return [paragraphs[0], rest.length <= limit ? paragraphs[1] : trimPreview(rest, limit)];
+  }
   if (first.length <= 145) return paragraphs.length === 1 ? paragraphs : [paragraphs[0]];
-  const excerpt = first.slice(0, 145).join("");
+  return [trimPreview(first, 145)];
+}
+
+function trimPreview(text: string[], limit: number): string {
+  const excerpt = text.slice(0, limit).join("");
   const end = Math.max(...["。", "！", "？", ". "].map(mark => excerpt.lastIndexOf(mark)));
-  return [end >= 60 ? excerpt.slice(0, end + 1) : excerpt.trimEnd() + "…"];
+  return end >= 60 ? excerpt.slice(0, end + 1) : excerpt.trimEnd() + "…";
 }
 
 // Filtered and unfiltered archives can have different last-run times on the same day.
